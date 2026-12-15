@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fox-core",
+    "crates/fox-review",
+    "crates/fox-diff",
+    "crates/fox-llm",
+    "crates/fox-schema",
+    "crates/fox-render",
+    "crates/fox-feedback",
+    "crates/fox-github",
+    "crates/fox-deploy",
+    "crates/fox-cli",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.89.0"
+license = "MIT OR Apache-2.0"
+publish = false

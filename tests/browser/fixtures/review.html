@@ -1,0 +1,1367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SDthlXXg9oRuGaZfEwwwlbSRsFU7UAZrVZBzrdAyNyQ=' 'sha256-wWcw5q7oCjFVACyClp7wlc2P5huWnnSQ4bsgUq4EJYA='; style-src 'sha256-mTZkS0uhaKln4IUjQHIL7rkWV1oH1EIyNo9sK59bF28='; base-uri 'none'; form-action 'none'">
+<title>Browser fixture review</title>
+<style>/* OpenFox review styles (Todo 15 shell + Todo 16 interactions).
+   Tokens only; no external assets. Layout: single column on phone,
+   chapter-nav sidebar at >=1024px. Long diff/content lines always
+   wrap so the page never scrolls horizontally. */
+:root {
+  --color-bg: #f6f4ef;
+  --color-surface: #fffdf8;
+  --color-ink: #1c2333;
+  --color-muted: #5b6472;
+  --color-line: #d8d2c4;
+  --color-accent: #b3541e;
+  --color-critical: #9b2226;
+  --color-warning: #8a5a00;
+  --color-info: #24507a;
+  --color-add: #e4f0e4;
+  --color-delete: #f8e8e4;
+  --color-highlight: #fdf0c4;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --radius: 8px;
+  --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html { overflow-x: hidden; }
+
+body {
+  margin: 0;
+  overflow-x: hidden;
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  line-height: 1.55;
+}
+
+[hidden] { display: none !important; }
+
+:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: absolute;
+  left: var(--space-4);
+  top: -4rem;
+  z-index: 10;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius);
+}
+.skip-link:focus-visible { top: var(--space-2); }
+
+.review-header {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: var(--space-8) var(--space-6) var(--space-4);
+  border-bottom: 1px solid var(--color-line);
+}
+.review-icon svg { width: 2.5rem; height: 2.5rem; display: block; }
+.review-icon { color: var(--color-accent); margin-bottom: var(--space-3); }
+.review-title { font-size: 1.75rem; margin: 0 0 var(--space-4); overflow-wrap: anywhere; }
+
+.review-meta { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4); margin: 0; }
+.meta-label { color: var(--color-muted); font-weight: 600; }
+.meta-value { overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 0.9rem; min-width: 0; }
+
+.review-layout { max-width: 80rem; margin: 0 auto; }
+.review-main { min-width: 0; }
+
+.summary-section, .risk-section, .files-section, .chapter,
+.orphan-findings, .findings-summary, .finding-detail, .diff-viewer {
+  padding: var(--space-4) var(--space-6);
+}
+
+section h2 { font-size: 1.35rem; margin-top: var(--space-8); overflow-wrap: anywhere; }
+.summary-section p, .risk-section p, .chapter-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Chapter navigation */
+.chapter-nav { padding: var(--space-4) var(--space-6); }
+.chapter-nav-title { font-size: 1.1rem; margin: 0 0 var(--space-3); }
+.chapter-nav-list { list-style: none; margin: 0; padding: 0; }
+.chapter-nav-list li { margin-bottom: var(--space-2); }
+.chapter-nav-list a { color: var(--color-info); overflow-wrap: anywhere; }
+.chapter-nav-count {
+  display: inline-block; min-width: 1.6rem; text-align: center;
+  border: 1px solid var(--color-line); border-radius: var(--radius);
+  padding: 0 var(--space-1); margin-left: var(--space-2);
+  font-family: var(--font-mono); font-size: 0.85rem; color: var(--color-muted);
+}
+.keyboard-help { color: var(--color-muted); font-size: 0.9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Severity filters + detail panel */
+.severity-filters { border: 1px solid var(--color-line); border-radius: var(--radius); padding: var(--space-4); }
+.severity-filter { display: inline-flex; align-items: center; gap: var(--space-2); margin-right: var(--space-4); min-height: 2.75rem; cursor: pointer; }
+.severity-filter input { width: 1.25rem; height: 1.25rem; margin: 0; }
+.filter-reset, .finding-select, .finding-detail-close {
+  font: inherit; cursor: pointer; min-height: 2.75rem;
+  background: var(--color-surface); color: var(--color-ink);
+  border: 1px solid var(--color-line); border-radius: var(--radius);
+  padding: var(--space-2) var(--space-4);
+}
+.filter-status, .findings-count { color: var(--color-muted); }
+.finding-detail {
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius);
+  margin: var(--space-4) var(--space-6);
+}
+.finding-detail-title { font-size: 1.25rem; margin-top: 0; overflow-wrap: anywhere; }
+.finding-detail-text, .finding-detail-location { white-space: pre-wrap; overflow-wrap: anywhere; }
+.finding-detail-evidence li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.finding-detail-source { color: var(--color-info); font-family: var(--font-mono); overflow-wrap: anywhere; }
+
+/* Files list */
+.file-list { list-style: none; margin: 0; padding: 0; }
+.file-entry {
+  display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4);
+  padding: var(--space-2) 0; border-bottom: 1px solid var(--color-line);
+  font-family: var(--font-mono); font-size: 0.9rem;
+}
+.file-path { overflow-wrap: anywhere; min-width: 0; }
+.file-stats { color: var(--color-muted); }
+
+/* Chapters + findings */
+.chapter { border-bottom: 1px solid var(--color-line); }
+.chapter-risk { color: var(--color-muted); }
+.chapter-files { font-family: var(--font-mono); font-size: 0.9rem; overflow-wrap: anywhere; }
+
+.finding {
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius);
+  padding: var(--space-4) var(--space-6);
+  margin: var(--space-4) 0;
+}
+.finding.is-selected { border-color: var(--color-accent); }
+.finding-title { font-size: 1.1rem; margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
+.finding-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 var(--space-3); }
+.finding-meta { color: var(--color-muted); font-size: 0.9rem; margin: 0 0 var(--space-3); }
+.finding-location { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.finding-evidence { margin: 0 0 var(--space-3); padding-left: var(--space-6); }
+.finding-evidence li { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: var(--space-1); }
+.finding-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; margin: 0; }
+.finding-source-link { color: var(--color-info); font-family: var(--font-mono); font-size: 0.9rem; overflow-wrap: anywhere; }
+
+.severity-critical .finding-title { color: var(--color-critical); }
+.severity-warning .finding-title { color: var(--color-warning); }
+.severity-info .finding-title { color: var(--color-info); }
+
+/* Diff viewer */
+.diff-file { border: 1px solid var(--color-line); border-radius: var(--radius); background: var(--color-surface); padding: var(--space-4); margin: var(--space-4) 0; min-width: 0; }
+.diff-file-title { font-family: var(--font-mono); font-size: 1rem; margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
+.diff-file-meta { color: var(--color-muted); font-family: var(--font-mono); font-size: 0.9rem; margin: 0 0 var(--space-3); }
+.diff-binary-note, .diff-empty-note, .diff-empty { color: var(--color-muted); }
+.diff-hunk-header { font-family: var(--font-mono); font-size: 0.85rem; color: var(--color-muted); margin: var(--space-4) 0 var(--space-2); overflow-wrap: anywhere; }
+.diff-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-family: var(--font-mono); font-size: 0.85rem; }
+.diff-lineno { width: 3.25rem; text-align: right; color: var(--color-muted); padding: 0 var(--space-2); vertical-align: top; user-select: none; }
+.diff-sign { width: 1.5rem; text-align: center; padding: 0; vertical-align: top; user-select: none; }
+.diff-content { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; padding: 0 var(--space-1); vertical-align: top; }
+.diff-no-newline { color: var(--color-muted); }
+.diff-add { background: var(--color-add); }
+.diff-delete { background: var(--color-delete); }
+.diff-line.is-highlighted { background: var(--color-highlight); }
+.diff-line.is-highlighted .diff-content { font-weight: 700; }
+
+@media (min-width: 64rem) {
+  .review-layout {
+    display: grid;
+    grid-template-columns: 17rem minmax(0, 1fr);
+    gap: var(--space-6);
+    align-items: start;
+  }
+  .chapter-nav { position: sticky; top: var(--space-4); }
+}
+
+@media (max-width: 40rem) {
+  .review-header, .summary-section, .risk-section,
+  .files-section, .chapter, .orphan-findings, .findings-summary,
+  .diff-viewer, .chapter-nav { padding: var(--space-4); }
+  .finding-detail { margin: var(--space-4); }
+  .finding { padding: var(--space-4); }
+  .review-meta { grid-template-columns: 1fr; gap: var(--space-1); }
+  .severity-filter { display: flex; margin-right: 0; }
+}
+
+@media print {
+  .chapter-nav, .severity-filters, .skip-link { display: none; }
+  body { background: #fff; }
+  .finding, .diff-file { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#findings-summary">Skip to findings summary</a>
+<header class="review-header" id="review-header">
+<div class="review-icon" aria-hidden="true"><svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path fill="currentColor" d="M6 4l16 10h20L58 4l-4 24L32 60 10 28z"/><path fill="#fffdf8" d="M32 60L18 38l8-4 6 6 6-6 8 4z"/></svg>
+</div>
+<h1 class="review-title">Browser fixture review</h1>
+<dl class="review-meta">
+<dt class="meta-label">Repository</dt><dd class="meta-value">example/project</dd>
+<dt class="meta-label">Repository ID</dt><dd class="meta-value">123</dd>
+<dt class="meta-label">Pull request</dt><dd class="meta-value">#42</dd>
+<dt class="meta-label">Pull request URL</dt><dd class="meta-value">https://github.com/example/project/pull/42</dd>
+<dt class="meta-label">Base SHA</dt><dd class="meta-value">1111111111111111111111111111111111111111</dd>
+<dt class="meta-label">Head SHA</dt><dd class="meta-value">2222222222222222222222222222222222222222</dd>
+<dt class="meta-label">Generation</dt><dd class="meta-value">1</dd>
+<dt class="meta-label">Generated at</dt><dd class="meta-value">2026-01-01T00:00:00Z</dd>
+</dl>
+<p hidden data-review-id="review_browser1"></p>
+</header>
+<div class="review-layout">
+<nav class="chapter-nav" id="chapter-nav" aria-label="Review navigation">
+<h2 class="chapter-nav-title">Chapters</h2>
+<ul class="chapter-nav-list">
+<li><a href="#summary">Prologue</a></li>
+<li><a href="#risk-overview">Risk overview</a></li>
+<li><a href="#files">Files</a></li>
+<li><a href="#diff-viewer">Diff viewer</a></li>
+<li><a href="#findings-summary">Findings summary</a></li>
+<li><a href="#chapter-chapter_1"><span class="chapter-nav-label">Data model changes</span> <span class="chapter-nav-count" data-chapter-count="chapter_1">2</span></a></li>
+<li><a href="#chapter-chapter_2"><span class="chapter-nav-label">Call sites</span> <span class="chapter-nav-count" data-chapter-count="chapter_2">2</span></a></li>
+</ul>
+<p class="keyboard-help" id="keyboard-help">Keyboard: Tab reaches every control. On a finding, ArrowDown and ArrowUp move between findings, Enter or Space opens its detail, and Escape closes the detail panel.</p>
+</nav>
+<main class="review-main" id="review-main">
+<section class="summary-section" id="summary">
+<h2>Prologue</h2>
+<p>What changed and why</p>
+</section>
+<section class="risk-section" id="risk-overview">
+<h2>Risk overview</h2>
+<p>Areas requiring attention</p>
+</section>
+<section class="files-section" id="files">
+<h2>Files</h2>
+<ul class="file-list">
+<li class="file-entry" data-file-path="src/model.rs"><span class="file-path">src/model.rs</span> <span class="file-status">modified</span> <span class="file-stats">+12 -4</span></li>
+<li class="file-entry" data-file-path="src/main.rs"><span class="file-path">src/main.rs</span> <span class="file-status">modified</span> <span class="file-stats">+3 -1</span></li>
+<li class="file-entry" data-file-path="src/lib.rs"><span class="file-path">src/lib.rs</span> <span class="file-status">added</span> <span class="file-stats">+20 -0</span></li>
+</ul>
+</section>
+<section class="findings-summary" id="findings-summary" aria-label="Findings summary and severity filters">
+<h2>Findings summary</h2>
+<p class="findings-count" id="findings-count">4 findings: 1 critical, 2 warning, 1 info</p>
+<fieldset class="severity-filters" aria-describedby="filter-status">
+<legend>Show findings by severity</legend>
+<label class="severity-filter"><input type="checkbox" data-severity-filter="critical" checked> Critical (<span data-severity-count="critical">1</span>)</label>
+<label class="severity-filter"><input type="checkbox" data-severity-filter="warning" checked> Warning (<span data-severity-count="warning">2</span>)</label>
+<label class="severity-filter"><input type="checkbox" data-severity-filter="info" checked> Info (<span data-severity-count="info">1</span>)</label>
+<button type="button" class="filter-reset" id="filter-reset">Show all severities</button>
+</fieldset>
+<p class="filter-status" id="filter-status" aria-live="polite">Showing 4 of 4 findings.</p>
+</section>
+<aside class="finding-detail" id="finding-detail" hidden aria-label="Finding detail">
+<p class="finding-detail-empty" id="finding-detail-empty">Select a finding to see its detail here.</p>
+<div class="finding-detail-body" id="finding-detail-body" hidden>
+<h2 class="finding-detail-title" id="finding-detail-title" tabindex="-1"></h2>
+<p class="finding-detail-location" id="finding-detail-location"></p>
+<p class="finding-detail-severity" id="finding-detail-severity"></p>
+<p class="finding-detail-confidence" id="finding-detail-confidence"></p>
+<p class="finding-detail-text" id="finding-detail-text"></p>
+<ul class="finding-detail-evidence" id="finding-detail-evidence"></ul>
+<a class="finding-detail-source" id="finding-detail-source" href="#diff-viewer">View in diff</a>
+</div>
+<button type="button" class="finding-detail-close" id="finding-detail-close">Close detail</button>
+</aside>
+<section class="diff-viewer" id="diff-viewer" aria-label="File-by-file diff">
+<h2>Diff viewer</h2>
+<section class="diff-file" id="file-src-model-rs" tabindex="-1" data-file-path="src/model.rs">
+<h3 class="diff-file-title">src/old_model.rs → src/model.rs</h3>
+<p class="diff-file-meta"><span class="diff-status">renamed</span> <span class="diff-stats">+1 -1</span></p>
+<div class="diff-hunk" data-old-start="1" data-new-start="1"><p class="diff-hunk-header">@@ -1,3 +1,3 @@</p>
+<table class="diff-table"><tbody>
+<tr class="diff-line diff-context" id="diff-line-src-model-rs-new-1" data-kind="context" data-old-line="1" data-new-line="1"><td class="diff-lineno diff-old">1</td><td class="diff-lineno diff-new">1</td><td class="diff-sign"> </td><td class="diff-content">fn main() {</td></tr>
+<tr class="diff-line diff-delete" id="diff-line-src-model-rs-old-2" data-kind="delete" data-old-line="2" data-new-line=""><td class="diff-lineno diff-old">2</td><td class="diff-lineno diff-new"></td><td class="diff-sign">-</td><td class="diff-content">    old_code();</td></tr>
+<tr class="diff-line diff-add" id="diff-line-src-model-rs-new-2" data-kind="add" data-old-line="" data-new-line="2"><td class="diff-lineno diff-old"></td><td class="diff-lineno diff-new">2</td><td class="diff-sign">+</td><td class="diff-content">    new_code();</td></tr>
+<tr class="diff-line diff-context" id="diff-line-src-model-rs-new-3" data-kind="context" data-old-line="3" data-new-line="3"><td class="diff-lineno diff-old">3</td><td class="diff-lineno diff-new">3</td><td class="diff-sign"> </td><td class="diff-content">}</td></tr>
+</tbody></table>
+</div>
+</section>
+<section class="diff-file" id="file-src-main-rs" tabindex="-1" data-file-path="src/main.rs">
+<h3 class="diff-file-title">src/main.rs</h3>
+<p class="diff-file-meta"><span class="diff-status">modified</span> <span class="diff-stats">+1 -0</span></p>
+<div class="diff-hunk" data-old-start="4" data-new-start="4"><p class="diff-hunk-header">@@ -4,2 +4,3 @@</p>
+<table class="diff-table"><tbody>
+<tr class="diff-line diff-context" id="diff-line-src-main-rs-new-4" data-kind="context" data-old-line="4" data-new-line="4"><td class="diff-lineno diff-old">4</td><td class="diff-lineno diff-new">4</td><td class="diff-sign"> </td><td class="diff-content">fn run() {</td></tr>
+<tr class="diff-line diff-add" id="diff-line-src-main-rs-new-5" data-kind="add" data-old-line="" data-new-line="5"><td class="diff-lineno diff-old"></td><td class="diff-lineno diff-new">5</td><td class="diff-sign">+</td><td class="diff-content">    start();</td></tr>
+<tr class="diff-line diff-context" id="diff-line-src-main-rs-new-6" data-kind="context" data-old-line="5" data-new-line="6"><td class="diff-lineno diff-old">5</td><td class="diff-lineno diff-new">6</td><td class="diff-sign"> </td><td class="diff-content">}</td></tr>
+</tbody></table>
+</div>
+</section>
+<section class="diff-file" id="file-assets-logo-png" tabindex="-1" data-file-path="assets/logo.png">
+<h3 class="diff-file-title">assets/logo.png</h3>
+<p class="diff-file-meta"><span class="diff-status">modified</span> <span class="diff-stats">+0 -0</span></p>
+<p class="diff-binary-note">Binary file — no text diff available.</p>
+</section>
+</section>
+<section class="chapter" id="chapter-chapter_1">
+<h2 class="chapter-title">Data model changes</h2>
+<p class="chapter-summary">Introduces the new model</p>
+<p class="chapter-risk">Risk: medium</p>
+<p class="chapter-files">src/model.rs</p>
+<article class="finding severity-critical" id="finding-finding_1" tabindex="0" data-finding-id="finding_1" data-severity="critical" data-file-path="src/model.rs" data-side="RIGHT">
+<h3 class="finding-title">Critical issue</h3>
+<p class="finding-body">Invalid state transition corrupts the model.</p>
+<p class="finding-meta"><span class="finding-location">src/model.rs:2-2</span> <span class="finding-side">RIGHT</span> <span class="finding-severity">critical</span> <span class="finding-confidence">confidence 0.95</span></p>
+<ul class="finding-evidence">
+<li>src/model.rs:2</li>
+</ul>
+<p class="finding-actions"><button type="button" class="finding-select" data-finding-id="finding_1" aria-describedby="keyboard-help">Details</button> <a class="finding-source-link" href="#file-src-model-rs" data-file-path="src/model.rs" data-start-line="2" data-end-line="2" data-side="RIGHT">src/model.rs:2-2</a></p>
+</article>
+<article class="finding severity-warning" id="finding-finding_2" tabindex="0" data-finding-id="finding_2" data-severity="warning" data-file-path="src/model.rs" data-side="RIGHT">
+<h3 class="finding-title">Unchecked boundary</h3>
+<p class="finding-body">Skips validation at the boundary.</p>
+<p class="finding-meta"><span class="finding-location">src/model.rs:10-12</span> <span class="finding-side">RIGHT</span> <span class="finding-severity">warning</span> <span class="finding-confidence">confidence 0.90</span></p>
+<ul class="finding-evidence">
+<li>evidence line</li>
+</ul>
+<p class="finding-actions"><button type="button" class="finding-select" data-finding-id="finding_2" aria-describedby="keyboard-help">Details</button> <a class="finding-source-link" href="#file-src-model-rs" data-file-path="src/model.rs" data-start-line="10" data-end-line="12" data-side="RIGHT">src/model.rs:10-12</a></p>
+</article>
+</section>
+<section class="chapter" id="chapter-chapter_2">
+<h2 class="chapter-title">Call sites</h2>
+<p class="chapter-summary">Updates callers</p>
+<p class="chapter-risk">Risk: low</p>
+<p class="chapter-files">src/main.rs, src/lib.rs</p>
+<article class="finding severity-info" id="finding-finding_3" tabindex="0" data-finding-id="finding_3" data-severity="info" data-file-path="src/main.rs" data-side="RIGHT">
+<h3 class="finding-title">Stale import</h3>
+<p class="finding-body">Import removed upstream.</p>
+<p class="finding-meta"><span class="finding-location">src/main.rs:5-5</span> <span class="finding-side">RIGHT</span> <span class="finding-severity">info</span> <span class="finding-confidence">confidence 0.80</span></p>
+<ul class="finding-evidence">
+<li>evidence line</li>
+</ul>
+<p class="finding-actions"><button type="button" class="finding-select" data-finding-id="finding_3" aria-describedby="keyboard-help">Details</button> <a class="finding-source-link" href="#file-src-main-rs" data-file-path="src/main.rs" data-start-line="5" data-end-line="5" data-side="RIGHT">src/main.rs:5-5</a></p>
+</article>
+<article class="finding severity-warning" id="finding-finding_4" tabindex="0" data-finding-id="finding_4" data-severity="warning" data-file-path="src/lib.rs" data-side="RIGHT">
+<h3 class="finding-title">Suspicious payload</h3>
+<p class="finding-body">&lt;/script&gt;&lt;script&gt;window.__pwned=1&lt;/script&gt; javascript:alert(3) &lt;img src=x onerror=window.__pwned=1&gt;</p>
+<p class="finding-meta"><span class="finding-location">src/lib.rs:1-1</span> <span class="finding-side">RIGHT</span> <span class="finding-severity">warning</span> <span class="finding-confidence">confidence 0.50</span></p>
+<ul class="finding-evidence">
+<li>&lt;img src=x onerror=window.__pwned=1&gt;</li>
+</ul>
+<p class="finding-actions"><button type="button" class="finding-select" data-finding-id="finding_4" aria-describedby="keyboard-help">Details</button> <a class="finding-source-link" href="#file-src-lib-rs" data-file-path="src/lib.rs" data-start-line="1" data-end-line="1" data-side="RIGHT">src/lib.rs:1-1</a></p>
+</article>
+</section>
+</main>
+</div>
+<script type="application/json" id="review-data">{"schema_version":"1","review_id":"review_browser1","repository":{"owner":"example","name":"project","id":123},"pull_request":{"number":42,"url":"https://github.com/example/project/pull/42"},"base_sha":"1111111111111111111111111111111111111111","head_sha":"2222222222222222222222222222222222222222","generated_at":"2026-01-01T00:00:00Z","summary":{"title":"Browser fixture review","prologue":"What changed and why","risk_context":"Areas requiring attention"},"chapters":[{"id":"chapter_1","title":"Data model changes","summary":"Introduces the new model","file_paths":["src/model.rs"],"risk":"medium","finding_ids":["finding_1","finding_2"]},{"id":"chapter_2","title":"Call sites","summary":"Updates callers","file_paths":["src/main.rs","src/lib.rs"],"risk":"low","finding_ids":["finding_3","finding_4"]}],"files":[{"path":"src/model.rs","status":"modified","additions":12,"deletions":4},{"path":"src/main.rs","status":"modified","additions":3,"deletions":1},{"path":"src/lib.rs","status":"added","additions":20,"deletions":0}],"findings":[{"id":"finding_1","severity":"critical","title":"Critical issue","body":"Invalid state transition corrupts the model.","file_path":"src/model.rs","start_line":2,"end_line":2,"side":"RIGHT","confidence":0.95,"evidence":["src/model.rs:2"]},{"id":"finding_2","severity":"warning","title":"Unchecked boundary","body":"Skips validation at the boundary.","file_path":"src/model.rs","start_line":10,"end_line":12,"side":"RIGHT","confidence":0.9,"evidence":["evidence line"]},{"id":"finding_3","severity":"info","title":"Stale import","body":"Import removed upstream.","file_path":"src/main.rs","start_line":5,"end_line":5,"side":"RIGHT","confidence":0.8,"evidence":["evidence line"]},{"id":"finding_4","severity":"warning","title":"Suspicious payload","body":"\u003c/script\u003e\u003cscript\u003ewindow.__pwned=1\u003c/script\u003e javascript:alert(3) \u003cimg src=x onerror=window.__pwned=1\u003e","file_path":"src/lib.rs","start_line":1,"end_line":1,"side":"RIGHT","confidence":0.5,"evidence":["\u003cimg src=x onerror=window.__pwned=1\u003e"]}]}</script>
+<script type="application/json" id="diff-data">{"base_sha":"1111111111111111111111111111111111111111","files":[{"additions":1,"binary":false,"deletions":1,"hunks":[{"lines":[{"content":"fn main() {","kind":"context","new_line":1,"no_newline_at_eof":false,"old_line":1},{"content":"    old_code();","kind":"delete","new_line":null,"no_newline_at_eof":false,"old_line":2},{"content":"    new_code();","kind":"add","new_line":2,"no_newline_at_eof":false,"old_line":null},{"content":"}","kind":"context","new_line":3,"no_newline_at_eof":false,"old_line":3}],"new_count":3,"new_start":1,"old_count":3,"old_start":1}],"path":"src/model.rs","previous_path":"src/old_model.rs","status":"renamed"},{"additions":1,"binary":false,"deletions":0,"hunks":[{"lines":[{"content":"fn run() {","kind":"context","new_line":4,"no_newline_at_eof":false,"old_line":4},{"content":"    start();","kind":"add","new_line":5,"no_newline_at_eof":false,"old_line":null},{"content":"}","kind":"context","new_line":6,"no_newline_at_eof":false,"old_line":5}],"new_count":3,"new_start":4,"old_count":2,"old_start":4}],"path":"src/main.rs","previous_path":null,"status":"modified"},{"additions":0,"binary":true,"deletions":0,"hunks":[],"path":"assets/logo.png","previous_path":null,"status":"modified"}],"head_sha":"2222222222222222222222222222222222222222"}</script>
+<script>"use strict";
+// OpenFox review interactions (Todo 16): severity filters, finding
+// detail panel, file-by-file diff viewer, source-line jumps, and
+// keyboard traversal. Vanilla DOM APIs only; untrusted text is set
+// exclusively through textContent / createTextNode.
+//
+// Keyboard scheme (also shown in the UI legend #keyboard-help):
+//   Tab / Shift+Tab  reach every control natively.
+//   ArrowDown/ArrowUp while a finding (or a control inside it) is
+//     focused move focus to the next/previous visible finding.
+//   Enter or Space on a focused finding opens its detail panel.
+//   Escape closes the detail panel and returns focus to the finding.
+
+function slugifyPath(path) {
+  var out = "";
+  var text = String(path || "").toLowerCase();
+  for (var i = 0; i < text.length; i += 1) {
+    var ch = text.charAt(i);
+    var alnum = (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9");
+    if (alnum) {
+      out += ch;
+    } else if (out.length > 0 && out.charAt(out.length - 1) !== "-") {
+      out += "-";
+    }
+  }
+  while (out.length > 0 && out.charAt(out.length - 1) === "-") {
+    out = out.slice(0, -1);
+  }
+  return out || "file";
+}
+
+function parseDataBlock(id) {
+  var element = document.getElementById(id);
+  if (!element) {
+    return null;
+  }
+  try {
+    return JSON.parse(element.textContent || "null");
+  } catch {
+    return null;
+  }
+}
+
+function el(tag, className, text) {
+  var node = document.createElement(tag);
+  if (className) {
+    node.className = className;
+  }
+  if (typeof text === "string") {
+    node.textContent = text;
+  }
+  return node;
+}
+
+function clearChildren(node) {
+  while (node.firstChild) {
+    node.removeChild(node.firstChild);
+  }
+}
+
+var KIND_CLASS = { context: "diff-context", add: "diff-add", delete: "diff-delete" };
+var KIND_SIGN = { context: " ", add: "+", delete: "-" };
+
+function buildDiffViewer(diff) {
+  var container = document.getElementById("diff-viewer");
+  if (!container || !diff) {
+    return;
+  }
+  clearChildren(container);
+  container.appendChild(el("h2", null, "Diff viewer"));
+  var files = Array.isArray(diff.files) ? diff.files : [];
+  if (files.length === 0) {
+    container.appendChild(el("p", "diff-empty", "No changed files in this diff."));
+    return;
+  }
+  files.forEach(function (file) {
+    var slug = slugifyPath(file.path);
+    var section = el("section", "diff-file");
+    section.id = "file-" + slug;
+    section.setAttribute("tabindex", "-1");
+    section.setAttribute("data-file-path", String(file.path || ""));
+    var title = file.previous_path
+      ? String(file.previous_path) + " \u2192 " + String(file.path || "")
+      : String(file.path || "");
+    section.appendChild(el("h3", "diff-file-title", title));
+    var meta = el("p", "diff-file-meta");
+    meta.appendChild(el("span", "diff-status", String(file.status || "")));
+    meta.appendChild(document.createTextNode(" "));
+    meta.appendChild(
+      el("span", "diff-stats", "+" + (file.additions || 0) + " -" + (file.deletions || 0))
+    );
+    section.appendChild(meta);
+    if (file.binary) {
+      section.appendChild(
+        el("p", "diff-binary-note", "Binary file \u2014 no text diff available.")
+      );
+    } else if (!Array.isArray(file.hunks) || file.hunks.length === 0) {
+      section.appendChild(el("p", "diff-empty-note", "No text hunks for this file."));
+    } else {
+      file.hunks.forEach(function (hunk) {
+        var wrap = el("div", "diff-hunk");
+        wrap.setAttribute("data-old-start", String(hunk.old_start));
+        wrap.setAttribute("data-new-start", String(hunk.new_start));
+        var header =
+          "@@ -" + hunk.old_start + "," + hunk.old_count +
+          " +" + hunk.new_start + "," + hunk.new_count + " @@";
+        wrap.appendChild(el("p", "diff-hunk-header", header));
+        var table = el("table", "diff-table");
+        var tbody = el("tbody");
+        (Array.isArray(hunk.lines) ? hunk.lines : []).forEach(function (line) {
+          var kind = KIND_CLASS[line.kind] ? line.kind : "context";
+          var row = el("tr", "diff-line " + KIND_CLASS[kind]);
+          var useNew = line.new_line !== null && line.new_line !== undefined;
+          row.id =
+            "diff-line-" + slug + "-" + (useNew ? "new" : "old") + "-" +
+            (useNew ? line.new_line : line.old_line || 0);
+          row.setAttribute("data-kind", kind);
+          row.setAttribute("data-old-line", line.old_line == null ? "" : String(line.old_line));
+          row.setAttribute("data-new-line", line.new_line == null ? "" : String(line.new_line));
+          row.appendChild(el("td", "diff-lineno diff-old", line.old_line == null ? "" : String(line.old_line)));
+          row.appendChild(el("td", "diff-lineno diff-new", line.new_line == null ? "" : String(line.new_line)));
+          row.appendChild(el("td", "diff-sign", KIND_SIGN[kind]));
+          var content = el("td", "diff-content");
+          content.appendChild(document.createTextNode(String(line.content || "")));
+          if (line.no_newline_at_eof) {
+            content.appendChild(
+              el("span", "diff-no-newline", " \\ No newline at end of file")
+            );
+          }
+          row.appendChild(content);
+          tbody.appendChild(row);
+        });
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        section.appendChild(wrap);
+      });
+    }
+    container.appendChild(section);
+  });
+}
+
+document.addEventListener("DOMContentLoaded", function () {
+  var reviewElement = document.getElementById("review-data");
+  if (!reviewElement) {
+    return;
+  }
+  try {
+    window.__openfoxReview = JSON.parse(reviewElement.textContent || "{}");
+  } catch {
+    window.__openfoxReview = null;
+  }
+  var diffData = parseDataBlock("diff-data");
+  window.__openfoxDiff = diffData;
+  document.documentElement.setAttribute("data-review-ready", "true");
+  buildDiffViewer(diffData);
+
+  var detailPanel = document.getElementById("finding-detail");
+  var selectedCard = null;
+  var lastFocus = null;
+  var suppressFocusSelect = false;
+
+  function visibleFindingCards() {
+    var cards = [];
+    document.querySelectorAll(".finding").forEach(function (card) {
+      if (!card.hidden) {
+        cards.push(card);
+      }
+    });
+    return cards;
+  }
+
+  function findFinding(id) {
+    var review = window.__openfoxReview;
+    if (!review || !Array.isArray(review.findings)) {
+      return null;
+    }
+    for (var i = 0; i < review.findings.length; i += 1) {
+      if (String(review.findings[i].id) === String(id)) {
+        return review.findings[i];
+      }
+    }
+    return null;
+  }
+
+  function closeDetail(returnFocus) {
+    if (!detailPanel) {
+      return;
+    }
+    detailPanel.hidden = true;
+    detailPanel.classList.remove("is-open");
+    if (selectedCard) {
+      selectedCard.classList.remove("is-selected");
+      selectedCard.removeAttribute("aria-current");
+    }
+    selectedCard = null;
+    if (returnFocus && lastFocus && typeof lastFocus.focus === "function") {
+      suppressFocusSelect = true;
+      lastFocus.focus();
+    }
+  }
+
+  function selectFinding(card, moveFocus) {
+    if (!detailPanel || !card) {
+      return;
+    }
+    var finding = findFinding(card.getAttribute("data-finding-id"));
+    if (!finding) {
+      return;
+    }
+    var titleEl = document.getElementById("finding-detail-title");
+    document.getElementById("finding-detail-body").hidden = false;
+    document.getElementById("finding-detail-empty").hidden = true;
+    titleEl.textContent = String(finding.title || "");
+    var location =
+      String(finding.file_path || "") + ":" + finding.start_line + "-" + finding.end_line;
+    document.getElementById("finding-detail-location").textContent =
+      location + " (" + String(finding.side || "") + ")";
+    document.getElementById("finding-detail-severity").textContent =
+      String(finding.severity || "");
+    document.getElementById("finding-detail-confidence").textContent =
+      "confidence " + Number(finding.confidence || 0).toFixed(2);
+    document.getElementById("finding-detail-text").textContent = String(finding.body || "");
+    var evidenceList = document.getElementById("finding-detail-evidence");
+    clearChildren(evidenceList);
+    (Array.isArray(finding.evidence) ? finding.evidence : []).forEach(function (item) {
+      evidenceList.appendChild(el("li", null, String(item)));
+    });
+    var sourceLink = document.getElementById("finding-detail-source");
+    var fileValue = String(finding.file_path || "");
+    sourceLink.setAttribute(
+      "href",
+      diffData ? "#file-" + slugifyPath(fileValue) : "#diff-viewer"
+    );
+    sourceLink.setAttribute("data-file-path", fileValue);
+    sourceLink.setAttribute("data-start-line", String(finding.start_line));
+    sourceLink.setAttribute("data-end-line", String(finding.end_line));
+    sourceLink.setAttribute("data-side", String(finding.side || "RIGHT"));
+    sourceLink.textContent = location;
+    detailPanel.hidden = false;
+    detailPanel.classList.add("is-open");
+    document.querySelectorAll(".finding.is-selected").forEach(function (node) {
+      node.classList.remove("is-selected");
+      node.removeAttribute("aria-current");
+    });
+    selectedCard = card;
+    card.classList.add("is-selected");
+    card.setAttribute("aria-current", "true");
+    lastFocus = card.querySelector(".finding-select") || card;
+    if (moveFocus && titleEl && typeof titleEl.focus === "function") {
+      titleEl.focus();
+    }
+  }
+
+  function highlightRange(filePath, startLine, endLine, side) {
+    if (!filePath) {
+      return;
+    }
+    document.querySelectorAll(".diff-line.is-highlighted").forEach(function (node) {
+      node.classList.remove("is-highlighted");
+    });
+    var section =
+      document.getElementById("file-" + slugifyPath(filePath)) ||
+      document.getElementById("diff-viewer");
+    if (!section) {
+      return;
+    }
+    var start = Number(startLine);
+    var end = Number(endLine);
+    var first = null;
+    section.querySelectorAll(".diff-line").forEach(function (row) {
+      var raw = side === "LEFT" ? row.getAttribute("data-old-line") : row.getAttribute("data-new-line");
+      var num = Number(raw);
+      if (raw !== "" && num >= start && num <= end) {
+        row.classList.add("is-highlighted");
+        if (!first) {
+          first = row;
+        }
+      }
+    });
+    if (first && typeof first.scrollIntoView === "function") {
+      first.scrollIntoView({ block: "center" });
+    }
+  }
+
+  function moveFindingFocus(card, delta) {
+    var cards = visibleFindingCards();
+    var index = cards.indexOf(card);
+    if (index < 0 || cards.length === 0) {
+      return;
+    }
+    var next = index + delta;
+    if (next < 0) {
+      next = 0;
+    }
+    if (next > cards.length - 1) {
+      next = cards.length - 1;
+    }
+    cards[next].focus();
+  }
+
+  document.querySelectorAll(".finding").forEach(function (card) {
+    card.addEventListener("focusin", function () {
+      if (suppressFocusSelect) {
+        suppressFocusSelect = false;
+        return;
+      }
+      selectFinding(card, false);
+    });
+    card.addEventListener("click", function (event) {
+      var target = event.target;
+      if (target && typeof target.closest === "function" && target.closest(".finding-source-link")) {
+        return;
+      }
+      var viaButton = Boolean(
+        target && typeof target.closest === "function" && target.closest(".finding-select")
+      );
+      selectFinding(card, viaButton);
+    });
+    card.addEventListener("keydown", function (event) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        moveFindingFocus(card, 1);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        moveFindingFocus(card, -1);
+      } else if ((event.key === "Enter" || event.key === " ") && event.target === card) {
+        event.preventDefault();
+        selectFinding(card, true);
+      }
+    });
+  });
+
+  document.querySelectorAll(".finding-source-link").forEach(function (link) {
+    link.addEventListener("click", function () {
+      highlightRange(
+        link.getAttribute("data-file-path"),
+        link.getAttribute("data-start-line"),
+        link.getAttribute("data-end-line"),
+        link.getAttribute("data-side")
+      );
+    });
+  });
+
+  var detailSource = document.getElementById("finding-detail-source");
+  if (detailSource) {
+    detailSource.addEventListener("click", function () {
+      highlightRange(
+        detailSource.getAttribute("data-file-path"),
+        detailSource.getAttribute("data-start-line"),
+        detailSource.getAttribute("data-end-line"),
+        detailSource.getAttribute("data-side")
+      );
+    });
+  }
+
+  var closeButton = document.getElementById("finding-detail-close");
+  if (closeButton) {
+    closeButton.addEventListener("click", function () {
+      closeDetail(true);
+    });
+  }
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && detailPanel && !detailPanel.hidden) {
+      closeDetail(true);
+    }
+  });
+
+  function setChapterCount(sectionId, count) {
+    document.querySelectorAll("[data-chapter-count]").forEach(function (node) {
+      if (node.getAttribute("data-chapter-count") === sectionId) {
+        node.textContent = String(count);
+      }
+    });
+  }
+
+  function applyFilters() {
+    var enabled = { critical: false, warning: false, info: false };
+    document.querySelectorAll("[data-severity-filter]").forEach(function (box) {
+      enabled[box.getAttribute("data-severity-filter")] = Boolean(box.checked);
+    });
+    var perSeverity = { critical: 0, warning: 0, info: 0 };
+    var visible = 0;
+    var total = 0;
+    document.querySelectorAll(".finding").forEach(function (card) {
+      total += 1;
+      var severity = card.getAttribute("data-severity");
+      var show = Boolean(enabled[severity]);
+      card.hidden = !show;
+      if (show) {
+        visible += 1;
+        if (perSeverity[severity] !== undefined) {
+          perSeverity[severity] += 1;
+        }
+      }
+    });
+    document.querySelectorAll("[data-severity-count]").forEach(function (node) {
+      var severity = node.getAttribute("data-severity-count");
+      node.textContent = String(perSeverity[severity] || 0);
+    });
+    var status = document.getElementById("filter-status");
+    if (status) {
+      status.textContent = "Showing " + visible + " of " + total + " findings.";
+    }
+    document.querySelectorAll("section.chapter").forEach(function (section) {
+      var count = 0;
+      section.querySelectorAll(".finding").forEach(function (card) {
+        if (!card.hidden) {
+          count += 1;
+        }
+      });
+      var sectionId = section.id || "";
+      setChapterCount(sectionId.slice("chapter-".length), count);
+    });
+    var orphanSection = document.getElementById("orphan-findings");
+    if (orphanSection) {
+      var orphanCount = 0;
+      orphanSection.querySelectorAll(".finding").forEach(function (card) {
+        if (!card.hidden) {
+          orphanCount += 1;
+        }
+      });
+      setChapterCount("orphan-findings", orphanCount);
+    }
+    if (selectedCard && selectedCard.hidden) {
+      closeDetail(false);
+    }
+  }
+
+  document.querySelectorAll("[data-severity-filter]").forEach(function (box) {
+    box.addEventListener("change", applyFilters);
+  });
+  var resetButton = document.getElementById("filter-reset");
+  if (resetButton) {
+    resetButton.addEventListener("click", function () {
+      document.querySelectorAll("[data-severity-filter]").forEach(function (box) {
+        box.checked = true;
+      });
+      applyFilters();
+    });
+  }
+  applyFilters();
+});
+</script>
+<script>"use strict";
+// OpenFox feedback capture (Todo 17; wired into the page by Todo 18).
+//
+// Reimplements, in vanilla JS, the annotation behaviors the spec points at
+// in Lavish (spec section 5.2: element/text selection annotations, feedback
+// serialization) — no upstream code is executed or shelled out to.
+//
+// Safety/correctness rules honored here (spec sections 8.3, 11.3-11.5):
+// - Listeners are registered with addEventListener only; no inline handler
+//   attributes, so the file stays hash-includable under the page CSP.
+// - User text (notes, selected text, selectors) is only ever inserted via
+//   textContent / value properties. This file never builds HTML strings
+//   from user input, so markup in a note stays inert text.
+// - No network calls. Export downloads feedback.json via a Blob and also
+//   fills a readonly textarea as a copy fallback.
+// - No dynamic code execution of any kind.
+//
+// Capture target fidelity (Feedback IR Target requires file_path +
+// start_line/end_line, so every mode resolves a best-effort file+range):
+// 1. Finding note: bound to the clicked finding card; file/lines come from
+//    window.__openfoxReview.findings when present, else the card datasets.
+// 2. Text annotation: the live Selection Range snapshot (text, anchor
+//    element path, offsets) is captured at mouseup. File context comes
+//    from the closest [data-file-path] ancestor (diff viewer, Todo 16);
+//    line range from a [data-line] ancestor if present, else 1..1. The
+//    selected-text snapshot rides in the exported body under a
+//    "Selected:" marker because the IR has no selection field.
+// 3. Element annotation: a CSS selector path (id / classes / nth-of-type
+//    chain, depth capped) identifies the clicked element; it is recorded
+//    in the body under a "Selector:" marker for the same reason. File
+//    context resolves like mode 2, falling back to the first review file.
+// 4. General comment: file chosen from a select populated from the review
+//    file inventory, lines 1..1.
+//
+// Draft state: while any entry is unsubmitted, the banner element
+// (.feedback-unsubmitted-banner) is visible and draft list items carry
+// .feedback-unsubmitted. Export hides the banner and flips drafts to
+// .feedback-submitted. window.__openfoxReview is read lazily at capture
+// and export time (its script may run after this one).
+
+var MAX_SELECTOR_DEPTH = 5;
+var FALLBACK_FILE = "openfox-review.html";
+var idCounter = 0;
+var entries = [];
+var annotateElementMode = false;
+var lastSelection = null;
+
+function makeId() {
+  if (window.crypto && typeof window.crypto.randomUUID === "function") {
+    return window.crypto.randomUUID();
+  }
+  idCounter += 1;
+  return "feedback_" + Date.now().toString(36) + "_" + idCounter;
+}
+
+function reviewData() {
+  return window.__openfoxReview || null;
+}
+
+function findFinding(findingId) {
+  var review = reviewData();
+  if (!review || !Array.isArray(review.findings)) {
+    return null;
+  }
+  for (var i = 0; i < review.findings.length; i += 1) {
+    if (review.findings[i].id === findingId) {
+      return review.findings[i];
+    }
+  }
+  return null;
+}
+
+function reviewFiles() {
+  var review = reviewData();
+  if (review && Array.isArray(review.files)) {
+    return review.files.map(function (file) {
+      return file.path;
+    }).filter(function (path) {
+      return typeof path === "string" && path.length > 0;
+    });
+  }
+  return [];
+}
+
+function firstReviewFile() {
+  var files = reviewFiles();
+  return files.length > 0 ? files[0] : FALLBACK_FILE;
+}
+
+function closestElement(node, selector) {
+  var element = node && node.nodeType === 1 ? node : node && node.parentElement;
+  return element && typeof element.closest === "function"
+    ? element.closest(selector)
+    : null;
+}
+
+function datasetFile(element) {
+  if (!element || !element.dataset) {
+    return null;
+  }
+  return element.dataset.filePath || null;
+}
+
+function ancestorLine(element) {
+  var holder = closestElement(element, "[data-line]");
+  if (holder && holder.dataset && holder.dataset.line) {
+    var line = parseInt(holder.dataset.line, 10);
+    if (Number.isFinite(line) && line > 0) {
+      return line;
+    }
+  }
+  return 1;
+}
+
+function selectorPath(element) {
+  var parts = [];
+  var node = element;
+  var depth = 0;
+  while (node && node.nodeType === 1 && depth < MAX_SELECTOR_DEPTH) {
+    var part = node.tagName.toLowerCase();
+    if (node.id) {
+      parts.unshift("#" + node.id);
+      break;
+    }
+    var classes = [];
+    if (node.classList) {
+      node.classList.forEach(function (name) {
+        if (name.indexOf("feedback") !== 0) {
+          classes.push(name);
+        }
+      });
+    }
+    if (classes.length > 0) {
+      part += "." + classes.join(".");
+    }
+    var parent = node.parentElement;
+    if (parent) {
+      var siblings = Array.prototype.filter.call(parent.children, function (child) {
+        return child.tagName === node.tagName;
+      });
+      var index = siblings.indexOf(node) + 1;
+      if (index > 0) {
+        part += ":nth-of-type(" + index + ")";
+      }
+    }
+    parts.unshift(part);
+    node = parent;
+    depth += 1;
+  }
+  return parts.join(" > ");
+}
+
+function el(tag, className, text) {
+  var node = document.createElement(tag);
+  if (className) {
+    node.className = className;
+  }
+  if (typeof text === "string") {
+    node.textContent = text;
+  }
+  return node;
+}
+
+function setStatus(text) {
+  var status = document.getElementById("feedback-status");
+  if (status) {
+    status.textContent = text;
+  }
+}
+
+function renderDraftList() {
+  var list = document.getElementById("feedback-list");
+  if (!list) {
+    return;
+  }
+  while (list.firstChild) {
+    list.removeChild(list.firstChild);
+  }
+  entries.forEach(function (entry) {
+    var label = entry.kind + " · " + entry.target.file_path + ":" +
+      entry.target.start_line + "-" + entry.target.end_line +
+      (entry.target.finding_id ? " · " + entry.target.finding_id : "") +
+      " — " + entry.body;
+    var item = el("li", entry.submitted ? "feedback-entry feedback-submitted" : "feedback-entry feedback-unsubmitted", label);
+    item.dataset.feedbackId = entry.id;
+    list.appendChild(item);
+  });
+  var banner = document.getElementById("feedback-unsubmitted-banner");
+  if (banner) {
+    var hasDraft = entries.some(function (entry) {
+      return !entry.submitted;
+    });
+    banner.hidden = !hasDraft;
+  }
+}
+
+function addEntry(kind, target, body) {
+  entries.push({
+    id: makeId(),
+    kind: kind,
+    target: target,
+    body: body,
+    created_at: new Date().toISOString(),
+    submitted: false
+  });
+  renderDraftList();
+}
+
+function buildForm(fields, submitLabel, onSubmit) {
+  var form = el("form", "feedback-form");
+  fields.forEach(function (field) {
+    form.appendChild(field);
+  });
+  var button = el("button", "feedback-submit", submitLabel);
+  button.type = "submit";
+  form.appendChild(button);
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+    onSubmit();
+  });
+  return form;
+}
+
+function noteTextarea(id, label) {
+  var wrap = el("div", "feedback-field");
+  var caption = el("label", "feedback-label", label);
+  caption.htmlFor = id;
+  var textarea = document.createElement("textarea");
+  textarea.id = id;
+  textarea.rows = 3;
+  textarea.required = true;
+  wrap.appendChild(caption);
+  wrap.appendChild(textarea);
+  return { wrap: wrap, textarea: textarea };
+}
+
+function openFindingForm(card) {
+  var findingId = card.dataset.findingId;
+  var finding = findFinding(findingId);
+  var filePath = (finding && finding.file_path) || datasetFile(card) || firstReviewFile();
+  var startLine = finding && finding.start_line > 0 ? finding.start_line : 1;
+  var endLine = finding && finding.end_line >= startLine ? finding.end_line : startLine;
+
+  var host = document.getElementById("feedback-active-form");
+  if (!host) {
+    return;
+  }
+  while (host.firstChild) {
+    host.removeChild(host.firstChild);
+  }
+  var note = noteTextarea("feedback-finding-note", "Note for " + findingId);
+  var form = buildForm([note.wrap], "Add finding note", function () {
+    var body = note.textarea.value.trim();
+    if (!body) {
+      return;
+    }
+    addEntry("finding_comment", {
+      file_path: filePath,
+      finding_id: findingId,
+      start_line: startLine,
+      end_line: endLine
+    }, body);
+    setStatus("Finding note added (not submitted).");
+    while (host.firstChild) {
+      host.removeChild(host.firstChild);
+    }
+  });
+  host.appendChild(form);
+  note.textarea.focus();
+}
+
+function captureSelection() {
+  var selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+    return null;
+  }
+  var range = selection.getRangeAt(0);
+  var anchorElement = closestElement(range.startContainer, "*");
+  var fileHolder = closestElement(range.startContainer, "[data-file-path]");
+  var filePath = datasetFile(fileHolder);
+  var findingCard = closestElement(range.startContainer, "[data-finding-id]");
+  if (!filePath && findingCard) {
+    filePath = datasetFile(findingCard);
+    var finding = findFinding(findingCard.dataset.findingId);
+    if (finding) {
+      filePath = filePath || finding.file_path;
+    }
+  }
+  return {
+    text: range.toString(),
+    anchorPath: anchorElement ? selectorPath(anchorElement) : "",
+    startOffset: range.startOffset,
+    endOffset: range.endOffset,
+    filePath: filePath || firstReviewFile(),
+    startLine: findingCard && findFinding(findingCard.dataset.findingId)
+      ? findFinding(findingCard.dataset.findingId).start_line || ancestorLine(range.startContainer)
+      : ancestorLine(range.startContainer),
+    findingId: findingCard ? findingCard.dataset.findingId : undefined
+  };
+}
+
+function showSelectionForm() {
+  var host = document.getElementById("feedback-active-form");
+  if (!host || !lastSelection) {
+    return;
+  }
+  while (host.firstChild) {
+    host.removeChild(host.firstChild);
+  }
+  var preview = el("p", "feedback-selection-preview", "Selected: " + lastSelection.text);
+  var note = noteTextarea("feedback-selection-note", "Annotation for the selected text");
+  var form = buildForm([preview, note.wrap], "Add text annotation", function () {
+    var body = note.textarea.value.trim();
+    if (!body) {
+      return;
+    }
+    var snapshot = body + "\n\nSelected: " + lastSelection.text +
+      "\nAnchor: " + lastSelection.anchorPath +
+      " (offsets " + lastSelection.startOffset + "-" + lastSelection.endOffset + ")";
+    var target = {
+      file_path: lastSelection.filePath,
+      start_line: lastSelection.startLine,
+      end_line: lastSelection.startLine
+    };
+    if (lastSelection.findingId) {
+      target.finding_id = lastSelection.findingId;
+    }
+    addEntry("text_annotation", target, snapshot);
+    setStatus("Text annotation added (not submitted).");
+    while (host.firstChild) {
+      host.removeChild(host.firstChild);
+    }
+  });
+  host.appendChild(form);
+  note.textarea.focus();
+}
+
+function openElementForm(element) {
+  var host = document.getElementById("feedback-active-form");
+  if (!host) {
+    return;
+  }
+  while (host.firstChild) {
+    host.removeChild(host.firstChild);
+  }
+  var selector = selectorPath(element);
+  var fileHolder = closestElement(element, "[data-file-path]");
+  var card = closestElement(element, "[data-finding-id]");
+  var filePath = datasetFile(fileHolder) || datasetFile(card) || firstReviewFile();
+  var finding = card ? findFinding(card.dataset.findingId) : null;
+  var startLine = finding && finding.start_line > 0 ? finding.start_line : ancestorLine(element);
+
+  var preview = el("p", "feedback-element-preview", "Selector: " + selector);
+  var note = noteTextarea("feedback-element-note", "Annotation for the selected element");
+  var form = buildForm([preview, note.wrap], "Add element annotation", function () {
+    var body = note.textarea.value.trim();
+    if (!body) {
+      return;
+    }
+    var target = {
+      file_path: filePath,
+      start_line: startLine,
+      end_line: startLine
+    };
+    if (finding) {
+      target.finding_id = finding.id;
+    }
+    addEntry("element_annotation", target, body + "\n\nSelector: " + selector);
+    setStatus("Element annotation added (not submitted).");
+    while (host.firstChild) {
+      host.removeChild(host.firstChild);
+    }
+  });
+  host.appendChild(form);
+  note.textarea.focus();
+}
+
+function exportFeedback() {
+  var review = reviewData();
+  if (!review || !review.review_id || !review.head_sha) {
+    setStatus("Review data unavailable; cannot export yet.");
+    return;
+  }
+  var document_ = {
+    schema_version: "1",
+    review_id: review.review_id,
+    repository_id: review.repository && review.repository.id,
+    pull_request_number: review.pull_request && review.pull_request.number,
+    head_sha: review.head_sha,
+    feedback: entries.map(function (entry) {
+      return {
+        id: entry.id,
+        kind: entry.kind,
+        target: entry.target,
+        body: entry.body,
+        created_at: entry.created_at
+      };
+    })
+  };
+  var json = JSON.stringify(document_, null, 2);
+  var output = document.getElementById("feedback-export-output");
+  if (output) {
+    output.hidden = false;
+    output.value = json;
+    output.select();
+  }
+  try {
+    var blob = new Blob([json], { type: "application/json" });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = "feedback.json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  } catch {
+    // Textarea fallback above still carries the payload for copy/paste.
+  }
+  entries.forEach(function (entry) {
+    entry.submitted = true;
+  });
+  renderDraftList();
+  setStatus("Feedback exported as feedback.json (also in the box above to copy).");
+}
+
+function buildPanel() {
+  var panel = el("section", "feedback-panel");
+  panel.id = "feedback-panel";
+
+  var banner = el("div", "feedback-unsubmitted-banner", "Not submitted — export feedback to save these annotations.");
+  banner.id = "feedback-unsubmitted-banner";
+  banner.hidden = true;
+  banner.dataset.feedbackState = "unsubmitted";
+  panel.appendChild(banner);
+
+  panel.appendChild(el("h2", "feedback-title", "Feedback"));
+
+  var host = el("div", "feedback-active-form");
+  host.id = "feedback-active-form";
+  panel.appendChild(host);
+
+  var generalNote = noteTextarea("feedback-general-note", "General comment");
+  var fileSelect = document.createElement("select");
+  fileSelect.id = "feedback-general-file";
+  reviewFiles().forEach(function (path) {
+    var option = document.createElement("option");
+    option.value = path;
+    option.textContent = path;
+    fileSelect.appendChild(option);
+  });
+  if (!fileSelect.options.length) {
+    var fallback = document.createElement("option");
+    fallback.value = firstReviewFile();
+    fallback.textContent = fallback.value;
+    fileSelect.appendChild(fallback);
+  }
+  var fileField = el("div", "feedback-field");
+  var fileCaption = el("label", "feedback-label", "File");
+  fileCaption.htmlFor = "feedback-general-file";
+  fileField.appendChild(fileCaption);
+  fileField.appendChild(fileSelect);
+  panel.appendChild(buildForm(
+    [generalNote.wrap, fileField],
+    "Add general comment",
+    function () {
+      var body = generalNote.textarea.value.trim();
+      if (!body) {
+        return;
+      }
+      addEntry("general_comment", {
+        file_path: fileSelect.value || firstReviewFile(),
+        start_line: 1,
+        end_line: 1
+      }, body);
+      setStatus("General comment added (not submitted).");
+      generalNote.textarea.value = "";
+    }
+  ));
+
+  var toggle = el("button", "feedback-element-toggle", "Annotate element");
+  toggle.type = "button";
+  toggle.id = "feedback-element-toggle";
+  toggle.setAttribute("aria-pressed", "false");
+  toggle.addEventListener("click", function () {
+    annotateElementMode = !annotateElementMode;
+    toggle.setAttribute("aria-pressed", annotateElementMode ? "true" : "false");
+    setStatus(annotateElementMode
+      ? "Element annotation: click the element to annotate."
+      : "Element annotation cancelled.");
+  });
+  panel.appendChild(toggle);
+
+  var exportButton = el("button", "feedback-export", "Export feedback JSON");
+  exportButton.type = "button";
+  exportButton.id = "feedback-export";
+  exportButton.addEventListener("click", exportFeedback);
+  panel.appendChild(exportButton);
+
+  var output = document.createElement("textarea");
+  output.id = "feedback-export-output";
+  output.className = "feedback-export-output";
+  output.readOnly = true;
+  output.hidden = true;
+  output.rows = 8;
+  panel.appendChild(output);
+
+  var status = el("p", "feedback-status");
+  status.id = "feedback-status";
+  status.setAttribute("role", "status");
+  panel.appendChild(status);
+
+  var list = el("ul", "feedback-list");
+  list.id = "feedback-list";
+  panel.appendChild(list);
+
+  document.body.appendChild(panel);
+}
+
+function insidePanel(element) {
+  return Boolean(closestElement(element, "#feedback-panel"));
+}
+
+document.addEventListener("DOMContentLoaded", function () {
+  buildPanel();
+
+  document.addEventListener("click", function (event) {
+    if (insidePanel(event.target)) {
+      return;
+    }
+    if (annotateElementMode) {
+      annotateElementMode = false;
+      var toggle = document.getElementById("feedback-element-toggle");
+      if (toggle) {
+        toggle.setAttribute("aria-pressed", "false");
+      }
+      openElementForm(event.target);
+      return;
+    }
+    var card = closestElement(event.target, "[data-finding-id]");
+    if (card) {
+      openFindingForm(card);
+    }
+  });
+
+  document.addEventListener("mouseup", function (event) {
+    if (insidePanel(event.target)) {
+      return;
+    }
+    var snapshot = captureSelection();
+    if (snapshot && snapshot.text.trim().length > 0) {
+      lastSelection = snapshot;
+      showSelectionForm();
+    }
+  });
+});
+</script>
+</body>
+</html>

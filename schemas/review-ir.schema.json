@@ -1,0 +1,271 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Review",
+  "description": "A versioned review intermediate representation.",
+  "type": "object",
+  "required": [
+    "base_sha",
+    "chapters",
+    "files",
+    "findings",
+    "generated_at",
+    "head_sha",
+    "pull_request",
+    "repository",
+    "review_id",
+    "schema_version",
+    "summary"
+  ],
+  "properties": {
+    "base_sha": {
+      "type": "string"
+    },
+    "chapters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Chapter"
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FileEntry"
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Finding"
+      }
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "head_sha": {
+      "type": "string"
+    },
+    "pull_request": {
+      "$ref": "#/definitions/PullRequest"
+    },
+    "repository": {
+      "$ref": "#/definitions/Repository"
+    },
+    "review_id": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "summary": {
+      "$ref": "#/definitions/Summary"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "Chapter": {
+      "description": "A logical grouping of findings and files.",
+      "type": "object",
+      "required": [
+        "file_paths",
+        "finding_ids",
+        "id",
+        "risk",
+        "summary",
+        "title"
+      ],
+      "properties": {
+        "file_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "finding_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "risk": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DiffSide": {
+      "description": "The diff side a finding attaches to.",
+      "type": "string",
+      "enum": [
+        "LEFT",
+        "RIGHT"
+      ]
+    },
+    "FileEntry": {
+      "description": "One changed file in the reviewed diff.",
+      "type": "object",
+      "required": [
+        "additions",
+        "deletions",
+        "path",
+        "status"
+      ],
+      "properties": {
+        "additions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "deletions": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Finding": {
+      "description": "A single review finding with a source location.",
+      "type": "object",
+      "required": [
+        "body",
+        "confidence",
+        "end_line",
+        "evidence",
+        "file_path",
+        "id",
+        "severity",
+        "side",
+        "start_line",
+        "title"
+      ],
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "format": "double"
+        },
+        "end_line": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "file_path": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/definitions/Severity"
+        },
+        "side": {
+          "$ref": "#/definitions/DiffSide"
+        },
+        "start_line": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "PullRequest": {
+      "description": "Pull-request identity. This is contextual data, not the repository identity.",
+      "type": "object",
+      "required": [
+        "number",
+        "url"
+      ],
+      "properties": {
+        "number": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Repository": {
+      "description": "Repository identity. `id` is immutable for the lifetime of a repository and is the authoritative identity; the PR number alone is not sufficient.",
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "owner"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Severity": {
+      "description": "Closed severity set. The spec illustrates `warning`; the remaining variants are the minimal closed set needed to classify review findings.",
+      "type": "string",
+      "enum": [
+        "critical",
+        "warning",
+        "info"
+      ]
+    },
+    "Summary": {
+      "description": "Human-facing review summary text.",
+      "type": "object",
+      "required": [
+        "prologue",
+        "risk_context",
+        "title"
+      ],
+      "properties": {
+        "prologue": {
+          "type": "string"
+        },
+        "risk_context": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

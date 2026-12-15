@@ -1,0 +1,198 @@
+/* OpenFox review styles (Todo 15 shell + Todo 16 interactions).
+   Tokens only; no external assets. Layout: single column on phone,
+   chapter-nav sidebar at >=1024px. Long diff/content lines always
+   wrap so the page never scrolls horizontally. */
+:root {
+  --color-bg: #f6f4ef;
+  --color-surface: #fffdf8;
+  --color-ink: #1c2333;
+  --color-muted: #5b6472;
+  --color-line: #d8d2c4;
+  --color-accent: #b3541e;
+  --color-critical: #9b2226;
+  --color-warning: #8a5a00;
+  --color-info: #24507a;
+  --color-add: #e4f0e4;
+  --color-delete: #f8e8e4;
+  --color-highlight: #fdf0c4;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --radius: 8px;
+  --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html { overflow-x: hidden; }
+
+body {
+  margin: 0;
+  overflow-x: hidden;
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  line-height: 1.55;
+}
+
+[hidden] { display: none !important; }
+
+:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: absolute;
+  left: var(--space-4);
+  top: -4rem;
+  z-index: 10;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius);
+}
+.skip-link:focus-visible { top: var(--space-2); }
+
+.review-header {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: var(--space-8) var(--space-6) var(--space-4);
+  border-bottom: 1px solid var(--color-line);
+}
+.review-icon svg { width: 2.5rem; height: 2.5rem; display: block; }
+.review-icon { color: var(--color-accent); margin-bottom: var(--space-3); }
+.review-title { font-size: 1.75rem; margin: 0 0 var(--space-4); overflow-wrap: anywhere; }
+
+.review-meta { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4); margin: 0; }
+.meta-label { color: var(--color-muted); font-weight: 600; }
+.meta-value { overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 0.9rem; min-width: 0; }
+
+.review-layout { max-width: 80rem; margin: 0 auto; }
+.review-main { min-width: 0; }
+
+.summary-section, .risk-section, .files-section, .chapter,
+.orphan-findings, .findings-summary, .finding-detail, .diff-viewer {
+  padding: var(--space-4) var(--space-6);
+}
+
+section h2 { font-size: 1.35rem; margin-top: var(--space-8); overflow-wrap: anywhere; }
+.summary-section p, .risk-section p, .chapter-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Chapter navigation */
+.chapter-nav { padding: var(--space-4) var(--space-6); }
+.chapter-nav-title { font-size: 1.1rem; margin: 0 0 var(--space-3); }
+.chapter-nav-list { list-style: none; margin: 0; padding: 0; }
+.chapter-nav-list li { margin-bottom: var(--space-2); }
+.chapter-nav-list a { color: var(--color-info); overflow-wrap: anywhere; }
+.chapter-nav-count {
+  display: inline-block; min-width: 1.6rem; text-align: center;
+  border: 1px solid var(--color-line); border-radius: var(--radius);
+  padding: 0 var(--space-1); margin-left: var(--space-2);
+  font-family: var(--font-mono); font-size: 0.85rem; color: var(--color-muted);
+}
+.keyboard-help { color: var(--color-muted); font-size: 0.9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Severity filters + detail panel */
+.severity-filters { border: 1px solid var(--color-line); border-radius: var(--radius); padding: var(--space-4); }
+.severity-filter { display: inline-flex; align-items: center; gap: var(--space-2); margin-right: var(--space-4); min-height: 2.75rem; cursor: pointer; }
+.severity-filter input { width: 1.25rem; height: 1.25rem; margin: 0; }
+.filter-reset, .finding-select, .finding-detail-close {
+  font: inherit; cursor: pointer; min-height: 2.75rem;
+  background: var(--color-surface); color: var(--color-ink);
+  border: 1px solid var(--color-line); border-radius: var(--radius);
+  padding: var(--space-2) var(--space-4);
+}
+.filter-status, .findings-count { color: var(--color-muted); }
+.finding-detail {
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius);
+  margin: var(--space-4) var(--space-6);
+}
+.finding-detail-title { font-size: 1.25rem; margin-top: 0; overflow-wrap: anywhere; }
+.finding-detail-text, .finding-detail-location { white-space: pre-wrap; overflow-wrap: anywhere; }
+.finding-detail-evidence li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.finding-detail-source { color: var(--color-info); font-family: var(--font-mono); overflow-wrap: anywhere; }
+
+/* Files list */
+.file-list { list-style: none; margin: 0; padding: 0; }
+.file-entry {
+  display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4);
+  padding: var(--space-2) 0; border-bottom: 1px solid var(--color-line);
+  font-family: var(--font-mono); font-size: 0.9rem;
+}
+.file-path { overflow-wrap: anywhere; min-width: 0; }
+.file-stats { color: var(--color-muted); }
+
+/* Chapters + findings */
+.chapter { border-bottom: 1px solid var(--color-line); }
+.chapter-risk { color: var(--color-muted); }
+.chapter-files { font-family: var(--font-mono); font-size: 0.9rem; overflow-wrap: anywhere; }
+
+.finding {
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius);
+  padding: var(--space-4) var(--space-6);
+  margin: var(--space-4) 0;
+}
+.finding.is-selected { border-color: var(--color-accent); }
+.finding-title { font-size: 1.1rem; margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
+.finding-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 var(--space-3); }
+.finding-meta { color: var(--color-muted); font-size: 0.9rem; margin: 0 0 var(--space-3); }
+.finding-location { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.finding-evidence { margin: 0 0 var(--space-3); padding-left: var(--space-6); }
+.finding-evidence li { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: var(--space-1); }
+.finding-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; margin: 0; }
+.finding-source-link { color: var(--color-info); font-family: var(--font-mono); font-size: 0.9rem; overflow-wrap: anywhere; }
+
+.severity-critical .finding-title { color: var(--color-critical); }
+.severity-warning .finding-title { color: var(--color-warning); }
+.severity-info .finding-title { color: var(--color-info); }
+
+/* Diff viewer */
+.diff-file { border: 1px solid var(--color-line); border-radius: var(--radius); background: var(--color-surface); padding: var(--space-4); margin: var(--space-4) 0; min-width: 0; }
+.diff-file-title { font-family: var(--font-mono); font-size: 1rem; margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
+.diff-file-meta { color: var(--color-muted); font-family: var(--font-mono); font-size: 0.9rem; margin: 0 0 var(--space-3); }
+.diff-binary-note, .diff-empty-note, .diff-empty { color: var(--color-muted); }
+.diff-hunk-header { font-family: var(--font-mono); font-size: 0.85rem; color: var(--color-muted); margin: var(--space-4) 0 var(--space-2); overflow-wrap: anywhere; }
+.diff-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-family: var(--font-mono); font-size: 0.85rem; }
+.diff-lineno { width: 3.25rem; text-align: right; color: var(--color-muted); padding: 0 var(--space-2); vertical-align: top; user-select: none; }
+.diff-sign { width: 1.5rem; text-align: center; padding: 0; vertical-align: top; user-select: none; }
+.diff-content { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; padding: 0 var(--space-1); vertical-align: top; }
+.diff-no-newline { color: var(--color-muted); }
+.diff-add { background: var(--color-add); }
+.diff-delete { background: var(--color-delete); }
+.diff-line.is-highlighted { background: var(--color-highlight); }
+.diff-line.is-highlighted .diff-content { font-weight: 700; }
+
+@media (min-width: 64rem) {
+  .review-layout {
+    display: grid;
+    grid-template-columns: 17rem minmax(0, 1fr);
+    gap: var(--space-6);
+    align-items: start;
+  }
+  .chapter-nav { position: sticky; top: var(--space-4); }
+}
+
+@media (max-width: 40rem) {
+  .review-header, .summary-section, .risk-section,
+  .files-section, .chapter, .orphan-findings, .findings-summary,
+  .diff-viewer, .chapter-nav { padding: var(--space-4); }
+  .finding-detail { margin: var(--space-4); }
+  .finding { padding: var(--space-4); }
+  .review-meta { grid-template-columns: 1fr; gap: var(--space-1); }
+  .severity-filter { display: flex; margin-right: 0; }
+}
+
+@media print {
+  .chapter-nav, .severity-filters, .skip-link { display: none; }
+  body { background: #fff; }
+  .finding, .diff-file { break-inside: avoid; }
+}

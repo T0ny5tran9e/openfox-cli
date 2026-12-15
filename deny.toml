@@ -1,0 +1,157 @@
+# OpenFox dependency policy (spec §6.1, D15).
+# Only MIT and Apache-2.0 licensed dependencies are permitted.
+# Schema verified against cargo-deny 0.20.2 (`cargo deny init` template).
+#
+# 2026-12-14 orchestrator decision: grant NARROW per-crate license
+# exceptions below instead of growing the allow list. The spec-mandated
+# reqwest stack (rustls/aws-lc-rs + url/icu trees) unavoidably pulls in
+# permissive-family transitive crates licensed ISC, BSD-3-Clause,
+# MIT-0, Unicode-3.0, or CDLA-Permissive-2.0. Per-crate exceptions keep
+# the MIT/Apache-2.0 policy visible and auditable: each exception names
+# one crate and only the license(s) beyond MIT/Apache-2.0 that crate's
+# registered license expression requires, and any future permissive
+# crate still needs its own explicit exception. The allow list is
+# unchanged and copyleft (GPL/LGPL/AGPL/MPL/EPL/CC-BY-SA etc.) remains
+# denied. Evidence: target/test-logs/deny-decision.txt.
+
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+confidence-threshold = 0.8
+
+[[licenses.exceptions]]
+allow = ["ISC"]
+name = "aws-lc-rs"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["ISC", "BSD-3-Clause", "MIT-0"]
+name = "aws-lc-sys"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "icu_collections"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "icu_locale_core"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "icu_normalizer"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "icu_normalizer_data"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "icu_properties"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "icu_properties_data"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "icu_provider"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "litemap"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "potential_utf"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["ISC"]
+name = "rustls-webpki"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["BSD-3-Clause"]
+name = "subtle"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "tinystr"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "unicode-ident"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["ISC"]
+name = "untrusted"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["CDLA-Permissive-2.0"]
+name = "webpki-root-certs"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "writeable"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "yoke"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "yoke-derive"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "zerofrom"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "zerofrom-derive"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "zerotrie"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "zerovec"
+version = "*"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+name = "zerovec-derive"
+version = "*"
+
+[advisories]
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "warn"
+unknown-git = "warn"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

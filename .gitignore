@@ -1,0 +1,33 @@
+/target/
+/build/
+/dist/
+*.log
+*.gguf
+.env
+
+# ── Node.js / npm / pnpm ─────────────────────────────────────
+node_modules/
+
+# ── Agent tooling runtime / transient ──────────────────────
+.omo/
+.ua/
+.sisyphus/
+
+# ── OpenCode framework / regeneratable caches ────────────────
+.opencode/*
+.pi/
+.pi.backup/
+opencode-proxy/
+
+# ── Agent tooling / regeneratable caches ───────────────────
+.agents/
+.codegraph
+.ai/
+
+# ── BMad framework / tooling ─────────────────────────────────
+.bmad-core/
+.bmad-creative-writing/
+.bmad-infrastructure-devops/
+.sentrux/
+_bmad/
+skills-lock.json

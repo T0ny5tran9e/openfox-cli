@@ -1,0 +1,81 @@
+{
+  "schema_version": "1",
+  "review_id": "review_2873449c0ed7dde9",
+  "repository": {
+    "owner": "example",
+    "name": "project",
+    "id": 123
+  },
+  "pull_request": {
+    "number": 42,
+    "url": "https://github.com/example/project/pull/42"
+  },
+  "base_sha": "1111111111111111111111111111111111111111",
+  "head_sha": "2222222222222222222222222222222222222222",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "summary": {
+    "title": "Review summary",
+    "prologue": "What changed and why",
+    "risk_context": "Areas requiring attention"
+  },
+  "chapters": [
+    {
+      "id": "chapter_001",
+      "title": "Data model changes",
+      "summary": "Introduces the new model",
+      "file_paths": [
+        "src/model.rs",
+        "src/main.rs"
+      ],
+      "risk": "medium",
+      "finding_ids": [
+        "finding_c7339e742d9a55e7",
+        "finding_79e1086a8dc5a719"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "src/model.rs",
+      "status": "modified",
+      "additions": 12,
+      "deletions": 4
+    },
+    {
+      "path": "src/main.rs",
+      "status": "modified",
+      "additions": 3,
+      "deletions": 1
+    }
+  ],
+  "findings": [
+    {
+      "id": "finding_c7339e742d9a55e7",
+      "severity": "warning",
+      "title": "Potential invalid state",
+      "body": "Explain the issue and evidence.",
+      "file_path": "src/model.rs",
+      "start_line": 20,
+      "end_line": 24,
+      "side": "RIGHT",
+      "confidence": 0.84,
+      "evidence": [
+        "Relevant code or diff evidence"
+      ]
+    },
+    {
+      "id": "finding_79e1086a8dc5a719",
+      "severity": "critical",
+      "title": "Unchecked boundary",
+      "body": "The new call site skips validation.",
+      "file_path": "src/main.rs",
+      "start_line": 5,
+      "end_line": 5,
+      "side": "LEFT",
+      "confidence": 0.95,
+      "evidence": [
+        "Removed guard in the old revision"
+      ]
+    }
+  ]
+}
