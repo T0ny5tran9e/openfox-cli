@@ -1,20 +1,18 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/fox-core",
-    "crates/fox-review",
-    "crates/fox-diff",
-    "crates/fox-llm",
-    "crates/fox-schema",
-    "crates/fox-render",
-    "crates/fox-feedback",
-    "crates/fox-github",
-    "crates/fox-deploy",
-    "crates/fox-cli",
+    "crates/openfox-core",
+    "crates/openfox-review",
+    "crates/openfox-diff",
+    "crates/openfox-agent",
+    "crates/openfox-schema",
+    "crates/openfox-render",
+    "crates/openfox-feedback",
+    "crates/openfox-cli",
 ]
 
 [workspace.package]
 edition = "2024"
 rust-version = "1.89.0"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 publish = false

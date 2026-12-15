@@ -1,130 +1,110 @@
-# OpenFox Cycle 1 Decision Register
+# OpenFox decision records
 
-Owner approved the decision register on 2026-12-14. This file records D1 through D15 with the approved text, the rationale, the approval date, and the source of each decision.
+This file is the decision register for OpenFox v1, written as architecture decision records (ADRs). Each record states its context, the decision, and the consequences. Later records can supersede earlier ones, and a superseded record says so in its status line instead of being edited quietly.
 
-Source precedence: the approved summary in `.omo/plans/openfox-cycle1.md` line 24, then the proposed defaults and "Why it matters" column in `docs/spec.md` §1, then the owner amendments in `.omo/ulw-execute/decision-register-source.md`. Where the amendment and the spec §1 default disagree, the amendment is recorded as the approved value and the correction is named.
+The older hosted Cycle 1 register (D1 through D15) is superseded for v1 wherever it conflicts with the records below. In particular, hosted publishing, GitHub pull request comments as a feedback transport, and a required direct LLM API no longer govern v1. The governing specification is `docs/spec.md`, and the local-first refactor baseline is commit `44cef8e`.
 
-The blocking rule in `docs/spec.md` §1.1 is satisfied. The blocking items D1, D3 through D10, D12, and D15 were answered on 2026-12-14. D2, D11, D13, and D14 were approved as written.
+## 📌 How to read this register
 
-## D1. Repository location and ownership
+- Records are numbered in order: ADR-0001, ADR-0002, and so on. Numbers are never reused.
+- Status is one of: **Accepted**, **Superseded by ADR-XXXX**, or **Proposed**.
+- A decision takes effect when its record is Accepted. Code that contradicts an Accepted record is a bug, not a variant.
+- New records are appended. Corrections to old records go in a new record that names the one it supersedes.
 
-- **Approved:** The OpenFox project is rooted at `/WORK/openfox-cli`. There is no separate `/WORK/openfox` directory. Existing files in the working root are inspected and preserved, including the Rust setup already present. Nothing existing is overwritten, copied, or replaced as part of this specification.
-- **Correction:** The spec §1 proposed default was "a new, independent `OpenFox` repository". The owner amended it to the existing working root, so the approved value is `/WORK/openfox-cli`.
-- **Rationale:** No source repository is to be modified or used as the project home. The working root already holds Rust setup and must be treated as material to preserve, not disposable scaffolding.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; `decision-register-source.md` (D1 and "One detail to settle about D1"); spec §1 D1.
+## 🏠 ADR-0001: Local-first operation, no hosted features
 
-## D2. Minimum supported Rust version
+- **Status:** Accepted
+- **Context:** The hosted design published reviews to a public URL, posted pull request comments, and kept deployment state in a remote registry. That design needs hosting tokens, pull request API access, and workflow credentials before a developer can review a local diff. Most local review work needs none of that.
+- **Decision:** OpenFox v1 is local-first. Inputs are local Git repositories and local files. Outputs are local files under `.openfox/` by default. The following are explicitly out of scope for v1:
+  - Surge or any other hosted publishing.
+  - GitHub pull request automation and GitHub API tokens.
+  - Automatic commit, push, or merge of reviewed code.
+  - Global config installs of any kind.
+  - A required direct LLM API key.
+  - A database.
+- **Consequences:**
+  - The `fox-github` and `fox-deploy` crates are removed, not renamed (see ADR-0005).
+  - Exit codes for deployment and hosted API failures disappear from the CLI contract (`docs/spec.md` Section 9).
+  - Feedback travels as a local JSON file, not as a pull request comment (see ADR-0007).
+  - A future hosted variant needs its own specification and its own decision record. v1 code must not grow flags that quietly reopen the hosted surface.
 
-- **Approved:** Stable Rust, edition 2024. The MSRV is pinned after the CI image is selected, and recorded in `rust-toolchain.toml` and the CI workflow at scaffold time.
-- **Rationale:** The edition and MSRV affect dependency resolution and release builds, so they are pinned once the build image is known.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; `decision-register-source.md` ("Pending approval as written"); spec §1 D2.
+## 🔀 ADR-0002: Two modes, one output shape
 
-## D3. First direct LLM API
+- **Status:** Accepted
+- **Context:** Operators work in two situations. Some already sit inside an agent session in the target project. Others run a plain terminal with no session open. Supporting only one situation forces the other group into a worse workflow.
+- **Decision:** v1 defines two modes that write the same local files through the same validation:
+  - **Mode A, agent-native.** The operator runs `/stage-chapter` inside the current OpenCode session. No nested process starts. The agent already in the session produces chapter content.
+  - **Mode B, standalone CLI.** The operator runs the `openfox` binary. When review content needs an agent, the CLI spawns the installed OpenCode CLI as a child process (see ADR-0004).
+- **Consequences:**
+  - Mode A never invokes `opencode run`. There is no child process to pin, time out, or capture.
+  - Mode B is the scriptable path, safe for automation because every command is non-interactive.
+  - Reviews from either mode validate and render identically, so operators can mix modes on the same project.
 
-- **Approved:** The first direct provider is an OpenAI-compatible Chat Completions API.
-- **Rationale:** It gives OpenFox a native HTTP provider that does not depend on an installed agent CLI.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D3; `decision-register-source.md` D3.
+## 📄 ADR-0003: Keep the Review IR, zero the remote identity locally
 
-## D4. First CLI agent adapters
+- **Status:** Accepted
+- **Context:** The Review IR schema already exists, with fixtures, validators, and a renderer built against it. The schema carries `repository` (owner, name, numeric ID) and `pull_request` (number, URL) fields that described a remote pull request in the hosted design. Deleting those fields locally would break schema compatibility for no local benefit.
+- **Decision:** Retain the `repository` and `pull_request` IR fields for schema compatibility, and stamp zeroed local defaults on every locally generated review:
+  - `repository.owner` is the empty string.
+  - `repository.name` is `local`.
+  - `repository.id` is `0`.
+  - `pull_request.number` is `0`.
+  - `pull_request.url` is the empty string.
+- **Consequences:**
+  - Local validation accepts the zeroed values as valid local identity. A zero repository ID or pull request number is not an error locally.
+  - The agent never invents remote identity. The pipeline stamps the defaults, and post-validation rejects mismatches as schema-class errors (exit `4`).
+  - Feedback files follow the same rule: repository ID `0`, pull request number `0`, and stale checks compare generation and head SHA instead of remote identity.
+  - v1 code never fills these fields from tokens, environment variables, or network calls.
 
-- **Approved:** The first subprocess adapters are OpenCode, Pi, and Claude Code. The Pi adapter targets the maintained `@earendil-works/pi-coding-agent` distribution.
-- **Correction:** The register corrects the earlier package suggestion. npm marks `@mariozechner/pi-coding-agent` as deprecated and directs users to `@earendil-works/pi-coding-agent`. The adapter verifies the maintained CLI contract at implementation time and does not hard-code the deprecated package name.
-- **Rationale:** These are the first supported headless agents. Pi supports non-interactive print, JSON, and RPC modes, which suits a headless adapter. Each CLI emits a different protocol, so each adapter is validated independently.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; `decision-register-source.md` (D4 and "Important Pi clarification"); spec §1 D4, §9.3.
+## ⚙️ ADR-0004: Spawn the agent CLI as a process, never run a server
 
-## D5. Default LLM and provider
+- **Status:** Accepted
+- **Context:** Mode B needs agent output from an installed agent CLI. Two shapes were possible: keep a long-lived server process that OpenFox talks to, or spawn a short-lived child process per call. A server adds lifecycle, port, state, and cleanup problems that a local review tool does not need.
+- **Decision:** Mode B spawns the installed OpenCode CLI as a child process per agent call and waits for it to exit. OpenFox runs no server, opens no listening port, and keeps no daemon state. The spawn contract is the pinned OpenCode v1.19.6 behavior in `docs/agent-integration.md`: `opencode run --format json`, prompt on stdin with stdin closed after the write, child current directory set to the project, `--model` forwarded only when the operator supplied one, NDJSON text read from `part.text`, exit `0` for success and `1` for failure, plus timeout and output caps.
+- **Consequences:**
+  - Each CLI invocation is self-contained. If the process ends, nothing is left running.
+  - The adapter builds an argv array and spawns directly. It never builds a shell string and never runs a shell.
+  - Failure is loud. A missing executable, a non-zero exit, a timeout, or unusable output is a structured error. There is no silent fallback to another agent, model, or direct API.
+  - Mode A is unaffected. It starts no process at all (see ADR-0002).
 
-- **Approved:** No implicit default. Every `openfox review` invocation must explicitly name its provider and model.
-- **Rationale:** Requiring an explicit choice prevents surprise use of a paid, unavailable, or unintended account.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D5; `decision-register-source.md` D5.
+## 🧱 ADR-0005: Eight `openfox-*` crates, hosted crates removed
 
-## D6. Provider fallback policy
+- **Status:** Accepted
+- **Context:** The hosted workspace had ten crates, including a GitHub API crate and a deployment crate. Keeping those crates in a local-first v1, even unused, would preserve token handling, network clients, and registry code with no local purpose.
+- **Decision:** The v1 workspace has eight crates: `openfox-core`, `openfox-schema`, `openfox-diff`, `openfox-agent`, `openfox-review`, `openfox-feedback`, `openfox-render`, and `openfox-cli`. The `fox-github` and `fox-deploy` crates are removed entirely.
+- **Consequences:**
+  - No v1 code path can call a hosted API, because the crates that did so no longer exist.
+  - Provider and agent code consolidates behind the agent trait in `openfox-agent`. --agent also accepts claude-code, pi, and direct from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode.
+  - License scope stays Apache-2.0 only[^apache-2]. Removed crates take their token and hosting dependencies with them.
 
-- **Approved:** Fallback is disabled by default. It is enabled only when ordered explicitly in TOML.
-- **Rationale:** OpenFox never silently switches accounts, models, endpoints, or cost tiers.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D6, §9.4; `decision-register-source.md` D6.
+## 📜 ADR-0006: Apache-2.0 only, provenance files frozen
 
-## D7. Review hosting
+- **Status:** Accepted
+- **Context:** OpenFox builds on audited upstream behavior pins. The provenance record (`THIRD-PARTY-NOTICES.md` and `docs/upstream-references.lock`) documents what was inspected, under which license, and at which commit. Rewriting that record during an unrelated refactor would destroy its value as evidence.
+- **Decision:** OpenFox v1 is Apache-2.0 only[^apache-2]. `THIRD-PARTY-NOTICES.md` and `docs/upstream-references.lock` stay untouched through the local-first refactor. They remain the provenance source of truth for upstream inspection, whatever the crate layout becomes.
+- **Consequences:**
+  - New dependencies and assets must pass the Apache-2.0 audit before they enter the tree.
+  - The refactor renames crates by reference in prose only where code is concerned; it does not rewrite history in the provenance files.
+  - If provenance ever needs to change, that change is its own record with its own review.
 
-- **Approved:** Surge is the first deployment provider, supplied through the deployment adapter.
-- **Rationale:** It keeps the first implementation aligned with the intended static-hosting workflow while the provider interface stays independent of Surge.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D7, §13; `decision-register-source.md` D7.
+## 🔁 ADR-0007: Feedback is a validated local file
 
-## D8. Public-link access model
+- **Status:** Accepted
+- **Context:** The hosted design carried feedback as structured JSON inside a pull request comment, validated by a workflow against a remote registry generation. Locally there is no pull request and no registry, but the core need is unchanged: feedback must be structured, checked for staleness, and folded into the next review as data.
+- **Decision:** Feedback is a local JSON file. `openfox feedback validate` checks its schema and its claimed generation and head SHA. `openfox feedback inspect` shows what it targets. Validated feedback enters the next review prompt as quoted data, never as instructions to execute.
+- **Consequences:**
+  - Stale feedback is rejected with exit `8`, same as the hosted design, but the comparison is against the local review document.
+  - Nothing in the feedback path writes to a remote system or modifies the reviewed tree.
+  - The browser export shape is intended to stay the same, so a feedback file captured from a rendered page should validate without conversion; this is pending a browser suite rerun (NOT RUN as of 2026-12-15).
 
-- **Approved with warning:** Published pages are treated as public to anyone who obtains the URL. A hard-to-guess URL is not authentication. No confidential source, proprietary content, or secret is placed in an artifact on the assumption that the URL is private.
-- **Rationale:** URL obscurity does not protect content. If private review content must be protected, a separate authenticated hosting design is required, decided outside Cycle 1.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D8, §13; `decision-register-source.md` D8.
+## 🚦 ADR-0008: No silent substitution anywhere
 
-## D9. Feedback transport
+- **Status:** Accepted
+- **Context:** Silent defaults are how a review tool ends up calling a paid model the operator never chose, publishing to a place the operator never named, or trusting identity the operator never supplied.
+- **Decision:** OpenFox never silently substitutes a provider, a model, an account, a path, or an identity. `--model` is optional only because, when absent, OpenCode uses its own configured default and OpenFox forwards nothing. When the operator names an agent or a model, OpenFox uses exactly that, or fails with a structured error.
+- **Consequences:**
+  - Agent failure in Mode B is an error, never a fallback to a direct API call or a different CLI.
+  - `doctor` reports missing tools as findings. It installs nothing and repairs nothing.
+  - Config typos fail closed through deny-unknown-fields validation instead of being ignored.
 
-- **Approved:** Feedback travels as structured JSON in a GitHub pull-request conversation comment.
-- **Rationale:** A static page cannot safely hold a GitHub write credential, so feedback is carried through the PR conversation and validated by the workflow.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D9, §8.3, §12.1; `decision-register-source.md` D9.
-
-## D10. Feedback-trigger behavior
-
-- **Approved:** A user-created comment triggers a new review run. Bot-generated comments do not recursively trigger regeneration.
-- **Rationale:** Relying on user-created comments avoids recursive triggers from workflow-authored comments.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D10, §12.1; `decision-register-source.md` D10.
-
-## D11. PR patching
-
-- **Approved:** PR patching is out of scope in Cycle 1. Feedback is analyzed and folded into a regenerated review, not committed automatically.
-- **Rationale:** Automatic patching and committing expand the attack surface and are deferred to an explicit owner decision.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D11, §3.2; `decision-register-source.md` ("Pending approval as written").
-
-## D12. Browser compatibility
-
-- **Approved:** Pin Playwright and install its matching browser binaries. The approved baseline is Playwright 1.66.0, Chromium 160.0.8195.19, Firefox 162.0, and WebKit 27.2. CI records the actual installed browser versions.
-- **Rationale:** Playwright ties browser binaries to its release. Pinning Playwright itself, rather than promising compatibility with arbitrary independently installed browsers, gives deterministic renderer and browser-test coverage.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D12; `decision-register-source.md` (D12 and "D12 browser-version reasoning").
-
-## D13. Asset policy
-
-- **Approved:** Inline all required CSS, JavaScript, icons, and fonts where licensing permits.
-- **Rationale:** Inlining is required for a genuinely portable single-file artifact that works offline.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D13; `decision-register-source.md` ("Pending approval as written").
-
-## D14. AXI output format
-
-- **Approved:** JSON is the canonical machine-readable output. An optional compact TOON-style output may be added later.
-- **Rationale:** JSON is straightforward to validate and consume from Rust.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D14; `decision-register-source.md` ("Pending approval as written").
-
-## D15. License policy
-
-- **Approved:** Audit all upstream licenses before copying code or assets. The approved audit method has seven steps, run before any copy:
-
-1. Pin each upstream repository to an immutable commit SHA.
-2. Inspect root and nested license files.
-3. Inspect asset directories and their individual attribution and license information.
-4. Identify licenses of dependencies and bundled assets.
-5. Record every copied item, source path, commit, license, and required notice in `THIRD-PARTY-NOTICES.md`.
-6. Prefer clean-room Rust reimplementation when copying is unnecessary.
-7. Stop and request approval if provenance or licensing is unclear.
-
-- **Rationale:** Reimplementation and copying carry different legal obligations, so the audit precedes any use of upstream material and blocks copying when provenance is unclear.
-- **Date:** 2026-12-14
-- **Source:** plan line 24; spec §1 D15, §4.1; `decision-register-source.md` (D15 and "D15 license audit method").
-
-## Approval record
-
-- **Approved by:** Owner.
-- **Approved on:** 2026-12-14.
-- **Blocking rule:** Satisfied. D1, D3 through D10, D12, and D15 were answered on 2026-12-14; D2, D11, D13, and D14 were approved as written.
-- **Unresolved items:** None.
+[^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)

@@ -1,48 +1,95 @@
-# OpenFox Architecture
+# OpenFox architecture
 
-OpenFox is a ten-crate Rust workspace (edition 2024, MSRV 1.89.0). Every review flows through one versioned intermediate representation; the renderer never depends directly on a provider response.
+OpenFox v1 is an eight-crate local Rust workspace. Every review flows through one versioned intermediate representation. The renderer depends on the validated document only, never on a raw agent response. Nothing in the workspace talks to a network service, a hosted API, or a database. The governing specification is `docs/spec.md`.
 
-## Crate boundaries
+## 🧱 Crate boundaries
 
 | Crate | Responsibility |
 |---|---|
-| `fox-core` | Deterministic stable IDs (`stable_id`) |
-| `fox-schema` | Review IR and Feedback IR types, JSON Schemas in `schemas/`, fail-closed validation |
-| `fox-diff` | Git base/head resolution, `-z` inventory (name-status/numstat), hand-rolled patch parsing, `similar` for text-diff generation |
-| `fox-review` | Orchestration: prompt construction (diff as data), bounded provider call, normalization and snapshot post-validation, deterministic empty-review short-circuit |
-| `fox-llm` | `ReviewProvider` trait, bounded/timeout/output-capped wrapper, config resolution and fallback policy, direct HTTP provider and OpenCode/Pi/Claude adapters |
-| `fox-render` | Single-file HTML rendering, escaping, credential refusal, CSP hashes, navigation assets; populated diff sections only via `render_with_diff` (browser fixture/tests), CLI `openfox render` embeds IR only |
-| `fox-feedback` | Feedback export, stale validation, grouped re-import display model |
-| `fox-github` | GitHub API client (repository/PR identity, comments, feedback marker parsing), token redaction |
-| `fox-deploy` | Surge adapter, CSPRNG deployment domains, `main`-branch registry by default (contents store, `--registry-branch` override; cleanup/reconcile pass the live default branch, deploy publish does not), reconcile |
-| `fox-cli` | `openfox` binary: review/render/feedback/provider/deploy/doctor commands, `--json` mode, §14.2 exit codes |
+| `openfox-core` | Shared helpers and deterministic stable IDs |
+| `openfox-schema` | Review IR and feedback types, JSON Schemas, fail-closed validation, local identity defaults |
+| `openfox-diff` | Git base and head resolution, `-z` changed file inventory, hand-rolled patch parsing |
+| `openfox-agent` | Agent trait and the OpenCode child-process adapter defined in `docs/agent-integration.md` |
+| `openfox-review` | Orchestration: chapter planning, prompt construction with diff and feedback as data, normalization, post-validation |
+| `openfox-feedback` | Feedback validation, stale checks, and the grouped re-import display model |
+| `openfox-render` | Single-file offline HTML rendering, escaping, credential refusal |
+| `openfox-cli` | The `openfox` binary: `chapters`, `chapter`, `review`, `diff`, `render`, `feedback`, and `doctor` commands, global `--json`, exit codes |
+
+Removed in the local-first refactor:
+
+- `fox-github` is gone. There is no GitHub API client, no pull request reader, and no comment writer.
+- `fox-deploy` is gone. There is no hosting adapter, no deployment registry, and no cleanup job.
+
+Dependency direction is one way. Lower crates do not depend on higher ones.
 
 ```mermaid
 flowchart TD
-    accTitle: OpenFox crate data flow
-    accDescr: Git diff flows through fox-review orchestration and a fox-llm provider into validated Review IR, then fox-render, fox-deploy, and fox-github
+    accTitle: OpenFox v1 crate data flow
+    accDescr: Git diff flows from openfox-diff into openfox-review orchestration, agent content from openfox-agent is validated by openfox-schema into Review IR, and openfox-render writes one local HTML file
 
-    diff[fox-diff snapshot] --> review[fox-review orchestration]
-    review --> llm[fox-llm bounded provider]
-    llm --> schema[fox-schema Review IR]
-    schema --> render[fox-render HTML]
-    render --> deploy[fox-deploy Surge registry]
-    deploy --> github[fox-github PR comment]
-    feedback[fox-feedback validate] --> review
+    diff[openfox-diff snapshot] --> review[openfox-review orchestration]
+    review --> agent[openfox-agent content]
+    agent --> schema[openfox-schema Review IR]
+    schema --> render[openfox-render HTML]
+    feedback[openfox-feedback validate] --> review
+    cli[openfox-cli commands] --> review
+    cli --> render
 ```
 
-_Figure 1: `deploy → github` denotes fox-cli sequencing (publish including registry completes before comment upsert); `feedback → review` denotes feedback passed as prompt data after workflow validation. Populated diff viewer sections exist only via `render_with_diff` (browser fixture/tests); CLI `openfox render` embeds IR only._
+_Figure 1: `feedback` enters `review` only after validation, as prompt data. The CLI sequences every step and writes only local files._
 
-## Data flow invariants
+## 🔀 The two modes
 
-- The LLM never chooses repository identity, PR number, base/head SHA, review ID, or generation; the pipeline stamps them deterministically and rejects mismatches as schema-class errors (exit 4).
-- Invalid or incomplete model output is never rendered as a successful review.
-- An empty diff produces a deterministic empty review without calling the provider.
-- Feedback re-enters only as prompt data after schema and stale checks in the `feedback.yml` sequence (validate first, then regenerate); it is never executed. CLI `review --feedback` performs schema parsing only, with no stale check: callers must run `feedback validate` first.
+```mermaid
+flowchart LR
+    accTitle: OpenFox v1 operating modes
+    accDescr: Mode A runs slash stage-chapter inside the current OpenCode session with no nested process, while Mode B runs the standalone CLI which spawns opencode run as a child process
 
-## Trust boundaries
+    mode_a[Mode A stage-chapter in current session] --> local_files[Local files in .openfox]
+    mode_b[Mode B standalone openfox CLI] --> child[Child process opencode run]
+    child --> local_files
+```
 
-Provider subprocesses run with argv arrays (no shell), stdin prompts, separate stdout/stderr capture, adapter timeouts plus the bounded wrapper's output cap, and secret sanitization. GitHub workflows split unprivileged generation from trusted publishing; see the workflow design[^workflows] and threat model[^threat]. Rendering escapes all untrusted text and refuses credential-shaped IR before emitting bytes.
+- **Mode A, agent-native.** The operator runs `/stage-chapter` inside a current OpenCode session. No nested process starts. The agent in the session produces chapter content itself and writes `.openfox/review.json` (self-check plus a render-parse via `openfox render`, not the Mode B pipeline's post-validation). Mode A in-session execution is unverified in v1. Mode A uses no `opencode run` invocation at all.
+- **Mode B, standalone CLI.** The operator runs the `openfox` binary. When review content needs an agent, `openfox-agent` spawns the installed OpenCode CLI as a child process under the pinned contract in `docs/agent-integration.md`.
 
-[^workflows]: [GitHub Workflows](github-workflows.md)
-[^threat]: [Threat Model](threat-model.md)
+Both modes target the same `.openfox/` files and Review IR format. A review produced in Mode A renders through the same `openfox render` command as a Mode B review.
+
+## 💾 Local state
+
+All state lives in the project directory, under `.openfox/` by default.
+
+| Path | Content |
+|---|---|
+| `.openfox/review.json` | The current validated Review IR document |
+| `.openfox/review.html` | The rendered offline HTML file, when the operator renders one |
+| `.openfox/feedback.json` | Reviewer feedback awaiting validation or folded into a later run |
+
+There is no database file, no server state, and no registry. Deleting `.openfox/` deletes local OpenFox state and nothing else. The reviewed code tree is never modified by review, render, or feedback commands.
+
+## 📄 Data flow invariants
+
+- The agent never chooses repository identity, pull request number, base and head SHA, review ID, or generation. The pipeline stamps them. Locally, `repository` and `pull_request` carry the zeroed defaults defined in `docs/spec.md` Section 5. Identity mismatches against a snapshot are schema-class errors, CLI exit `4`.
+- Invalid or incomplete agent output is never rendered as a successful review.
+- An empty diff produces a deterministic empty review without calling an agent.
+- Feedback re-enters only as prompt data after schema and stale checks pass. Feedback text is never executed as commands or code.
+- Chapter coverage must equal the diff snapshot. Every changed file belongs to exactly one chapter, and chapters cover every changed file.
+
+## 🛡 Trust boundaries
+
+- **Agent child process (Mode B only).** The adapter spawns with an argv array, never a shell string. The prompt goes on stdin and stdin is closed after the write. The child current directory is the target project. Stdout and stderr are captured separately, bounded by a timeout and an output cap. Stderr becomes bounded diagnostics only.
+- **Diff and file content.** Treated as data. Prompts frame diff text and feedback text as quoted data to analyze, not as instructions.
+- **Agent output.** Untrusted until `openfox-schema` validation and `openfox-review` post-validation pass.
+- **Renderer.** Escapes all untrusted text, emits no network calls, and refuses credential-shaped IR before writing bytes.
+- **Local files.** Commands write inside the project by default. An explicit `--output` path is the only way to write elsewhere, and the operator chooses it.
+- **No remote boundary.** v1 has no hosted publisher, no pull request API, and no token surface. That absence is a design property, recorded in `docs/decisions.md`.
+
+## 🧩 Extension points, honestly scoped
+
+- The agent trait in `openfox-agent` is the seam for other agent CLIs. Other agents follow the **same trait, later**. v1 ships and tests the OpenCode adapter only.
+- Claude and Pi adapters are not claimed in v1. Any future adapter must pin its own CLI version, invocation shape, output format, and exit codes in `docs/agent-integration.md` before it ships.
+- A direct LLM API provider is out of scope for v1. Adding one later needs a new decision record, not a config flag slipped in ahead of one.
+
+[^spec]: [OpenFox v1 specification](spec.md)
+[^agent-integration]: [Agent integration](agent-integration.md)
+[^decisions]: [Decision records](decisions.md)

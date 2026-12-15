@@ -1,0 +1,24 @@
+[package]
+name = "openfox-agent"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+openfox-schema = { path = "../openfox-schema" }
+# Spec §6 mandates reqwest with rustls; feature selection (reqwest
+# 0.13 `rustls` = aws-lc-rs provider) keeps the workspace lock tree
+# and deny.toml exceptions coherent.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+schemars = { version = "0.8", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "time", "process", "io-util"] }
+toml = "0.9"
+
+[dev-dependencies]
+openfox-schema = { path = "../openfox-schema" }

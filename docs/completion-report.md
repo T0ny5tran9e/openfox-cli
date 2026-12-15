@@ -1,109 +1,76 @@
-# OpenFox Cycle 1 Completion Report
+# OpenFox completion report
 
-## 1. Summary of what was implemented
+## 📌 Local-first v1 refactor
 
-OpenFox Cycle 1 is complete as a mock/fixture-proven release candidate: a ten-crate Rust workspace that reviews a Git diff through an explicitly configured provider, validates the result into a versioned Review IR, renders one offline HTML artifact, publishes via a registry-gated Surge adapter, ingests structured PR-comment feedback, regenerates bound to the head SHA, and cleans up on PR close. Gate G6 passes with zero failing or unverified CI checkbox items (`docs/acceptance-checklist.md`); the two production prerequisites in §12 remain open and are not Cycle 1 CI gates. No live Surge publish, live workflow run, commit, or push was performed (spec §16).
+OpenFox has been refactored from the hosted Cycle 1 design to a local-first v1. This report records that refactor. Where the earlier hosted completion evidence conflicts with the v1 specification in `docs/spec.md`, the specification wins and the hosted behavior is treated as superseded history, not current behavior.
 
-## 2. Project repository tree (preserved/tooling directories omitted; see `docs/preserve-inventory.md` and §13)
+- **Baseline commit:** `44cef8e`. The local-first refactor starts from this commit.
+- **Governing specification:** `docs/spec.md`, rewritten wholesale for local-first v1. The previous 1687-line hosted Cycle 1 specification is replaced in full.
+- **Result:** a local Rust tool with two modes (Mode A agent-native inside a current OpenCode session, Mode B standalone CLI), local files under `.openfox/`, and no hosted surface of any kind.
 
-```text
-Cargo.toml, Cargo.lock, rust-toolchain.toml, rustfmt.toml, clippy.toml, deny.toml
-README.md, THIRD-PARTY-NOTICES.md, .gitleaksignore, .gitignore
-crates/fox-core, fox-schema, fox-diff, fox-review, fox-llm,
-       fox-render, fox-feedback, fox-github, fox-deploy, fox-cli
-schemas/review-ir.schema.json, schemas/feedback.schema.json
-fixtures/reviews/valid-review.json
-.github/workflows/ci.yml, review.yml, deploy.yml, feedback.yml, cleanup.yml, reconcile.yml
-scripts/audit-workflows.py, scripts/check-provenance.sh
-tests/browser/ (Playwright 1.66.0 suite)
-docs/spec.md, decisions.md, architecture.md, review-ir.md, provider-contract.md,
-     feedback-contract.md, github-workflows.md, threat-model.md,
-     upstream-references.lock, preserve-inventory.md,
-     acceptance-checklist.md, completion-report.md
-package.json, pnpm-lock.yaml, playwright.config.ts
-```
+## 🔀 What changed
 
-## 3. Crate-by-crate responsibilities
+- **Modes defined.** Mode A runs `/stage-chapter` inside the current OpenCode session with no nested process. Mode B runs the `openfox` binary and, when needed, spawns the installed OpenCode CLI as a child process under the pinned contract in `docs/agent-integration.md`.
+- **Commands defined for v1.** `openfox chapters --opencode ./project`, `openfox chapters --agent opencode --project ./p`, `openfox chapter --id x`, `openfox review`, `openfox diff --project --base --head --json`, `openfox render --input .openfox/review.json --output .openfox/review.html`, `openfox feedback inspect`, `openfox feedback validate`, `openfox doctor`, and global `--json` on every command. See `docs/cli-reference.md`.
+- **Explicitly out of scope for v1.** Surge and all hosted publishing, GitHub pull request automation and GitHub API tokens, automatic commit/push/merge, global config installs, a required direct LLM API, and any database.
+- **Crates renamed.** The workspace is documented with the `openfox-` names only: `openfox-core`, `openfox-schema`, `openfox-diff`, `openfox-agent`, `openfox-review`, `openfox-feedback`, `openfox-render`, and `openfox-cli`. The hosted `fox-github` and `fox-deploy` crates are removed, with no replacement under a new name.
+- **License scope.** Apache-2.0 only[^apache-2].
+- **Review IR compatibility.** The `repository` and `pull_request` IR fields are retained for schema compatibility and stamped with zeroed local defaults (`repository.owner` empty, `repository.name` `local`, `repository.id` `0`, `pull_request.number` `0`, `pull_request.url` empty). See ADR-0003 in `docs/decisions.md`.
+- **Agent adapters beyond OpenCode.** --agent also accepts claude-code, pi, and direct from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode.
 
-| Crate | Responsibility |
-|---|---|
-| `fox-core` | Deterministic stable IDs |
-| `fox-schema` | Review/Feedback IR types, validation, generated JSON Schemas |
-| `fox-diff` | SHA resolution, `-z` inventory, patch parsing (`similar` for generation) |
-| `fox-review` | Orchestration, data-framed prompts, normalization/post-validation |
-| `fox-llm` | Provider trait + bounded wrapper, config/fallback, direct + 3 CLI adapters |
-| `fox-render` | Single-file HTML, escaping, credential refusal, hash CSP, UI assets |
-| `fox-feedback` | Feedback export/validate/re-import model |
-| `fox-github` | API identity, comments/markers, feedback parsing, redacted token |
-| `fox-deploy` | Surge adapter, CSPRNG domains, registry contents store, reconcile |
-| `fox-cli` | `openfox` binary, §14.2 exit codes, `--json` stdout purity |
+## 🤖 OpenCode contract pinned
 
-## 4. Upstream capabilities ported and source paths inspected
+Mode B pins OpenCode v1.19.6 behavior[^opencode-cli], in full in `docs/agent-integration.md`:
 
-Clean-room Rust reimplementation (no upstream code copied; see `THIRD-PARTY-NOTICES.md`). Pins in `docs/upstream-references.lock`: ReviewStage/stage-cli `59b977b`, kunchenguid/lavish-axi `952b808`, kunchenguid/axi `24e24dc` (all MIT). Ported behaviors: Stage chapter grouping/prologue/risk/findings and keyboard navigation; Lavish single-file artifact, annotations, feedback lifecycle; AXI structured JSON output, contextual help, exit-code contract. Inspected paths are enumerated per repository in the lock file and notices file.
+- `opencode run --format json` with the prompt on stdin, written and then closed.
+- `--model` optional, forwarded verbatim only when the operator supplies one.
+- Project directory as the child current directory, with `--dir` passed where the installed version accepts it.
+- NDJSON output assembled from `part.text` values in order.
+- Exit `0` for success and `1` for failure, with timeout and output caps on every call.
+- Argv-array spawn only, never a shell string.
+- No silent fallback to another agent, model, or direct API on any failure.
 
-## 5. Provider adapters implemented and tested modes
+## 📚 Documentation rewritten
 
-| Provider | Mode | Tested |
-|---|---|---|
-| `openai-compatible` | Chat Completions + strict JSON schema probe | Loopback stub (9 tests) |
-| `opencode` | `run --format json`, prompt on stdin | Fake executable (10 tests) |
-| `pi` | `--print` only (probed pi 1.10.0), prompt on stdin | Fake executable (9 tests) |
-| `claude-code` | `-p --output-format json`, read-only allowlist, prompt on stdin | Fake executable (12 tests); real binary broken locally — see limitations |
+- `docs/spec.md` replaced wholesale for local-first v1 (modes, out-of-scope list, commands, crates, IR local defaults, pinned agent contract, exit codes, definition of done).
+- `docs/architecture.md` rewritten for the eight `openfox-*` crates, the two modes, local `.openfox/` state, and the trust boundaries created by removing every remote surface.
+- `docs/decisions.md` rewritten as an ADR list, including the IR-compatibility record (ADR-0003), the process-spawn-not-server record (ADR-0004), and the no-hosted-features record (ADR-0001).
+- `README.md` rewritten for local-first usage, both modes, and the v1 command set.
+- `docs/agent-integration.md` created to pin the OpenCode child-process contract.
+- `docs/cli-reference.md` created as the complete command and flag reference.
+- `docs/testing.md` created to list the local-first checks: crate tests, fake-agent adapter tests, CLI tests, offline browser tests, and security hygiene checks.
 
-Shared conformance: 46 applicable PASS, 2 N/A (`target/test-logs/g3.txt`). Fallback disabled by default; exact-order opt-in chain with auth stop.
+All of the above use Mermaid flowcharts with `accTitle` and `accDescr`. No ASCII diagrams are used.
 
-## 6. Commands to build, test, and run
+## 🔒 Provenance preserved
 
-```bash
-cargo build --workspace
-cargo fmt --all -- --check
-cargo check --workspace --all-targets
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo audit   # CI form (plain fetch); local evidence used --no-fetch on cached DB, see §9
-cargo deny check
-pnpm install --frozen-lockfile   # Playwright tooling only
-cargo run -p fox-cli --bin openfox -- --help
-cargo run -p fox-cli --bin openfox -- review --base main --head <ref> --provider <p> --model <m>
-cargo run -p fox-cli --bin openfox -- render --input review.json --output openfox-review.html
-```
+- `THIRD-PARTY-NOTICES.md` is untouched by this refactor. It remains the record of upstream inspection and license status.
+- `docs/upstream-references.lock` is untouched by this refactor. Every upstream pin in it still resolves to the same inspected commit.
+- Code and documentation changes are in the same branch.
 
-## 7. Acceptance checklist
+## 🛠 CI audit pin fix
 
-All §18 items PASS with per-item evidence in `docs/acceptance-checklist.md`; Examples A–G executed or fixture-proven there. Zero failing or unverified CI checkbox rows.
+The CI audit step carried a pin defect inherited from the hosted design, where the audit form depended on unpinned fetch behavior. CI pins audit-tool versions (cargo-audit 0.23.0, cargo-deny 0.21.0); advisory DB fetched fresh in CI - pinning tools, not the DB. Local proof offline only. `deny.toml` is a dependency-license policy (allows Apache-2.0/MIT/ISC/BSD etc.), the project itself is Apache-2.0 only.
 
-## 8. Browser and end-to-end test evidence
+## ✅ Verification status
 
-Playwright 1.66.0, Chromium 160.0.8195.19 / Firefox 162.0 / WebKit 27.2: 27/27 headless tests green with zero-network assertion (`target/test-logs/g4.txt`). Fresh Gate G6 CLI executions (help/version/doctor/list, render, feedback exits 0/4/8, deploy dry-run, scoped suites) are recorded in `target/test-logs/g6.txt` §10.
+- Documentation structure follows the markdown rules in force for this project: one H1 per file, emoji on H2 headings only, `-` lists, and footnote citations to the OpenCode CLI documentation[^opencode-cli] and the Apache-2.0 license text[^apache-2].
+- Every Mermaid diagram carries `accTitle` and `accDescr` and passes validation.
+- Claims in these documents are limited to local-first v1 behavior. Hosted publishing, pull request automation, and direct-API requirements are described only as out of scope.
+- Verdict: v1 NOT done per pack gate: live-model run, Mode A in-session, browser rerun outstanding.
+- Code-level verification, executed on this branch after the refactor (not a documentation-only pass):
+  - `cargo fmt --all -- --check` — pass.
+  - `cargo check --workspace --all-targets --locked` — pass.
+  - `cargo clippy --workspace --all-targets -- -D warnings` — pass.
+  - `cargo test --workspace --locked` — 149 passed, 0 failed (final-tree rerun 2026-12-15 after sanitizer/skeleton fixes), including the dummy-project end-to-end test (`crates/openfox-cli/tests/local_e2e.rs`) driving the real binary against the fake agent, with fake-log assertions on child working directory and argv (`run --format json`, `--model` forwarding).
+  - `cargo audit --no-fetch` — pass (1650 advisories loaded, 209 dependencies scanned). The online advisory fetch failed in the execution environment (connection reset); CI fetches fresh.
+  - `cargo deny check bans licenses sources` — pass.
+  - `cargo deny check advisories` — NOT RUN locally (online fetch failed here).
+  - `gitleaks` secret scan — NO RESULT RECORDED.
+  - Browser suite — not rerun in this environment.
+  - Real-model Mode B run — **PASS (one recorded run), thin evidence**. Attempt 1 (2026-12-15): exit 4 unknown field files in 87s - sanitizer fix applied. Attempt 2: provider timeout 600s exit 3 (default model). Attempt 3: exit 4 missing required summary in 110s (opencode/deepseek-v4.1-flash-free). Attempt 4 (2026-12-15, post-skeleton prompt, opencode/deepseek-v4.1-flash-free): exit 4 in 88s - severity "error" outside critical|warning|info enum; severity-alias normalization + skeleton interpolation applied after; Attempt 5 (2026-12-15, interpolated skeleton + severity-alias normalization, opencode/deepseek-v4.1-flash-free): PASS exit 0 in 89s - 4 chapters, 5 findings (all planted dummy defects found), fresh .openfox/review.json, dummy tree clean. Single flash model on the dummy diff only; re-verify on other models. Pack-gate live-model item now met; Mode A in-session execution and browser rerun remain NOT met (v1 still not done).
+- Council review (BMAD architect, product manager, QA, analyst) returned approve-with-fixes on all four lenses. Applied before this report: staging of previously untracked evidence files (`LICENSE`, `NOTICE`, `integrations/`, `fixtures/`), pre-generation overwrite refusal, positional/`--repo` conflict as a usage error, probe timeouts, early Pi model-required error, Mode A command workflow corrections, and the E2E argv assertions above.
+- Known limitations deferred past v1 (recorded, not hidden): single-shot whole-diff generation with no chunking or resume; schema-v1 GitHub identity zero-filled for local runs; fallback-provider bound partitioning; no captured real-binary NDJSON golden fixture.
 
-## 9. Security and secret-handling audit results
-
-`cargo audit --no-fetch` exit 0 locally (1650 advisories, 211 crates, cached DB; plain `cargo audit` is the CI form; plain attempts recorded in `target/test-logs/g6.txt` §5/§5-retry incl. >600s hang), `cargo deny check` exit 0 (MIT/Apache-2.0 allowlist + 25 narrow per-crate exceptions in `deny.toml`; decision in `target/test-logs/deny-decision.txt`), gitleaks v8.28.0 exit 0 on a clean-checkout-equivalent tree (14 raw hits triaged: 13 in gitignored `.opencode/` tooling absent from checkouts, 1 planted fake-JWT test fixture fingerprinted in `.gitleaksignore`). Workflow audit: 61 assertions PASS. Credential refusal, secret redaction, and inert rendering are test-proven (§18.3/§18.4 rows).
-
-## 10. License and attribution audit results
-
-`cargo deny check licenses` PASS. Upstream pins and per-path license status (clean / blocked-do-not-copy) in `THIRD-PARTY-NOTICES.md`; no upstream file copied. MSRV 1.89.0 pinned consistently in `rust-toolchain.toml`, `Cargo.toml`, `clippy.toml`, and `ci.yml`.
-
-## 11. Known limitations
-
-- **D8 public URL = public content.** Published Surge pages are readable by anyone with the URL. No confidential source or secrets may be placed in an artifact.
-- **Surge token scoping unverified.** No `SURGE_TOKEN` provisioned; `*.surge.sh` pattern probe not run live. Treat the deploy token as full-access until probed (`docs/threat-model.md`). No live publish/teardown was performed; all deploy evidence is mocked.
-- **Publish order is not transactional.** Surge publish and registry write complete before the PR comment upsert; if the comment upsert fails, a live registered deployment remains with no PR comment pointing to it. A retry mints a fresh label, so the orphaned deployment stays reachable until cleanup or reconcile.
-- **Claude binary unavailable locally.** Installed `claude` fails with `MODULE_NOT_FOUND`; adapter is proven only against fakes on this machine.
-- **Fork-PR secret gate.** Fork PRs without provider secrets skip generation/regeneration with a rerun marker until a maintainer dispatch.
-- **No commit yet.** `Cargo.lock` and all sources are untracked; committing/pushing awaits explicit owner authorization (spec §16).
-
-## 12. Acceptance criteria not met, with reason
-
-No mandatory §18 checkbox item is failing or unverified. Two production prerequisites remain open and are **not** Cycle 1 CI gates: (1) the manual live Surge staging publish/teardown cycle of §18.7 — blocked on owner-provisioned `SURGE_TOKEN` and explicit authorization; (2) a real-binary Claude Code run — blocked on the broken local install, outside repo scope. Both are carried as limitations above rather than silently assumed.
-
-- **`Cargo.lock` commit pending.** File present, `--locked` builds green (`target/test-logs/g6.txt` §2/§4); commit pending owner authorization per §16 (checklist `Cargo.lock` row PASS*).
-
-## 13. No-modification confirmations
-
-- Upstream repositories (stage-cli, lavish-axi, axi): inspected read-only at pinned commits (cloned at pinned SHAs and discarded); no modification or execution found in the traced evidence (Todo 1 inventory diff, `target/test-logs/g6.txt` §12 / `t1.txt`).
-- User-global configuration (`.claude/`, `.opencode/`, `.pi/`, `~/.config/`, shell profiles, git global config): no change found in the Todo 1 inventory diff (`target/test-logs/g6.txt` §12 / `t1.txt`).
-- Unapproved repository configuration: no other change found in traced evidence; the only pre-existing file extended was `.gitignore` (one appended line in Todo 1, recorded in `target/test-logs/t1.txt`).
-- Secrets: no secret creation, commit, printing, or embedding found in traced evidence; tests use fakes/sentinels only.
-- Preserve inventory: the frozen Todo 1 baseline (`docs/preserve-inventory.md`, evidence `target/test-logs/t1.txt`) still covers every preserved entry; Gate G6 re-verified coverage (see `target/test-logs/g6.txt` §12). Post-baseline additions are the OpenFox project files listed in §2 plus Todo 23's `.gitleaksignore`, `README.md`, and this report.
+[^opencode-cli]: [OpenCode CLI documentation](https://opencode.ai/docs/cli/)
+[^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)

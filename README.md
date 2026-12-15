@@ -1,85 +1,110 @@
 # OpenFox
 
-OpenFox is an independent Rust code-review platform (Cycle 1). It reviews a Git diff with an explicitly configured LLM provider or headless CLI agent, renders the result as one self-contained offline HTML file, publishes it through Surge, collects structured reviewer feedback from PR comments, and regenerates the review — without ever committing to the reviewed PR.
+OpenFox is a local-first Rust tool for chapter-based code review. It turns a local Git diff into a validated review document and renders it as one self-contained offline HTML file. Files and processes stay local (model inference goes to your configured provider unless local model); it writes local files and exits. There is no hosted service, no pull request automation, and no database.
 
-## Quickstart
+> **Status: v1-beta (not done).** Live-model full chapters run recorded PASS on attempt 5 (single flash model, dummy project; 4 earlier attempts failed differently - see acceptance ledger in `docs/acceptance-checklist.md`).
+> Mode A in-session execution unverified; browser suite + online scans NOT RUN.
 
-Build and run (Rust 1.89.0, edition 2024):
+OpenFox is licensed under Apache-2.0[^apache-2].
+
+## 🚀 Quickstart
+
+Build and check your setup:
 
 ```bash
 cargo build --workspace
-cargo run -p fox-cli --bin openfox -- --help
-cargo run -p fox-cli --bin openfox -- --version
-cargo run -p fox-cli --bin openfox -- doctor
+cargo run -p openfox-cli --bin openfox -- --help
+cargo run -p openfox-cli --bin openfox -- doctor
 ```
 
-Review a local diff (provider and model are always explicit; there is no implicit default):
+Plan chapters for a project with the installed OpenCode agent:
 
 ```bash
-openfox review --base main --head feature/review-example \
-  --provider opencode --model provider/model-id \
-  --output dist/review.json
-openfox render --input dist/review.json --output dist/openfox-review.html
+openfox chapters --opencode ./project
 ```
 
-Validate feedback and dry-run a deployment:
+The explicit long form does the same thing:
 
 ```bash
-openfox feedback validate --input feedback.json --json
-openfox deploy publish --input dist/openfox-review.html --review dist/review.json \
-  --repo owner/name --pr 42 --dry-run
+openfox chapters --agent opencode --project ./p
 ```
 
-Plain `--dry-run` still constructs the contents registry store first and requires `GITHUB_TOKEN` (exit 6 without it; teardown exit 7). A backend-free preview uses the `--registry-file` seam documented in the provider contract[^provider-contract].
+Run a full review, then render it:
 
-## Commands
+```bash
+openfox review --project ./p --base main --head HEAD
+openfox render --input .openfox/review.json --output .openfox/review.html
+```
 
-| Command | Behavior |
+Inspect feedback without applying it:
+
+```bash
+openfox feedback inspect --input .openfox/feedback.json
+openfox feedback validate --input .openfox/feedback.json --json
+```
+
+## 🧭 Two modes
+
+- **Mode A, agent-native.** You are already inside an OpenCode session in the project. Copy integrations/opencode/commands/stage-chapter.md and stage-resolve.md into your project's .opencode/commands/, then run /stage-chapter <chapter-id-or-scope> (arguments arrive via $ARGUMENTS). No nested process starts, and the surrounding agent writes the chapter content in the current session. The command instructs the agent to write `.openfox/review.json` in the project and render-check it. For one chapter, stage-chapter writes .openfox/review.json containing exactly the scoped chapter.
+- **Mode B, standalone CLI.** You run the `openfox` binary directly. When a review needs an agent, OpenFox starts the installed OpenCode CLI as a child process under the pinned contract in the agent integration doc[^agent-integration].
+
+Mode A is unverified in-session; command instructs self-check + render-parse, not pipeline post-validation. Mode B validates through the review pipeline.
+
+## ⌨️ Commands
+
+| Command | What it does |
 |---|---|
-| `openfox review` | Diff → provider → validated Review IR JSON (stdout or `--output`); `--feedback <path>` folds prior feedback in as data |
-| `openfox render` | Review IR JSON → exactly one offline HTML file; credential-shaped IR is refused (exit 9) |
-| `openfox feedback validate` / `inspect` | Schema validation (exit 4) and stale-generation/SHA rejection (exit 8) |
-| `openfox provider list` / `check` | Probed local reality only; no network, no key values printed |
-| `openfox deploy publish` / `teardown` | Surge publish/teardown via the trusted registry; `--dry-run` spawns and writes nothing after contents-store construction succeeds (token required without the seam) |
-| `openfox doctor` | Toolchain/provider probe report; absent tools are warnings, exit 0 |
+| `openfox chapters --opencode ./project` | Plan chapters for a diff with OpenCode |
+| `openfox chapters --agent opencode --project ./p` | Same plan, spelled out in full |
+| `openfox chapter --id x` | Generate one chapter by its stable ID |
+| `openfox review` | Diff to validated Review IR JSON, `.openfox/review.json` by default |
+| `openfox diff --project --base --head --json` | Print the diff inventory as JSON, no agent call |
+| `openfox render --input .openfox/review.json --output .openfox/review.html` | Render one offline HTML file |
+| `openfox feedback inspect` | Show what a feedback file targets |
+| `openfox feedback validate` | Check schema, generation, and head SHA |
+| `openfox doctor` | Report local readiness, install nothing |
+| Global `--json` | Every command can emit one JSON object on stdout |
 
-Global `--json` emits exactly one JSON object on stdout; diagnostics go to stderr. Exit codes follow spec §14.2 (0 success, 1 general, 2 arguments/config, 3 provider, 4 schema, 5 git/diff, 6 deployment, 7 GitHub API, 8 stale SHA, 9 security refusal). No command prompts interactively.
-
-## Provider setup
-
-Providers are selected explicitly per invocation or via config precedence (CLI flag > environment > project `.openfox/config.toml` > user config). Supported modes: direct OpenAI-compatible HTTP (`openai-compatible`), OpenCode (`opencode run --format json`), Pi (`pi --print`), and Claude Code (`claude -p --output-format json`). Fallback is disabled unless ordered in TOML; OpenFox never silently substitutes a provider, model, or account. Credentials are read from the config-named environment variable at runtime and never stored in config files or printed. See the provider contract[^provider-contract] for per-adapter invocations and error mapping.
-
-## Limitations
-
-- **Public URL = public content (D8).** A published Surge page is readable by anyone who obtains the URL; a hard-to-guess hostname is not authentication. Never place confidential source or secrets in a review artifact.
-- **No live Surge publish in Cycle 1 evidence.** Publish/teardown are proven against fake Surge executables and mocks; no `SURGE_TOKEN` was provisioned, and the token pattern-scoping probe is recorded as unverified in the threat model[^threat-model].
-- **Claude Code adapter is fixture-proven only on this machine.** The local `claude` binary is broken (`MODULE_NOT_FOUND`); the adapter passes its fake-executable conformance suite but cannot run against the real binary here.
-- **Fork PRs need a maintainer rerun.** Fork PRs have no access to provider secrets, so generation is skipped with a rerun marker; a maintainer `workflow_dispatch` regenerates.
-- Cycle 1 never edits, commits, pushes, or merges the reviewed PR.
-
-## Documentation
-
-Architecture[^architecture], decisions[^decisions], Review IR[^review-ir], feedback contract[^feedback-contract], GitHub workflows[^github-workflows], threat model[^threat-model], acceptance checklist[^acceptance-checklist], and completion report[^completion-report] describe only implemented behavior. The governing specification is `docs/spec.md`.
+The full flag list lives in the CLI reference[^cli-reference].
 
 ```mermaid
 flowchart LR
-    accTitle: OpenFox pipeline
-    accDescr: Diff to provider to validated Review IR to single HTML artifact to Surge publish to PR feedback and regeneration
+    accTitle: OpenFox v1 local pipeline
+    accDescr: A local Git diff is split into chapters, reviewed by an agent, validated into Review IR, rendered to one offline HTML file, and amended by local feedback files
 
-    diff[Git diff] --> provider[Configured provider]
-    provider --> ir[Validated Review IR]
-    ir --> html[Single HTML artifact]
-    html --> surge[Surge publish]
-    surge --> feedback[PR feedback comment]
-    feedback --> provider
+    diff[Local Git diff] --> chapters[Chapter plan]
+    chapters --> agent[Agent review content]
+    agent --> ir[Validated Review IR]
+    ir --> html[Offline HTML file]
+    feedback[Local feedback file] --> agent
 ```
 
-[^provider-contract]: [Provider and Adapter Contract](docs/provider-contract.md)
-[^architecture]: [OpenFox Architecture](docs/architecture.md)
-[^decisions]: [Decision Register](docs/decisions.md)
-[^review-ir]: [Review IR Contract](docs/review-ir.md)
-[^feedback-contract]: [Feedback Contract](docs/feedback-contract.md)
-[^github-workflows]: [GitHub Workflows](docs/github-workflows.md)
-[^threat-model]: [Threat Model](docs/threat-model.md)
-[^acceptance-checklist]: [Acceptance Checklist](docs/acceptance-checklist.md)
-[^completion-report]: [Completion Report](docs/completion-report.md)
+## 🤖 Agent setup
+
+Mode B uses the installed OpenCode CLI, pinned at v1.19.6 behavior[^opencode-cli]: `opencode run --format json`, prompt on stdin, `--model` optional, project as the working directory, NDJSON output. OpenFox never builds a shell string, never picks a model you did not name, and never falls back silently. If the agent call fails, the command fails with a structured error. Files/processes are local; model inference goes to your OpenCode-configured provider, which receives the prompt including diff text, unless you configure a local model.
+
+Mode A needs the command files copied into `.opencode/commands/` as described under Two modes, plus the OpenCode session you are already in.
+
+Other agent CLIs are not claimed in v1. --agent also accepts claude-code/pi/direct, unsupported in v1 (may break); the only supported contract is opencode. They follow the **same trait, later**, once their own contract is pinned and tested.
+
+## 🚫 What v1 does not do
+
+- No hosted publishing, including Surge or any other static host.
+- No GitHub pull request automation and no GitHub API tokens.
+- No automatic commit, push, or merge.
+- No global config installs. OpenFox writes inside your project and nowhere else by default.
+- No required direct LLM API. Your agent CLI and its own auth handle the model side.
+- No database and no server process. State lives in `.openfox/` files.
+
+## 📚 Documentation
+
+The specification[^spec] governs v1 behavior. Architecture[^architecture] maps the eight crates. Decisions[^decisions] records why local-first won. Testing[^testing] lists the checks that prove a build.
+
+[^spec]: [OpenFox v1 specification](docs/spec.md)
+[^architecture]: [OpenFox architecture](docs/architecture.md)
+[^decisions]: [OpenFox decision records](docs/decisions.md)
+[^agent-integration]: [Agent integration](docs/agent-integration.md)
+[^cli-reference]: [CLI reference](docs/cli-reference.md)
+[^testing]: [Testing](docs/testing.md)
+[^opencode-cli]: [OpenCode CLI documentation](https://opencode.ai/docs/cli/)
+[^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
