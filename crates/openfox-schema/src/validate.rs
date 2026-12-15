@@ -3,14 +3,24 @@
 use crate::SCHEMA_VERSION;
 use crate::error::SchemaError;
 
-/// Reject any version other than the one this build understands (fail closed).
+/// The Feedback IR version. Feedback stays on its own version line (`"1"`)
+/// even though the Review IR moved to `"2"`; the two shapes are independent.
+pub const FEEDBACK_SCHEMA_VERSION: &str = "1";
+
+/// Reject any version other than the Review IR version this build understands
+/// (fail closed).
 pub fn validate_version(found: &str) -> Result<(), SchemaError> {
-    if found == SCHEMA_VERSION {
+    validate_version_as(found, SCHEMA_VERSION)
+}
+
+/// Reject any version other than `expected` (fail closed).
+pub fn validate_version_as(found: &str, expected: &str) -> Result<(), SchemaError> {
+    if found == expected {
         Ok(())
     } else {
         Err(SchemaError::UnsupportedVersion {
             found: found.to_owned(),
-            expected: SCHEMA_VERSION.to_owned(),
+            expected: expected.to_owned(),
         })
     }
 }

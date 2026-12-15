@@ -158,6 +158,14 @@ struct RenderArgs {
     /// Output path for the single rendered HTML file. Required.
     #[arg(long)]
     output: PathBuf,
+    /// Explicit diff snapshot JSON (a `diff.json` sidecar) to embed.
+    /// Takes precedence over the sibling sidecar and --project.
+    #[arg(long)]
+    diff: Option<PathBuf>,
+    /// Repository worktree to re-acquire the diff from, by the IR's
+    /// base/head SHAs, when no diff file resolves.
+    #[arg(long, alias = "repo")]
+    project: Option<PathBuf>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -212,38 +220,106 @@ struct JsonOutcome<'a> {
     error: &'static str,
     message: &'a str,
 }
+/// Resolve the diff snapshot to embed, in priority order: an explicit
+/// `--diff` file (read/parse/SHA-mismatch failures are exit-5 errors —
+/// the caller named that file), else a sibling `diff.json` of `--input`
+/// whose base/head SHAs match the IR (a corrupt or stale sidecar is a
+/// regenerable cache and simply falls through), else `--project`
+/// re-acquisition by the IR's base/head SHAs (failure falls through),
+/// else no diff.
+fn resolve_render_diff(
+    review: &openfox_schema::Review,
+    input: &Path,
+    diff: Option<&Path>,
+    project: Option<&Path>,
+) -> Result<Option<openfox_diff::DiffSnapshot>, CliError> {
+    if let Some(path) = diff {
+        let text = fs::read_to_string(path).map_err(|err| {
+            CliError::GitDiff(format!(
+                "failed to read diff snapshot '{}': {err}",
+                path.display()
+            ))
+        })?;
+        let snapshot: openfox_diff::DiffSnapshot = serde_json::from_str(&text).map_err(|err| {
+            CliError::GitDiff(format!(
+                "failed to parse diff snapshot '{}': {err}",
+                path.display()
+            ))
+        })?;
+        if snapshot.base_sha != review.base_sha || snapshot.head_sha != review.head_sha {
+            return Err(CliError::GitDiff(format!(
+                "diff snapshot '{}' does not match the review base/head SHAs",
+                path.display()
+            )));
+        }
+        return Ok(Some(snapshot));
+    }
+    if let Some(parent) = input.parent() {
+        let sibling = parent.join("diff.json");
+        if sibling.exists()
+            && let Ok(text) = fs::read_to_string(&sibling)
+            && let Ok(snapshot) = serde_json::from_str::<openfox_diff::DiffSnapshot>(&text)
+            && snapshot.base_sha == review.base_sha
+            && snapshot.head_sha == review.head_sha
+        {
+            return Ok(Some(snapshot));
+        }
+    }
+    if let Some(repo) = project
+        && let Ok(snapshot) = openfox_diff::acquire(repo, &review.base_sha, &review.head_sha)
+    {
+        return Ok(Some(snapshot));
+    }
+    Ok(None)
+}
+
 /// `render` flow: read `--input` (never stdin), parse as Review IR,
-/// render, then write exactly the `--output` file. Unreadable file and
-/// parse failure are both exit 4 (see [`CliError::InputUnreadable`]);
-/// credential-shaped IR is a security refusal (exit 9, matched secret
-/// never echoed); an output write failure is general exit 1. The
-/// document is fully rendered in memory first, so a refusal writes no
-/// file at all.
-fn run_render(input: &Path, output: &Path) -> Result<(), CliError> {
+/// resolve the diff (see [`resolve_render_diff`]), render via
+/// `render_with_diff` (no-diff when nothing resolvable), then write
+/// exactly the `--output` file. Unreadable file and parse failure are
+/// both exit 4 (see [`CliError::InputUnreadable`]); credential-shaped
+/// IR is a security refusal (exit 9, matched secret never echoed); an
+/// output write failure is general exit 1. The document is fully
+/// rendered in memory first, so a refusal writes no file at all.
+/// Returns the review's quality report so the caller can exit 6 when
+/// degraded after the output is written.
+fn run_render(
+    input: &Path,
+    output: &Path,
+    diff: Option<&Path>,
+    project: Option<&Path>,
+) -> Result<openfox_schema::QualityReport, CliError> {
     let text = fs::read_to_string(input).map_err(|err| CliError::InputUnreadable {
         path: input.to_path_buf(),
         reason: err.to_string(),
     })?;
     let review = openfox_schema::Review::parse(&text)?;
-    let html = openfox_render::render(&review).map_err(|err| match err {
-        openfox_render::RenderError::CredentialLike { .. } => {
-            CliError::SecurityRefusal(err.to_string())
-        }
-        other => CliError::General(other.to_string()),
-    })?;
+    let snapshot = resolve_render_diff(&review, input, diff, project)?;
+    let html = openfox_render::render_with_diff(&review, snapshot.as_ref(), None).map_err(
+        |err| match err {
+            openfox_render::RenderError::CredentialLike { .. } => {
+                CliError::SecurityRefusal(err.to_string())
+            }
+            other => CliError::General(other.to_string()),
+        },
+    )?;
     fs::write(output, html).map_err(|err| {
         CliError::General(format!(
             "failed to write rendered output '{}': {err}",
             output.display()
         ))
-    })
+    })?;
+    Ok(review.quality.clone())
 }
 /// Stdout payload for a successful command in each output mode.
 /// `json` is always exactly one JSON object (the Review IR itself
 /// for `review` without `--output`); `human` may be empty (render).
+/// `exit_code` is 0 except for degraded-quality successes (6), which
+/// are reported after outputs are written.
 pub(crate) struct CmdOutcome {
     pub(crate) human: String,
     pub(crate) json: String,
+    pub(crate) exit_code: u8,
 }
 
 pub(crate) fn ok_json_string() -> String {
@@ -258,11 +334,30 @@ pub(crate) fn ok_json_string() -> String {
     })
 }
 
+/// `--json` payload for a degraded-quality success (exit 6): the
+/// standard outcome keys plus the full `quality` report.
+pub(crate) fn degraded_json_string(quality: &openfox_schema::QualityReport) -> String {
+    serde_json::json!({
+        "status": "degraded",
+        "code": 6,
+        "error": "degraded_quality",
+        "message": "review quality degraded",
+        "quality": quality,
+    })
+    .to_string()
+}
+
+/// Whether `quality` is the degraded tier (exit 6 after outputs).
+pub(crate) fn is_degraded(quality: &openfox_schema::QualityReport) -> bool {
+    quality.status == openfox_schema::QualityStatus::Degraded
+}
+
 impl CmdOutcome {
     fn silent() -> Self {
         Self {
             human: String::new(),
             json: ok_json_string(),
+            exit_code: 0,
         }
     }
 }
@@ -274,12 +369,13 @@ fn run_diff(args: &DiffArgs) -> Result<CmdOutcome, CliError> {
     let mut human = format!("base {} head {}\n", snap.base_sha, snap.head_sha);
     for f in &snap.files {
         human.push_str(&format!(
-            "{} {} +{} -{}{}\n",
+            "{} {} +{} -{}{}{}\n",
             f.status.as_str(),
             f.path,
             f.additions,
             f.deletions,
-            if f.binary { " (binary)" } else { "" }
+            if f.binary { " (binary)" } else { "" },
+            if f.ignored { " (ignored)" } else { "" }
         ));
     }
     Ok(CmdOutcome {
@@ -291,9 +387,11 @@ fn run_diff(args: &DiffArgs) -> Result<CmdOutcome, CliError> {
                 "path": f.path, "previous_path": f.previous_path,
                 "status": f.status.as_str(), "additions": f.additions,
                 "deletions": f.deletions, "binary": f.binary,
+                "ignored": f.ignored,
             })).collect::<Vec<_>>(),
         })
         .to_string(),
+        exit_code: 0,
     })
 }
 
@@ -304,8 +402,21 @@ async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
         Command::Chapter(args) => run_review_cmd(&args.review, true, Some(&args.id)).await,
         Command::Diff(args) => run_diff(args),
         Command::Render(args) => {
-            run_render(&args.input, &args.output)?;
-            Ok(CmdOutcome::silent())
+            let quality = run_render(
+                &args.input,
+                &args.output,
+                args.diff.as_deref(),
+                args.project.as_deref(),
+            )?;
+            Ok(if is_degraded(&quality) {
+                CmdOutcome {
+                    human: String::new(),
+                    json: degraded_json_string(&quality),
+                    exit_code: 6,
+                }
+            } else {
+                CmdOutcome::silent()
+            })
         }
         Command::Feedback(args) => match &args.command {
             FeedbackCommand::Validate(check) => {
@@ -350,7 +461,10 @@ fn main() -> ExitCode {
             } else if !outcome.human.is_empty() {
                 println!("{}", outcome.human);
             }
-            ExitCode::SUCCESS
+            if outcome.exit_code == 6 {
+                eprintln!("warning: review quality degraded (exit 6)");
+            }
+            ExitCode::from(outcome.exit_code)
         }
         Err(err) => {
             // Diagnostics always go to stderr; stdout stays empty unless

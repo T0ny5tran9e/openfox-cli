@@ -15,10 +15,15 @@ use openfox_schema::{Review, Severity};
 
 use crate::escaping::escape_html;
 
-pub(crate) fn push_skip_link(out: &mut String) {
-    out.push_str(
-        "<a class=\"skip-link\" href=\"#findings-summary\">Skip to findings summary</a>\n",
-    );
+pub(crate) fn push_skip_link(out: &mut String, review: &Review) {
+    let href = if review.findings.is_empty() {
+        "#summary"
+    } else {
+        "#findings-summary"
+    };
+    out.push_str(&format!(
+        "<a class=\"skip-link\" href=\"{href}\">Skip to findings summary</a>\n"
+    ));
 }
 
 fn severity_counts(review: &Review) -> (usize, usize, usize) {
@@ -35,20 +40,22 @@ fn severity_counts(review: &Review) -> (usize, usize, usize) {
     (critical, warning, info)
 }
 
-pub(crate) fn push_nav(out: &mut String, review: &Review) {
+pub(crate) fn push_nav(out: &mut String, review: &Review, has_diff: bool) {
     out.push_str(
         "<nav class=\"chapter-nav\" id=\"chapter-nav\" aria-label=\"Review navigation\">\n",
     );
     out.push_str("<h2 class=\"chapter-nav-title\">Chapters</h2>\n");
     out.push_str("<ul class=\"chapter-nav-list\">\n");
-    for (href, label) in [
-        ("#summary", "Prologue"),
-        ("#risk-overview", "Risk overview"),
-        ("#files", "Files"),
-        ("#diff-viewer", "Diff viewer"),
-        ("#findings-summary", "Findings summary"),
-    ] {
-        out.push_str(&format!("<li><a href=\"{href}\">{label}</a></li>\n"));
+    out.push_str("<li><a href=\"#summary\">Prologue</a></li>\n");
+    if !review.summary.risk_context.trim().is_empty() {
+        out.push_str("<li><a href=\"#risk-overview\">Risk overview</a></li>\n");
+    }
+    out.push_str("<li><a href=\"#files\">Files</a></li>\n");
+    if has_diff {
+        out.push_str("<li><a href=\"#diff-viewer\">Diff viewer</a></li>\n");
+    }
+    if !review.findings.is_empty() {
+        out.push_str("<li><a href=\"#findings-summary\">Findings summary</a></li>\n");
     }
     for chapter in &review.chapters {
         out.push_str(&format!(
@@ -77,6 +84,21 @@ pub(crate) fn push_nav(out: &mut String, review: &Review) {
         ));
     }
     out.push_str("</ul>\n");
+    let file_total: usize = review
+        .chapters
+        .iter()
+        .map(|chapter| chapter.file_paths.len())
+        .sum();
+    out.push_str(&format!(
+        "<p class=\"review-progress\" id=\"review-progress\" aria-live=\"polite\">\
+         0/{} chapters \u{00b7} 0/{file_total} files</p>\n",
+        review.chapters.len(),
+    ));
+    out.push_str(
+        "<p class=\"review-progress-actions\">\
+         <button type=\"button\" class=\"next-unreviewed\" id=\"next-unreviewed\">Next unreviewed</button> \
+         <button type=\"button\" class=\"reset-viewed\" id=\"reset-viewed\">Reset progress</button></p>\n",
+    );
     // Discoverable keyboard scheme (Todo 18 drives exactly this).
     out.push_str(
         "<p class=\"keyboard-help\" id=\"keyboard-help\">Keyboard: Tab reaches every \
@@ -87,6 +109,9 @@ pub(crate) fn push_nav(out: &mut String, review: &Review) {
 }
 
 pub(crate) fn push_filters_and_detail(out: &mut String, review: &Review) {
+    if review.findings.is_empty() {
+        return;
+    }
     let (critical, warning, info) = severity_counts(review);
     let total = critical + warning + info;
     out.push_str("<section class=\"findings-summary\" id=\"findings-summary\" aria-label=\"Findings summary and severity filters\">\n");

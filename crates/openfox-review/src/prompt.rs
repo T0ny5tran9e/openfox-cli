@@ -10,6 +10,13 @@
 use openfox_diff::{DiffSnapshot, LineKind};
 use openfox_schema::Feedback;
 
+/// Whether `file` is ignore-filtered (`.openfoxignore` / default ignores):
+/// listed in the prompt inventory only, with no hunks, and destined for
+/// the Other / support chapter.
+fn is_inventory_only(file: &openfox_diff::ChangedFile) -> bool {
+    file.ignored
+}
+
 /// Caller-supplied identity values copied verbatim into the prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PromptContext<'a> {
@@ -56,6 +63,13 @@ pub fn build_prompt(
         .map(|hunk| hunk.new_start)
         .find(|&line| line >= 1)
         .unwrap_or(1);
+    let example_old_start = snapshot
+        .files
+        .iter()
+        .flat_map(|file| &file.hunks)
+        .map(|hunk| hunk.old_start)
+        .next()
+        .unwrap_or(0);
     let mut prompt = String::new();
     prompt.push_str(
         "You are a code reviewer. Produce exactly one Review IR JSON document and nothing else.\n\
@@ -67,7 +81,7 @@ pub fn build_prompt(
          \n\
          OUTPUT CONTRACT:\n\
          - Output JSON only: no markdown fences, no explanations, no HTML.\n\
-         - \"schema_version\" must be \"1\".\n\
+          - \"schema_version\" must be \"2\".\n\
          - \"base_sha\" must be exactly \"",
     );
     prompt.push_str(context.base_sha);
@@ -105,14 +119,49 @@ pub fn build_prompt(
          - \"chapters\" must cover every changed file listed below at least once.\n\
          - Each chapter uses \"file_paths\" (an array of path strings, never \"files\"); top-level \
          \"files\" entries are objects with \"path\", \"status\", \"additions\", and \"deletions\".\n\
-         - \"summary\" must contain a non-empty \"title\", \"prologue\", and \"risk_context\".\n\
+         - \"summary\" must contain a non-empty \"title\", a structured \"prologue\" object, and \
+         \"risk_context\". The prologue object has \"motivation\", \"root_cause\", \"outcome\", \
+         \"diagram\", \"key_changes\" ([{\"summary\", \"description\"}]), \"focus_areas\" \
+         ([{\"type\", \"severity\", \"title\", \"description\", \"locations\"}]), and \
+          \"complexity\" ({\"level\": \"low\"|\"medium\"|\"high\"|\"very-high\", \"reasoning\"}); \
+          \"outcome\" must be non-empty; diagram: Mermaid source without code fences, or null. \
+          PROLOGUE GROUNDING: set \"motivation\" and \"root_cause\" \
+         to null unless either is grounded in the commit messages or the diff itself; a guess \
+         must read as a guess (\"appears to\", \"likely because\") and never as an asserted fact. \
+         Judge \"complexity\" from the churn: total additions plus deletions and the file count.\n\
+         - \"chapters\" tell one story arc (foundation first, then core changes, then \
+         integration); 2-6 chapters is typical. Keep tests with the implementation they cover. \
+         Put docs, lockfiles, generated noise, and ignore-filtered files in a single Other / \
+         support chapter. Every changed file must appear in at least one chapter's \
+          \"file_paths\", and every non-ignored hunk should be referenced by some chapter's \"hunk_refs\".\n\
+         - Each chapter \"summary\" leads with the impact (2-4 sentences), links causally to \
+         what the change enables or prevents, and may use Markdown inline code and lists but \
+         never raw HTML. Phrase \"risk\" as the consequence if this chapter is missed \
+         (\"low\"|\"medium\"|\"high\") and give the reasons as free strings in \"risk_reasons\".\n\
+         - \"hunk_refs\" are machine-validated against the diff: each {\"file_path\", \
+         \"old_start\"} pair must name a listed file and that file's real hunk old_start \
+         (0 is allowed for an added or renamed file); a dangling reference rejects the whole \
+         review. \"key_changes\" are judgment questions for the reviewer, each with \"line_refs\" \
+         ([{\"file_path\", \"side\": \"additions\"|\"deletions\", \"start_line\", \"end_line\"}]).\n\
+         - QUALITY FLOOR (disclosed, checked after generation): a substantive chapter (at \
+         least 20 changed lines across its files, or at least 3 files) needs at least one \
+         linked finding, one key-change question, or a non-blank \"checked_clear\" \
+         attestation saying what you checked and found clear; a review with no findings and \
+         no key changes anywhere is also below the floor. Falling below the floor does not \
+         reject the review, but it marks the report degraded. When a chapter genuinely has \
+         nothing to flag, say so in \"checked_clear\" instead of staying silent.\n\
+         - Files marked \"ignored: true\" below are inventory-only: their hunks are omitted, \
+         so place them in the Other / support chapter and base nothing on their content.\n\
+         - \"quality\" must be exactly {\"status\": \"full\", \"warnings\": []} in your output; \
+         the pipeline overwrites it with the computed quality tier. No repair round follows, \
+         so emit the complete skeleton below in one pass.\n\
          - Every finding must reference a listed file and a line range inside that file's hunks \
          for its side (\"LEFT\" for deletions/base lines, \"RIGHT\" for additions/head lines). \
          Binary files must have no findings.\n\
          - Output ONLY this JSON object - no markdown fences, no commentary, no extra or missing \
          keys; summary and files are required top-level keys.\n\
          {\n\
-         \"schema_version\": \"1\",\n\
+         \"schema_version\": \"2\",\n\
          \"review_id\": \"",
     );
     prompt.push_str(context.review_id);
@@ -142,10 +191,28 @@ pub fn build_prompt(
     prompt.push_str("\",\n\"generated_at\": \"");
     prompt.push_str(context.generated_at);
     prompt.push_str(
-        "\",\n\
-         \"summary\": {\"title\": \"x\", \"prologue\": \"x\", \"risk_context\": \"x\"},\n\
+         "\",\n\
+         \"summary\": {\"title\": \"x\", \"prologue\": {\"motivation\": null, \"root_cause\": null, \
+         \"outcome\": \"x\", \"diagram\": null, \
+         \"key_changes\": [{\"summary\": \"x\", \"description\": \"x\"}], \
+         \"focus_areas\": [{\"type\": \"security\", \"severity\": \"info\", \"title\": \"x\", \
+         \"description\": \"x\", \"locations\": [\"x\"]}], \
+         \"complexity\": {\"level\": \"low\", \"reasoning\": \"x\"}}, \"risk_context\": \"x\"},\n\
          \"chapters\": [{\"id\": \"x\", \"title\": \"x\", \"summary\": \"x\", \
-         \"file_paths\": [\"x\"], \"risk\": \"x\", \"finding_ids\": [\"x\"]}],\n\
+         \"file_paths\": [\"x\"], \
+         \"hunk_refs\": [{\"file_path\": \"x\", \"old_start\": ",
+    );
+    prompt.push_str(&example_old_start.to_string());
+    prompt.push_str(
+        "}], \"key_changes\": [{\"content\": \"x\", \"line_refs\": [{\"file_path\": \"x\", \
+         \"side\": \"additions\", \"start_line\": ",
+    );
+    prompt.push_str(&example_line.to_string());
+    prompt.push_str(", \"end_line\": ");
+    prompt.push_str(&example_line.to_string());
+    prompt.push_str(
+        "}]}], \"risk\": \"low\", \"risk_reasons\": [\"x\"], \"finding_ids\": [\"x\"], \
+         \"checked_clear\": \"x\"}],\n\
          \"files\": [{\"path\": \"x\", \"status\": \"x\", \"additions\": 0, \"deletions\": 0}],\n\
          \"findings\": [{\"id\": \"x\", \"severity\": \"warning\", \"title\": \"x\", \"body\": \"x\", \
          \"file_path\": \"x\", \"start_line\": ",
@@ -155,7 +222,8 @@ pub fn build_prompt(
     prompt.push_str(&example_line.to_string());
     prompt.push_str(
         ", \"side\": \"RIGHT\", \
-         \"confidence\": 0.0, \"evidence\": [\"x\"]}]\n\
+         \"confidence\": 0.0, \"evidence\": [\"x\"]}],\n\
+         \"quality\": {\"status\": \"full\", \"warnings\": []}\n\
          }\n",
     );
     // Kept (not dropped as duplicate): fixtures/fake-agent/opencode
@@ -199,7 +267,14 @@ pub fn build_prompt(
         if let Some(previous) = &file.previous_path {
             prompt.push_str(&format!(" previous_path: {previous}"));
         }
+        if is_inventory_only(file) {
+            prompt.push_str(" ignored: true");
+        }
         prompt.push('\n');
+        if is_inventory_only(file) {
+            prompt.push_str("[ignored: inventory only, hunks omitted]\n");
+            continue;
+        }
         if file.binary {
             prompt.push_str("[binary]\n");
             continue;

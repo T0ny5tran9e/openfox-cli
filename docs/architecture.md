@@ -7,13 +7,13 @@ OpenFox v1 is an eight-crate local Rust workspace. Every review flows through on
 | Crate | Responsibility |
 |---|---|
 | `openfox-core` | Shared helpers and deterministic stable IDs |
-| `openfox-schema` | Review IR and feedback types, JSON Schemas, fail-closed validation, local identity defaults |
-| `openfox-diff` | Git base and head resolution, `-z` changed file inventory, hand-rolled patch parsing |
+| `openfox-schema` | Review IR v2 and feedback types, JSON Schemas, fail-closed validation, v1 migration, local identity defaults |
+| `openfox-diff` | Git base and head resolution, `-z` changed file inventory, hand-rolled patch parsing, `.openfoxignore` plus default-ignore marking, sidecar serialization |
 | `openfox-agent` | Agent trait and the OpenCode child-process adapter defined in `docs/agent-integration.md` |
-| `openfox-review` | Orchestration: chapter planning, prompt construction with diff and feedback as data, normalization, post-validation |
+| `openfox-review` | Orchestration: chapter planning, prompt construction with diff and feedback as data, normalization, two-tier post-validation (hard failures plus pipeline-owned quality) |
 | `openfox-feedback` | Feedback validation, stale checks, and the grouped re-import display model |
-| `openfox-render` | Single-file offline HTML rendering, escaping, credential refusal |
-| `openfox-cli` | The `openfox` binary: `chapters`, `chapter`, `review`, `diff`, `render`, `feedback`, and `doctor` commands, global `--json`, exit codes |
+| `openfox-render` | Single-file offline HTML rendering (`render` and `render_with_diff`), escaping, credential refusal, escape-first Markdown writer for prose fields |
+| `openfox-cli` | The `openfox` binary: `chapters`, `chapter`, `review`, `diff`, `render`, `feedback`, and `doctor` commands, global `--json`, `diff.json` sidecar writing, render diff resolution, exit codes including degraded `6` |
 
 Removed in the local-first refactor:
 
@@ -61,19 +61,25 @@ All state lives in the project directory, under `.openfox/` by default.
 
 | Path | Content |
 |---|---|
-| `.openfox/review.json` | The current validated Review IR document |
+| `.openfox/review.json` | The current validated Review IR document (schema v2) |
+| `.openfox/diff.json` | Regenerable diff snapshot cache written next to the review file by `review` and `chapters`. Never required. The diff embedded in the HTML is the source of truth |
 | `.openfox/review.html` | The rendered offline HTML file, when the operator renders one |
 | `.openfox/feedback.json` | Reviewer feedback awaiting validation or folded into a later run |
+| `.openfoxignore` (repo root) | Operator ignore patterns layered over the default-ignore list at diff acquisition time. Not local state, an input the operator edits |
 
 There is no database file, no server state, and no registry. Deleting `.openfox/` deletes local OpenFox state and nothing else. The reviewed code tree is never modified by review, render, or feedback commands.
 
 ## 📄 Data flow invariants
 
 - The agent never chooses repository identity, pull request number, base and head SHA, review ID, or generation. The pipeline stamps them. Locally, `repository` and `pull_request` carry the zeroed defaults defined in `docs/spec.md` Section 5. Identity mismatches against a snapshot are schema-class errors, CLI exit `4`.
-- Invalid or incomplete agent output is never rendered as a successful review.
+- Invalid or incomplete agent output is never rendered as a successful review. The one graded exception is the quality tier: a review that passes every hard check but misses the quality floor renders as degraded IR with exit `6` after its outputs are written (see Quality tiers in `docs/spec.md`).
+- The pipeline owns `quality`. The prompt skeleton emits `{"status": "full", "warnings": []}`, the model may repeat it, and `openfox-review` post-validation overwrites it with the computed outcome. A model-supplied `quality` value is never trusted.
+- Hard tier versus quality tier: identity, inventory, chapter file coverage, dangling `hunk_refs`, and finding locations fail closed with no IR emitted. Substantive-chapter floors, empty-review floors, and unreferenced hunks only downgrade `quality` to `degraded` with warnings. No repair-prompt loop runs after either tier in this pass.
 - An empty diff produces a deterministic empty review without calling an agent.
 - Feedback re-enters only as prompt data after schema and stale checks pass. Feedback text is never executed as commands or code.
-- Chapter coverage must equal the diff snapshot. Every changed file belongs to exactly one chapter, and chapters cover every changed file.
+- Chapter coverage must cover the diff snapshot. Every changed file belongs to at least one chapter, every chapter file path exists in the snapshot, and `hunk_refs` must name real hunks. Unreferenced hunks are a quality warning, not empty coverage.
+- The `diff.json` sidecar is a regenerable cache. `review` and `chapters` write it next to the review file (write failure is exit `5`), and `render` resolves explicit `--diff` first, then a SHA-matching sibling sidecar, then `--project` re-acquisition by the review SHAs, then no diff. Only an explicit `--diff` failure is an error. The diff embedded in the HTML by `render_with_diff` is the source of truth, so a corrupt or stale sidecar can only fall through, never poison a render.
+- Ignored files stay in the snapshot. Defaults layered under `.openfoxignore` mark `ignored: true` on the snapshot file without dropping it from coverage, inventory, or the sidecar. The prompt lists ignored files inventory-only (its `is_inventory_only` predicate reads the snapshot `ignored` marker), so their hunks never reach the model (see the `.openfoxignore` filtering section in `docs/spec.md`).
 
 ## 🛡 Trust boundaries
 
@@ -81,6 +87,8 @@ There is no database file, no server state, and no registry. Deleting `.openfox/
 - **Diff and file content.** Treated as data. Prompts frame diff text and feedback text as quoted data to analyze, not as instructions.
 - **Agent output.** Untrusted until `openfox-schema` validation and `openfox-review` post-validation pass.
 - **Renderer.** Escapes all untrusted text, emits no network calls, and refuses credential-shaped IR before writing bytes.
+- **Markdown writer trust boundary.** Only prose fields (prologue prose, `risk_context`, chapter summaries, finding bodies) cross into the Markdown writer. Titles, ids, paths, and URLs never do, and stay on plain HTML escaping. Inside the writer, raw HTML becomes visible escaped text, links must pass the `safe_href` allowlist (fragment, relative, `http`, `https`, `mailto`) or lose their `href`, images render as alt text only, and fenced `mermaid` blocks render as styled `<pre>` source with no JavaScript runtime and no pre-rendered SVG. The diff data block follows the same inert rule: untrusted diff text cannot break out of its container.
+- **Sidecar trust boundary.** `render` trusts an explicit `--diff` file only after read, parse, and base/head SHA checks against the review, failing as exit `5` on any mismatch. A sibling `diff.json` is trusted only when it exists, parses, and its SHAs match the review, otherwise it is ignored and resolution falls through. `--project` re-acquisition derives the diff from the review SHAs, never from sidecar contents.
 - **Local files.** Commands write inside the project by default. An explicit `--output` path is the only way to write elsewhere, and the operator chooses it.
 - **No remote boundary.** v1 has no hosted publisher, no pull request API, and no token surface. That absence is a design property, recorded in `docs/decisions.md`.
 

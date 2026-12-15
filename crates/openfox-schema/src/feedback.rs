@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::SchemaError;
 use crate::validate::{
-    validate_line_range, validate_non_empty, validate_repo_relative_path, validate_version,
+    FEEDBACK_SCHEMA_VERSION, validate_line_range, validate_non_empty, validate_repo_relative_path,
+    validate_version_as,
 };
 
 /// A structured feedback document submitted against a specific review generation.
@@ -64,7 +65,7 @@ impl Feedback {
 
     /// Validate cross-field invariants that JSON Schema cannot express.
     pub fn validate(&self) -> Result<(), SchemaError> {
-        validate_version(&self.schema_version)?;
+        validate_version_as(&self.schema_version, FEEDBACK_SCHEMA_VERSION)?;
         validate_non_empty("review_id", &self.review_id)?;
         validate_non_empty("head_sha", &self.head_sha)?;
 

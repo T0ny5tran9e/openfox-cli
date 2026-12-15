@@ -2,7 +2,8 @@
 //! and named failure cases (all exit-code-4 class).
 
 use openfox_schema::{
-    Feedback, Review, SchemaError,
+    ComplexityLevel, Feedback, FocusAreaSeverity, FocusAreaType, LineRefSide, QualityStatus,
+    Review, RiskLevel, SCHEMA_VERSION, SchemaError,
     review::{DiffSide, Severity, stable_finding_id},
 };
 use schemars::{JsonSchema, schema_for};
@@ -90,14 +91,220 @@ fn fixture_exercises_both_severities_and_sides() {
 }
 
 #[test]
+fn fixture_exercises_v2_fields() {
+    let review = Review::parse(FIXTURE).expect("valid fixture parses");
+    assert_eq!(review.schema_version, "2");
+    assert_eq!(
+        review.summary.prologue.motivation.as_deref(),
+        Some("The model layer could represent invalid states.")
+    );
+    assert_eq!(
+        review.summary.prologue.root_cause.as_deref(),
+        Some("Validation was scattered across call sites.")
+    );
+    assert_eq!(
+        review.summary.prologue.outcome.as_deref(),
+        Some("What changed and why")
+    );
+    assert!(review.summary.prologue.diagram.is_some());
+    assert!(
+        !review
+            .summary
+            .prologue
+            .diagram
+            .as_deref()
+            .unwrap_or_default()
+            .contains("```"),
+        "diagram fixture is bare Mermaid source without fences"
+    );
+    assert_eq!(review.summary.prologue.key_changes.len(), 1);
+    assert_eq!(
+        review.summary.prologue.key_changes[0].summary,
+        "Centralized model validation"
+    );
+    assert_eq!(review.summary.prologue.focus_areas.len(), 1);
+    assert_eq!(
+        review.summary.prologue.focus_areas[0].r#type,
+        FocusAreaType::Security
+    );
+    assert_eq!(
+        review.summary.prologue.focus_areas[0].severity,
+        FocusAreaSeverity::High
+    );
+    assert_eq!(
+        review
+            .summary
+            .prologue
+            .complexity
+            .as_ref()
+            .expect("fixture carries complexity")
+            .level,
+        ComplexityLevel::Medium
+    );
+
+    let chapter = &review.chapters[0];
+    assert_eq!(chapter.hunk_refs.len(), 2);
+    assert_eq!(chapter.hunk_refs[0].file_path, "src/model.rs");
+    assert_eq!(chapter.hunk_refs[0].old_start, 18);
+    assert_eq!(chapter.key_changes.len(), 1);
+    assert_eq!(chapter.key_changes[0].line_refs.len(), 2);
+    assert_eq!(
+        chapter.key_changes[0].line_refs[0].side,
+        LineRefSide::Additions
+    );
+    assert_eq!(
+        chapter.key_changes[0].line_refs[1].side,
+        LineRefSide::Deletions
+    );
+    assert_eq!(chapter.risk, Some(RiskLevel::Medium));
+    assert_eq!(chapter.risk_reasons.len(), 1);
+    assert!(chapter.checked_clear.is_some());
+
+    assert_eq!(review.quality.status, QualityStatus::Full);
+    assert!(review.quality.warnings.is_empty());
+}
+
+const V1_MINIMAL: &str = r#"{
+  "schema_version": "1",
+  "review_id": "review_v1",
+  "repository": {"owner": "example", "name": "project", "id": 123},
+  "pull_request": {"number": 42, "url": "https://github.com/example/project/pull/42"},
+  "base_sha": "1111111111111111111111111111111111111111",
+  "head_sha": "2222222222222222222222222222222222222222",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "summary": {
+    "title": "Review summary",
+    "prologue": "What changed and why",
+    "risk_context": "Areas requiring attention"
+  },
+  "chapters": [{
+    "id": "chapter_001",
+    "title": "Data model changes",
+    "summary": "Introduces the new model",
+    "file_paths": ["src/model.rs"],
+    "risk": "medium",
+    "finding_ids": []
+  }],
+  "files": [{"path": "src/model.rs", "status": "modified", "additions": 12, "deletions": 4}],
+  "findings": []
+}"#;
+
+#[test]
+fn v1_migrates_to_v2_preserving_prologue_and_risk() {
+    let review = Review::parse(V1_MINIMAL).expect("v1 document migrates");
+    assert_eq!(review.schema_version, SCHEMA_VERSION);
+    assert_eq!(review.schema_version, "2");
+    assert_eq!(
+        review.summary.prologue.outcome.as_deref(),
+        Some("What changed and why")
+    );
+    assert_eq!(review.summary.prologue.motivation, None);
+    assert_eq!(review.summary.prologue.root_cause, None);
+    assert_eq!(review.summary.prologue.diagram, None);
+    assert!(review.summary.prologue.key_changes.is_empty());
+    assert!(review.summary.prologue.focus_areas.is_empty());
+    assert_eq!(review.summary.prologue.complexity, None);
+    assert_eq!(review.summary.title, "Review summary");
+    assert_eq!(review.summary.risk_context, "Areas requiring attention");
+
+    let chapter = &review.chapters[0];
+    assert_eq!(chapter.risk, Some(RiskLevel::Medium));
+    assert!(chapter.hunk_refs.is_empty());
+    assert!(chapter.key_changes.is_empty());
+    assert!(chapter.risk_reasons.is_empty());
+    assert_eq!(chapter.checked_clear, None);
+    assert_eq!(chapter.file_paths, vec!["src/model.rs".to_owned()]);
+
+    assert_eq!(review.quality.status, QualityStatus::Degraded);
+    assert_eq!(
+        review.quality.warnings,
+        vec!["migrated from schema v1; quality not assessed".to_owned()]
+    );
+
+    let serialized = serde_json::to_string(&review).expect("migrated review serializes");
+    let reparsed = Review::parse(&serialized).expect("migrated v2 round-trips");
+    assert_eq!(reparsed, review);
+    assert!(serialized.contains(r#""schema_version":"2""#));
+}
+
+#[test]
+fn v1_unknown_risk_fails_closed() {
+    let doc = V1_MINIMAL.replace(r#""risk": "medium""#, r#""risk": "extreme""#);
+    assert!(matches!(
+        Review::parse(&doc),
+        Err(SchemaError::MalformedJson(_))
+    ));
+}
+
+#[test]
+fn v2_unknown_enum_values_fail_closed() {
+    let mut value = fixture_value();
+    value["chapters"][0]["risk"] = Value::from("extreme");
+    assert!(matches!(
+        parse_review(&value),
+        Err(SchemaError::MalformedJson(_))
+    ));
+
+    let mut value = fixture_value();
+    value["summary"]["prologue"]["focus_areas"][0]["type"] = Value::from("nonsense");
+    assert!(matches!(
+        parse_review(&value),
+        Err(SchemaError::MalformedJson(_))
+    ));
+
+    let mut value = fixture_value();
+    value["summary"]["prologue"]["complexity"]["level"] = Value::from("extreme");
+    assert!(matches!(
+        parse_review(&value),
+        Err(SchemaError::MalformedJson(_))
+    ));
+
+    let mut value = fixture_value();
+    value["chapters"][0]["key_changes"][0]["line_refs"][0]["side"] = Value::from("both");
+    assert!(matches!(
+        parse_review(&value),
+        Err(SchemaError::MalformedJson(_))
+    ));
+
+    let mut value = fixture_value();
+    value["quality"]["status"] = Value::from("partial");
+    assert!(matches!(
+        parse_review(&value),
+        Err(SchemaError::MalformedJson(_))
+    ));
+}
+
+#[test]
+fn v2_new_fields_default_when_absent() {
+    let mut value = fixture_value();
+    value.as_object_mut().expect("object").remove("quality");
+    let chapter = value["chapters"][0].as_object_mut().expect("object");
+    chapter.remove("hunk_refs");
+    chapter.remove("key_changes");
+    chapter.remove("risk_reasons");
+    chapter.remove("checked_clear");
+    chapter.insert("risk".to_owned(), Value::Null);
+
+    let review = parse_review(&value).expect("v2 without new fields parses");
+    assert_eq!(review.quality.status, QualityStatus::Full);
+    assert!(review.quality.warnings.is_empty());
+    let chapter = &review.chapters[0];
+    assert!(chapter.hunk_refs.is_empty());
+    assert!(chapter.key_changes.is_empty());
+    assert!(chapter.risk_reasons.is_empty());
+    assert_eq!(chapter.checked_clear, None);
+    assert_eq!(chapter.risk, None);
+}
+
+#[test]
 fn unknown_schema_version_fails_closed() {
     let mut value = fixture_value();
-    value["schema_version"] = Value::from("2");
+    value["schema_version"] = Value::from("3");
     assert_eq!(
         parse_review(&value),
         Err(SchemaError::UnsupportedVersion {
-            found: "2".to_owned(),
-            expected: "1".to_owned(),
+            found: "3".to_owned(),
+            expected: "2".to_owned(),
         })
     );
 }

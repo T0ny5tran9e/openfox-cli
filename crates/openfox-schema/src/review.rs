@@ -10,8 +10,12 @@ use crate::validate::{
     validate_line_range, validate_non_empty, validate_repo_relative_path, validate_version,
 };
 
-/// The only schema version this build accepts.
-pub const SCHEMA_VERSION: &str = "1";
+/// The schema version this build writes and accepts natively.
+pub const SCHEMA_VERSION: &str = "2";
+
+/// The previous schema version, accepted only through migration in
+/// [`Review::parse`].
+const V1_SCHEMA_VERSION: &str = "1";
 
 /// A versioned review intermediate representation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -28,6 +32,39 @@ pub struct Review {
     pub chapters: Vec<Chapter>,
     pub files: Vec<FileEntry>,
     pub findings: Vec<Finding>,
+    /// Quality-tier outcome. Absent in v1 documents and in minimal v2
+    /// documents; defaults to a full report with no warnings.
+    #[serde(default)]
+    pub quality: QualityReport,
+}
+
+/// Quality-tier outcome of a review: `full` when every quality floor was
+/// satisfied, `degraded` when the review is usable but warnings were emitted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QualityReport {
+    pub status: QualityStatus,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+impl Default for QualityReport {
+    fn default() -> Self {
+        Self {
+            status: QualityStatus::Full,
+            warnings: Vec::new(),
+        }
+    }
+}
+
+/// Whether a review satisfied every quality floor (`full`) or only the hard
+/// tier, with warnings (`degraded`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum QualityStatus {
+    #[default]
+    Full,
+    Degraded,
 }
 
 /// Repository identity. `id` is immutable for the lifetime of a repository and
@@ -53,8 +90,92 @@ pub struct PullRequest {
 #[serde(deny_unknown_fields)]
 pub struct Summary {
     pub title: String,
-    pub prologue: String,
+    pub prologue: Prologue,
     pub risk_context: String,
+}
+
+/// Structured prologue: why the change was made, what it does, the key
+/// changes, where reviewers should focus, and how complex the change is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Prologue {
+    #[serde(default)]
+    pub motivation: Option<String>,
+    #[serde(default)]
+    pub root_cause: Option<String>,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub diagram: Option<String>,
+    #[serde(default)]
+    pub key_changes: Vec<PrologueKeyChange>,
+    #[serde(default)]
+    pub focus_areas: Vec<FocusArea>,
+    #[serde(default)]
+    pub complexity: Option<Complexity>,
+}
+
+/// One headline change called out in the prologue.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrologueKeyChange {
+    pub summary: String,
+    pub description: String,
+}
+
+/// A place where reviewers should concentrate attention.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FocusArea {
+    #[serde(rename = "type")]
+    pub r#type: FocusAreaType,
+    pub severity: FocusAreaSeverity,
+    pub title: String,
+    pub description: String,
+    #[serde(default)]
+    pub locations: Vec<String>,
+}
+
+/// The kind of attention a focus area calls for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum FocusAreaType {
+    Security,
+    BreakingChange,
+    HighComplexity,
+    DataIntegrity,
+    NewPattern,
+    Architecture,
+    Performance,
+    TestingGap,
+}
+
+/// How much attention a focus area demands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FocusAreaSeverity {
+    Critical,
+    High,
+    Medium,
+    Info,
+}
+
+/// Model-authored complexity assessment of the whole change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Complexity {
+    pub level: ComplexityLevel,
+    pub reasoning: String,
+}
+
+/// How complex the reviewed change is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ComplexityLevel {
+    Low,
+    Medium,
+    High,
+    VeryHigh,
 }
 
 /// A logical grouping of findings and files.
@@ -65,8 +186,80 @@ pub struct Chapter {
     pub title: String,
     pub summary: String,
     pub file_paths: Vec<String>,
-    pub risk: String,
+    #[serde(default)]
+    pub hunk_refs: Vec<HunkRef>,
+    #[serde(default)]
+    pub key_changes: Vec<KeyChange>,
+    #[serde(default)]
+    pub risk: Option<RiskLevel>,
+    #[serde(default)]
+    pub risk_reasons: Vec<String>,
     pub finding_ids: Vec<String>,
+    #[serde(default)]
+    pub checked_clear: Option<String>,
+}
+
+/// A reference to one diff hunk, machine-validated against the diff snapshot
+/// by the review pipeline: `old_start` is the hunk's starting line in the
+/// prior revision (0 for an added or renamed file).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HunkRef {
+    pub file_path: String,
+    pub old_start: u64,
+}
+
+/// One key change in a chapter, phrased as something for the reviewer to
+/// judge, with the lines that carry it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeyChange {
+    pub content: String,
+    #[serde(default)]
+    pub line_refs: Vec<LineRef>,
+}
+
+/// A line range within one file that a key change attaches to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LineRef {
+    pub file_path: String,
+    pub side: LineRefSide,
+    pub start_line: u64,
+    pub end_line: u64,
+}
+
+/// The side of the diff a [`LineRef`] range refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum LineRefSide {
+    Additions,
+    Deletions,
+}
+
+/// Consequence-if-missed risk of a chapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RiskLevel {
+    Low,
+    Medium,
+    High,
+}
+
+impl RiskLevel {
+    /// Map a v1 free-form chapter `risk` string onto the closed v2 enum.
+    /// Unknown values are a schema error: guessing a level would silently
+    /// misrepresent the v1 document.
+    pub(crate) fn from_v1(raw: &str) -> Result<Self, SchemaError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            other => Err(SchemaError::MalformedJson(format!(
+                "unknown v1 chapter risk {other:?}; expected \"low\", \"medium\", or \"high\""
+            ))),
+        }
+    }
 }
 
 /// One changed file in the reviewed diff.
@@ -132,9 +325,80 @@ pub fn stable_finding_id(
 }
 
 impl Review {
-    /// Parse and validate a Review IR document. Any failure is exit-code-4 class.
+    /// Parse and validate a Review IR document. Native v2 documents parse
+    /// directly; v1 documents are migrated (prologue string becomes
+    /// `prologue.outcome`, chapter `risk` strings become [`RiskLevel`], new
+    /// fields default) and re-emitted as v2. Any other major version is
+    /// rejected. Any failure is exit-code-4 class.
     pub fn parse(input: &str) -> Result<Self, SchemaError> {
-        let review: Self = serde_json::from_str(input).map_err(SchemaError::from_serde)?;
+        #[derive(Deserialize)]
+        struct VersionPeek {
+            schema_version: String,
+        }
+        let peek: VersionPeek = serde_json::from_str(input).map_err(SchemaError::from_serde)?;
+        match peek.schema_version.as_str() {
+            SCHEMA_VERSION => {
+                let review: Self = serde_json::from_str(input).map_err(SchemaError::from_serde)?;
+                review.validate()?;
+                Ok(review)
+            }
+            V1_SCHEMA_VERSION => Self::migrate_v1(input),
+            found => Err(SchemaError::UnsupportedVersion {
+                found: found.to_owned(),
+                expected: SCHEMA_VERSION.to_owned(),
+            }),
+        }
+    }
+
+    /// Migrate a v1 document to v2. The v1 prologue prose is preserved as
+    /// `prologue.outcome`; motivation, root cause, and diagram stay absent
+    /// because a v1 document never asserted them.
+    fn migrate_v1(input: &str) -> Result<Self, SchemaError> {
+        let v1: ReviewV1 = serde_json::from_str(input).map_err(SchemaError::from_serde)?;
+        debug_assert_eq!(v1.schema_version, V1_SCHEMA_VERSION);
+        let mut chapters = Vec::with_capacity(v1.chapters.len());
+        for chapter in v1.chapters {
+            let risk = match &chapter.risk {
+                Some(raw) => Some(RiskLevel::from_v1(raw)?),
+                None => None,
+            };
+            chapters.push(Chapter {
+                id: chapter.id,
+                title: chapter.title,
+                summary: chapter.summary,
+                file_paths: chapter.file_paths,
+                hunk_refs: Vec::new(),
+                key_changes: Vec::new(),
+                risk,
+                risk_reasons: Vec::new(),
+                finding_ids: chapter.finding_ids,
+                checked_clear: None,
+            });
+        }
+        let review = Self {
+            schema_version: SCHEMA_VERSION.to_owned(),
+            review_id: v1.review_id,
+            repository: v1.repository,
+            pull_request: v1.pull_request,
+            base_sha: v1.base_sha,
+            head_sha: v1.head_sha,
+            generated_at: v1.generated_at,
+            summary: Summary {
+                title: v1.summary.title,
+                prologue: Prologue {
+                    outcome: Some(v1.summary.prologue),
+                    ..Prologue::default()
+                },
+                risk_context: v1.summary.risk_context,
+            },
+            chapters,
+            files: v1.files,
+            findings: v1.findings,
+            quality: QualityReport {
+                status: QualityStatus::Degraded,
+                warnings: vec!["migrated from schema v1; quality not assessed".to_owned()],
+            },
+        };
         review.validate()?;
         Ok(review)
     }
@@ -154,6 +418,19 @@ impl Review {
             for path in &chapter.file_paths {
                 validate_repo_relative_path(path)?;
             }
+            for hunk_ref in &chapter.hunk_refs {
+                validate_repo_relative_path(&hunk_ref.file_path)?;
+            }
+            for key_change in &chapter.key_changes {
+                for line_ref in &key_change.line_refs {
+                    validate_repo_relative_path(&line_ref.file_path)?;
+                    validate_line_range(
+                        &line_ref.file_path,
+                        line_ref.start_line,
+                        line_ref.end_line,
+                    )?;
+                }
+            }
         }
         for finding in &self.findings {
             validate_repo_relative_path(&finding.file_path)?;
@@ -167,4 +444,43 @@ impl Review {
         }
         Ok(())
     }
+}
+
+/// The v1 document shape, used only to migrate v1 input in [`Review::parse`].
+/// Field-for-field the v1 structs: prologue was a plain string and chapter
+/// `risk` was a free-form string.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewV1 {
+    schema_version: String,
+    review_id: String,
+    repository: Repository,
+    pull_request: PullRequest,
+    base_sha: String,
+    head_sha: String,
+    generated_at: String,
+    summary: SummaryV1,
+    chapters: Vec<ChapterV1>,
+    files: Vec<FileEntry>,
+    findings: Vec<Finding>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SummaryV1 {
+    title: String,
+    prologue: String,
+    risk_context: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChapterV1 {
+    id: String,
+    title: String,
+    summary: String,
+    file_paths: Vec<String>,
+    #[serde(default)]
+    risk: Option<String>,
+    finding_ids: Vec<String>,
 }

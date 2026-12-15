@@ -11,6 +11,8 @@ pub mod validate;
 pub use error::SchemaError;
 pub use feedback::{Feedback, FeedbackEntry, FeedbackKind, Target};
 pub use review::{
-    Chapter, DiffSide, FileEntry, Finding, PullRequest, Repository, Review, SCHEMA_VERSION,
-    Severity, Summary, stable_finding_id,
+    Chapter, Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FocusArea,
+    FocusAreaSeverity, FocusAreaType, HunkRef, KeyChange, LineRef, LineRefSide, Prologue,
+    PrologueKeyChange, PullRequest, QualityReport, QualityStatus, Repository, Review, RiskLevel,
+    SCHEMA_VERSION, Severity, Summary, stable_finding_id,
 };

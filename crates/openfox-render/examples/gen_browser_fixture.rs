@@ -12,7 +12,9 @@ use std::path::Path;
 
 use openfox_diff::{ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind};
 use openfox_schema::{
-    Chapter, DiffSide, FileEntry, Finding, PullRequest, Repository, Review, Severity, Summary,
+    Chapter, Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FocusArea,
+    FocusAreaSeverity, FocusAreaType, KeyChange, LineRef, LineRefSide, Prologue, PrologueKeyChange,
+    PullRequest, QualityReport, Repository, Review, RiskLevel, Severity, Summary,
 };
 
 struct Spec<'a> {
@@ -51,7 +53,7 @@ fn line(kind: LineKind, content: &str, old: Option<u32>, new: Option<u32>) -> Di
 
 fn review() -> Review {
     Review {
-        schema_version: "1".to_owned(),
+        schema_version: "2".to_owned(),
         review_id: "review_browser1".to_owned(),
         repository: Repository {
             owner: "example".to_owned(),
@@ -67,7 +69,46 @@ fn review() -> Review {
         generated_at: "2026-01-01T00:00:00Z".to_owned(),
         summary: Summary {
             title: "Browser fixture review".to_owned(),
-            prologue: "What changed and why".to_owned(),
+            prologue: Prologue {
+                motivation: Some(
+                    "The model needed a single entry point for state transitions.".to_owned(),
+                ),
+                root_cause: Some(
+                    "Callers mutated state directly, bypassing validation.".to_owned(),
+                ),
+                outcome: Some("What changed and why".to_owned()),
+                diagram: Some("flowchart LR\n    A[Caller] --> B[Model]".to_owned()),
+                key_changes: vec![
+                    PrologueKeyChange {
+                        summary: "Guarded transitions".to_owned(),
+                        description: "All mutations now go through the new API.".to_owned(),
+                    },
+                    PrologueKeyChange {
+                        summary: "Legacy path removed".to_owned(),
+                        description: "The old_code() call site was deleted.".to_owned(),
+                    },
+                ],
+                focus_areas: vec![
+                    FocusArea {
+                        r#type: FocusAreaType::DataIntegrity,
+                        severity: FocusAreaSeverity::Critical,
+                        title: "State transition guard".to_owned(),
+                        description: "Verify invalid transitions are rejected.".to_owned(),
+                        locations: vec!["src/model.rs".to_owned()],
+                    },
+                    FocusArea {
+                        r#type: FocusAreaType::TestingGap,
+                        severity: FocusAreaSeverity::Info,
+                        title: "Coverage note".to_owned(),
+                        description: "Info-level areas stay out of Review Focus.".to_owned(),
+                        locations: vec!["src/main.rs".to_owned()],
+                    },
+                ],
+                complexity: Some(Complexity {
+                    level: ComplexityLevel::Medium,
+                    reasoning: "Two call sites updated".to_owned(),
+                }),
+            },
             risk_context: "Areas requiring attention".to_owned(),
         },
         chapters: vec![
@@ -76,16 +117,45 @@ fn review() -> Review {
                 title: "Data model changes".to_owned(),
                 summary: "Introduces the new model".to_owned(),
                 file_paths: vec!["src/model.rs".to_owned()],
-                risk: "medium".to_owned(),
+                hunk_refs: vec![],
+                key_changes: vec![KeyChange {
+                    content: "Did the guard reject invalid transitions?".to_owned(),
+                    line_refs: vec![LineRef {
+                        file_path: "src/model.rs".to_owned(),
+                        side: LineRefSide::Additions,
+                        start_line: 2,
+                        end_line: 2,
+                    }],
+                }],
+                risk: Some(RiskLevel::Medium),
+                risk_reasons: vec![
+                    "Touches the core state model.".to_owned(),
+                    "No automated tests cover the guard.".to_owned(),
+                ],
                 finding_ids: vec!["finding_1".to_owned(), "finding_2".to_owned()],
+                checked_clear: Some(
+                    "Rename of old_model.rs carries no behavior change.".to_owned(),
+                ),
             },
             Chapter {
                 id: "chapter_2".to_owned(),
                 title: "Call sites".to_owned(),
                 summary: "Updates callers".to_owned(),
                 file_paths: vec!["src/main.rs".to_owned(), "src/lib.rs".to_owned()],
-                risk: "low".to_owned(),
+                hunk_refs: vec![],
+                key_changes: vec![KeyChange {
+                    content: "Is start() called exactly once?".to_owned(),
+                    line_refs: vec![LineRef {
+                        file_path: "src/main.rs".to_owned(),
+                        side: LineRefSide::Additions,
+                        start_line: 5,
+                        end_line: 5,
+                    }],
+                }],
+                risk: Some(RiskLevel::Low),
+                risk_reasons: vec!["Call-site updates only.".to_owned()],
                 finding_ids: vec!["finding_3".to_owned(), "finding_4".to_owned()],
+                checked_clear: None,
             },
         ],
         files: vec![
@@ -163,6 +233,7 @@ fn review() -> Review {
                 },
             ),
         ],
+        quality: QualityReport::default(),
     }
 }
 
@@ -178,6 +249,7 @@ fn diff() -> DiffSnapshot {
                 additions: 1,
                 deletions: 1,
                 binary: false,
+                ignored: false,
                 hunks: vec![Hunk {
                     old_start: 1,
                     old_count: 3,
@@ -198,6 +270,7 @@ fn diff() -> DiffSnapshot {
                 additions: 1,
                 deletions: 0,
                 binary: false,
+                ignored: false,
                 hunks: vec![Hunk {
                     old_start: 4,
                     old_count: 2,
@@ -217,6 +290,7 @@ fn diff() -> DiffSnapshot {
                 additions: 0,
                 deletions: 0,
                 binary: true,
+                ignored: false,
                 hunks: vec![],
             },
         ],

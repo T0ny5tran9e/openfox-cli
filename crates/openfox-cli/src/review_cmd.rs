@@ -9,7 +9,7 @@ use openfox_agent::{
 
 use crate::config::{build_provider, resolve_required_config};
 use crate::error::CliError;
-use crate::{CmdOutcome, ReviewArgs, ok_json_string};
+use crate::{CmdOutcome, ReviewArgs, degraded_json_string, is_degraded, ok_json_string};
 
 fn map_review_error(err: openfox_review::ReviewError) -> CliError {
     match err {
@@ -154,6 +154,7 @@ pub(crate) async fn run_review_cmd(
     let outcome = openfox_review::run_review(&provider, &input)
         .await
         .map_err(map_review_error)?;
+    let snapshot = outcome.snapshot.clone();
     let mut review = outcome.review;
     if let Some(id) = only_chapter {
         let Some(chapter) = review.chapters.iter().find(|c| c.id == id).cloned() else {
@@ -174,6 +175,7 @@ pub(crate) async fn run_review_cmd(
     }
     let ir_json = serde_json::to_string(&review)
         .map_err(|err| CliError::General(format!("failed to serialize review IR: {err}")))?;
+    let degraded = is_degraded(&review.quality);
     Ok(match output_path {
         Some(path) => {
             if path.exists() && !args.force {
@@ -185,6 +187,20 @@ pub(crate) async fn run_review_cmd(
             if let Some(parent) = path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
+            // diff.json sidecar next to the review output: a regenerable
+            // cache for `render` (decision D4), never required — the
+            // diff embedded in the HTML is the source of truth. A write
+            // failure is a diff-class error (exit 5), not best-effort.
+            let sidecar = path.with_file_name("diff.json");
+            let sidecar_json = serde_json::to_string_pretty(&snapshot).map_err(|err| {
+                CliError::GitDiff(format!("failed to serialize diff snapshot: {err}"))
+            })?;
+            fs::write(&sidecar, sidecar_json).map_err(|err| {
+                CliError::GitDiff(format!(
+                    "failed to write diff sidecar '{}': {err}",
+                    sidecar.display()
+                ))
+            })?;
             fs::write(&path, &ir_json).map_err(|err| {
                 CliError::General(format!(
                     "failed to write review output '{}': {err}",
@@ -193,12 +209,18 @@ pub(crate) async fn run_review_cmd(
             })?;
             CmdOutcome {
                 human: format!("wrote review {} to {}", review.review_id, path.display()),
-                json: ok_json_string(),
+                json: if degraded {
+                    degraded_json_string(&review.quality)
+                } else {
+                    ok_json_string()
+                },
+                exit_code: if degraded { 6 } else { 0 },
             }
         }
         None => CmdOutcome {
             human: ir_json.clone(),
             json: ir_json,
+            exit_code: if degraded { 6 } else { 0 },
         },
     })
 }

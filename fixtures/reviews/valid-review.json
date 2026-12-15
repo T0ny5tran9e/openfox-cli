@@ -1,5 +1,5 @@
 {
-  "schema_version": "1",
+  "schema_version": "2",
   "review_id": "review_2873449c0ed7dde9",
   "repository": {
     "owner": "example",
@@ -15,7 +15,33 @@
   "generated_at": "2026-01-01T00:00:00Z",
   "summary": {
     "title": "Review summary",
-    "prologue": "What changed and why",
+    "prologue": {
+      "motivation": "The model layer could represent invalid states.",
+      "root_cause": "Validation was scattered across call sites.",
+      "outcome": "What changed and why",
+      "diagram": "flowchart LR\n    main --> model",
+      "key_changes": [
+        {
+          "summary": "Centralized model validation",
+          "description": "The new model type rejects invalid states at construction."
+        }
+      ],
+      "focus_areas": [
+        {
+          "type": "security",
+          "severity": "high",
+          "title": "Unchecked raw construction",
+          "description": "Call sites that bypass the validating constructor.",
+          "locations": [
+            "src/model.rs"
+          ]
+        }
+      ],
+      "complexity": {
+        "level": "medium",
+        "reasoning": "Two files changed with one new invariant."
+      }
+    },
     "risk_context": "Areas requiring attention"
   },
   "chapters": [
@@ -27,11 +53,44 @@
         "src/model.rs",
         "src/main.rs"
       ],
+      "hunk_refs": [
+        {
+          "file_path": "src/model.rs",
+          "old_start": 18
+        },
+        {
+          "file_path": "src/main.rs",
+          "old_start": 1
+        }
+      ],
+      "key_changes": [
+        {
+          "content": "Does the new constructor reject every invalid state?",
+          "line_refs": [
+            {
+              "file_path": "src/model.rs",
+              "side": "additions",
+              "start_line": 20,
+              "end_line": 24
+            },
+            {
+              "file_path": "src/main.rs",
+              "side": "deletions",
+              "start_line": 5,
+              "end_line": 5
+            }
+          ]
+        }
+      ],
       "risk": "medium",
+      "risk_reasons": [
+        "Invalid states reached production paths."
+      ],
       "finding_ids": [
         "finding_c7339e742d9a55e7",
         "finding_79e1086a8dc5a719"
-      ]
+      ],
+      "checked_clear": "The remaining hunks in this chapter were checked and are clear."
     }
   ],
   "files": [
@@ -77,5 +136,9 @@
         "Removed guard in the old revision"
       ]
     }
-  ]
+  ],
+  "quality": {
+    "status": "full",
+    "warnings": []
+  }
 }

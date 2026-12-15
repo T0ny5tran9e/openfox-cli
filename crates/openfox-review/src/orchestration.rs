@@ -16,7 +16,9 @@ use std::path::PathBuf;
 
 use openfox_agent::{BoundedExecution, ProviderResponse, ReviewProvider, ReviewRequest};
 use openfox_diff::DiffSnapshot;
-use openfox_schema::{Feedback, FileEntry, PullRequest, Repository, Review, Summary};
+use openfox_schema::{
+    Feedback, FileEntry, Prologue, PullRequest, QualityReport, Repository, Review, Summary,
+};
 use serde_json::{Map, Value};
 
 use crate::error::ReviewError;
@@ -156,12 +158,16 @@ fn empty_review(input: &OrchestrationInput, snapshot: &DiffSnapshot, review_id: 
         generated_at: input.generated_at.clone(),
         summary: Summary {
             title: EMPTY_REVIEW_TITLE.to_owned(),
-            prologue: EMPTY_REVIEW_PROLOGUE.to_owned(),
+            prologue: Prologue {
+                outcome: Some(EMPTY_REVIEW_PROLOGUE.to_owned()),
+                ..Prologue::default()
+            },
             risk_context: EMPTY_REVIEW_RISK_CONTEXT.to_owned(),
         },
         chapters: Vec::new(),
         files: Vec::<FileEntry>::new(),
         findings: Vec::new(),
+        quality: QualityReport::default(),
     }
 }
 
@@ -197,6 +203,7 @@ fn sanitize_model_review_json(text: &str) -> String {
             "chapters",
             "files",
             "findings",
+            "quality",
         ],
     );
     if let Some(repository) = root.get_mut("repository").and_then(Value::as_object_mut) {
@@ -207,6 +214,60 @@ fn sanitize_model_review_json(text: &str) -> String {
     }
     if let Some(summary) = root.get_mut("summary").and_then(Value::as_object_mut) {
         retain_only(summary, &["title", "prologue", "risk_context"]);
+        // Rescue a v1-shaped bare-string prologue as the v2 outcome.
+        if let Some(prologue) = summary.get_mut("prologue")
+            && let Value::String(text) = prologue
+        {
+            let mut object = Map::new();
+            object.insert("outcome".to_owned(), Value::String(std::mem::take(text)));
+            *prologue = Value::Object(object);
+        }
+        if let Some(prologue) = summary.get_mut("prologue").and_then(Value::as_object_mut) {
+            retain_only(
+                prologue,
+                &[
+                    "motivation",
+                    "root_cause",
+                    "outcome",
+                    "diagram",
+                    "key_changes",
+                    "focus_areas",
+                    "complexity",
+                ],
+            );
+            if let Some(key_changes) = prologue
+                .get_mut("key_changes")
+                .and_then(Value::as_array_mut)
+            {
+                for key_change in key_changes {
+                    if let Some(key_change) = key_change.as_object_mut() {
+                        retain_only(key_change, &["summary", "description"]);
+                    }
+                }
+            }
+            if let Some(focus_areas) = prologue
+                .get_mut("focus_areas")
+                .and_then(Value::as_array_mut)
+            {
+                for area in focus_areas {
+                    if let Some(area) = area.as_object_mut() {
+                        retain_only(
+                            area,
+                            &["type", "severity", "title", "description", "locations"],
+                        );
+                    }
+                }
+            }
+            if let Some(complexity) = prologue
+                .get_mut("complexity")
+                .and_then(Value::as_object_mut)
+            {
+                retain_only(complexity, &["level", "reasoning"]);
+            }
+        }
+    }
+    if let Some(quality) = root.get_mut("quality").and_then(Value::as_object_mut) {
+        retain_only(quality, &["status", "warnings"]);
     }
     if let Some(chapters) = root.get_mut("chapters").and_then(Value::as_array_mut) {
         for chapter in chapters {
@@ -240,10 +301,55 @@ fn sanitize_model_review_json(text: &str) -> String {
                     "title",
                     "summary",
                     "file_paths",
+                    "hunk_refs",
+                    "key_changes",
                     "risk",
+                    "risk_reasons",
                     "finding_ids",
+                    "checked_clear",
                 ],
             );
+            if let Some(hunk_refs) = chapter.get_mut("hunk_refs").and_then(Value::as_array_mut) {
+                for hunk_ref in hunk_refs {
+                    if let Some(hunk_ref) = hunk_ref.as_object_mut() {
+                        retain_only(hunk_ref, &["file_path", "old_start"]);
+                    }
+                }
+            }
+            if let Some(key_changes) = chapter.get_mut("key_changes").and_then(Value::as_array_mut)
+            {
+                for key_change in key_changes {
+                    if let Some(key_change) = key_change.as_object_mut() {
+                        retain_only(key_change, &["content", "line_refs"]);
+                        if let Some(line_refs) = key_change
+                            .get_mut("line_refs")
+                            .and_then(Value::as_array_mut)
+                        {
+                            for line_ref in line_refs {
+                                if let Some(line_ref) = line_ref.as_object_mut() {
+                                    retain_only(
+                                        line_ref,
+                                        &["file_path", "side", "start_line", "end_line"],
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let normalized_risk = chapter
+                .get("risk")
+                .and_then(Value::as_str)
+                .and_then(|risk| match risk.trim().to_ascii_lowercase().as_str() {
+                    "low" => Some("low"),
+                    "medium" => Some("medium"),
+                    "high" => Some("high"),
+                    _ => None,
+                })
+                .map(str::to_owned);
+            if let Some(risk) = normalized_risk {
+                chapter.insert("risk".to_owned(), Value::String(risk));
+            }
         }
     }
     if let Some(files) = root.get_mut("files").and_then(Value::as_array_mut) {
@@ -363,7 +469,7 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
         .await?;
 
     let sanitized = sanitize_model_review_json(&response.text);
-    let review =
+    let mut review =
         Review::parse(&sanitized).map_err(|error| ReviewError::schema_class(error.to_string()))?;
     let expected = ExpectedIdentity {
         review_id: &review_id,
@@ -374,7 +480,7 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
         pull_request_number: input.pull_request_number,
         pull_request_url: &input.pull_request_url,
     };
-    if let Err(error) = validate_against_snapshot(&review, &snapshot, &expected) {
+    if let Err(error) = validate_against_snapshot(&mut review, &snapshot, &expected) {
         state.mark_failed(&input.generated_at);
         return Err(error);
     }

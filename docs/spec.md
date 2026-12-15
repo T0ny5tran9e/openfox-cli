@@ -86,15 +86,16 @@ Runs the full review pipeline for a diff range.
 - Plans chapters, or reuses the current local plan.
 - Calls the agent for review content where the plan needs it.
 - Validates the result into the Review IR defined in Section 5.
-- Writes `.openfox/review.json` by default, or the path given by `--output`.
+- Prints the validated Review IR JSON to stdout by default and writes no file. With `--output <path>`, writes the IR JSON to that file instead.
+- When the review is written to a file, also writes the diff snapshot to `diff.json` next to that file (see Diff persistence and render resolution below). stdout-only `review` output writes no sidecar. `chapters` and `chapter` write to `.openfox/review.json` by default and follow the same sidecar rule. A sidecar write failure is a Git or diff failure (exit `5`).
 - `--feedback <path>` folds a previously validated feedback file into the prompt as data. The feedback file is never executed.
 
 ### `openfox diff`
 
 Prints the diff snapshot the pipeline would use.
 
-- `openfox diff --project ./p --base main --head HEAD --json` emits the changed file inventory and patch data as JSON.
-- Without `--json`, output is human-readable text for a terminal.
+- `openfox diff --project ./p --base main --head HEAD --json` emits the changed file inventory and patch data as JSON. Each file object carries an `ignored` boolean (see `.openfoxignore` below).
+- Without `--json`, output is human-readable text for a terminal, with ` (ignored)` appended to an ignored file line.
 - `diff` never calls an agent. It answers the question "what changed?" only.
 
 ### `openfox render`
@@ -104,6 +105,7 @@ Renders a validated review document to HTML.
 - `openfox render --input .openfox/review.json --output .openfox/review.html` writes one self-contained HTML file.
 - All CSS, JavaScript, and assets are inlined. The file makes no network calls.
 - Rendering refuses credential-shaped input. See Section 8.
+- Diff embedding resolution order is `--diff <path>` first, then a sibling `diff.json` next to `--input` whose base and head SHAs match the review, then `--project <path>` re-acquisition by the review base and head SHAs, then no diff. An explicit `--diff` file that cannot be read, parsed, or matched to the review SHAs is an error (exit `5`). A corrupt, stale, or mismatched sibling sidecar falls through silently, and a failed `--project` re-acquisition falls through to a no-diff render. See Diff persistence and render resolution below.
 
 ### `openfox feedback inspect` and `openfox feedback validate`
 
@@ -146,20 +148,100 @@ No crate may reintroduce those responsibilities under a new name. See `docs/deci
 
 ## 📄 Review IR and local identity defaults
 
-The review document is the versioned Review IR. Its shape stays compatible with earlier schema versions so existing fixtures and validators keep working.
+The review document is the versioned Review IR. The writer emits schema version `2` only. The reader accepts version `2` natively and version `1` through the migration below, so existing v1 fixtures keep working. Any other major version is rejected.
 
 A review document carries:
 
-- `schema_version`
+- `schema_version` (`"2"` when written by this build)
 - `review_id`
 - `repository` with `owner`, `name`, and numeric `id`
 - `pull_request` with `number` and `url`
 - `base_sha` and `head_sha`
 - `generated_at`
-- `summary` with `title`, `prologue`, and `risk_context`
-- `chapters`, each with `id`, `title`, `summary`, `file_paths`, `risk`, and `finding_ids`
+- `summary` with `title`, a structured `prologue` object, and `risk_context`
+- `chapters`, each with `id`, `title`, `summary`, `file_paths`, `hunk_refs`, `key_changes`, `risk`, `risk_reasons`, `finding_ids`, and `checked_clear`
 - `files`, each with `path`, `status`, `additions`, and `deletions`
 - `findings`, each with stable `id`, `severity`, `title`, `body`, `file_path`, line range, `side`, `confidence`, and `evidence`
+- `quality` with `status` (`full` or `degraded`) and `warnings`. Absent `quality` defaults to a full report with no warnings.
+
+### Structured prologue and chapters
+
+The prologue is an object, not a string. Every field is optional in the schema, and new array and object fields default to empty when absent:
+
+| Field | Meaning |
+|---|---|
+| `summary.prologue.motivation` | Why the change was made, or null when not grounded (see grounding below) |
+| `summary.prologue.root_cause` | Root cause, or null when not grounded |
+| `summary.prologue.outcome` | What the change does. The pipeline requires this to be non-empty |
+| `summary.prologue.diagram` | Optional bare Mermaid source without code fences, rendered as styled pre source (see Markdown and diagrams below; the renderer strips a surrounding fence defensively if a producer emits one anyway) |
+| `summary.prologue.key_changes` | List of `{summary, description}` headline changes |
+| `summary.prologue.focus_areas` | List of `{type, severity, title, description, locations}` reviewer focus items |
+| `summary.prologue.complexity` | Optional `{level, reasoning}` model-authored assessment |
+
+Closed enums for the prologue:
+
+- `focus_areas[].type`: `security`, `breaking-change`, `high-complexity`, `data-integrity`, `new-pattern`, `architecture`, `performance`, or `testing-gap`.
+- `focus_areas[].severity`: `critical`, `high`, `medium`, or `info`.
+- `complexity.level`: `low`, `medium`, `high`, or `very-high`.
+
+Grounding rule: `motivation` and `root_cause` stay null unless grounded in commit messages or the diff itself. An inference must read as inference and never as an asserted fact. The prompt states this rule, and `complexity` is judged from churn (total additions plus deletions and file count).
+
+Chapters tell a story arc (foundation first, then core changes, then integration, typically 2 to 6 chapters). Tests stay with the implementation they cover. Docs, lockfiles, generated noise, and ignore-filtered files collapse into a single Other or support chapter. Chapter summaries lead with impact in 2 to 4 sentences and link causally to what the change enables or prevents.
+
+| Chapter field | Meaning |
+|---|---|
+| `hunk_refs` | List of `{file_path, old_start}` references to diff hunks. Machine-validated against the snapshot (dangling references are hard failures, see Quality tiers below); `old_start` is `0` for an added or renamed file |
+| `key_changes` | List of `{content, line_refs}` reviewer questions, each with `{file_path, side, start_line, end_line}` line references where `side` is `additions` or `deletions` |
+| `risk` | Optional closed level `low`, `medium`, or `high`, phrased as the consequence if the chapter is missed |
+| `risk_reasons` | Free-form strings giving the reasons behind `risk`. Model-authored, not machine-validated |
+| `checked_clear` | Optional attestation of what was checked and found clear, for a substantive chapter with nothing to flag |
+
+Every changed file must appear in at least one chapter `file_paths` (hard tier). Every hunk should be referenced by some chapter `hunk_refs` (quality warning when not).
+
+### v1 migration
+
+`Review::parse` dispatches on `schema_version`:
+
+- `"2"` parses natively and validates.
+- `"1"` migrates: the v1 prologue string becomes `prologue.outcome`, motivation, root cause, and diagram stay absent because a v1 document never asserted them, each chapter `risk` string maps onto the closed `low`/`medium`/`high` enum (an unknown v1 risk value is a schema error, exit `4`, never a guess), and every new field defaults to empty. Migration quality is `degraded` (not full) with the warning "migrated from schema v1; quality not assessed", because v1 quality was never assessed. The migrated document re-emits as v2.
+- Any other version is rejected as an unsupported version (exit `4` class).
+
+No v1 field is renamed except `summary.prologue` (string to object, migration covered) and chapter `risk` values (validated, same key). The feedback IR shape is untouched by this change.
+
+### Quality tiers and exit 6
+
+Validation has two tiers:
+
+- **Hard tier** (identity, schema, file inventory, chapter file coverage, `hunk_refs` integrity, finding locations): fails closed with exit `4` and no artifact. A dangling `hunk_ref` (file absent from the snapshot, or `old_start` matching no hunk and not `0` for an added or renamed file) rejects the whole review.
+- **Quality tier** (the findings floor and hunk reference coverage): never rejects. It emits the review with `quality.status` set to `degraded` plus warning strings, and the command exits `6` after its outputs are written. In `--json` mode, file-output `review` and `chapters` (and `chapter`) and degraded `render` carry the standard outcome keys plus the full `quality` report, with `"error": "degraded_quality"`; stdout `review` instead emits the IR itself as the single JSON object (no outcome keys) and still exits `6`.
+
+Quality floor warnings are emitted when:
+
+- a substantive chapter (at least 20 changed lines across its files, or at least 3 files) has no linked finding, no key-change question, and no non-blank `checked_clear` attestation,
+- the review has no findings and no chapter key changes anywhere, or
+- one or more non-ignored hunks are not referenced by any chapter `hunk_refs`.
+
+Ignored files are excluded from substantive churn and file counts and from the unreferenced-hunk count by design, because the prompt withholds their hunks (they are listed inventory-only), so a chapter over ignored files alone cannot become substantive and ignored hunks never warn as unreferenced.
+
+The pipeline overwrites any model-supplied `quality` with the computed tier. The prompt skeleton emits `{"status": "full", "warnings": []}` and the pipeline replaces it, so the model value is never trusted. There is no repair-prompt loop in this pass: a hard-tier failure is final for that run, and a quality-tier shortfall is reported, not retried (see ADR-0010 in `docs/decisions.md`).
+
+### Diff persistence and render resolution
+
+The diff embedded in the HTML by `render_with_diff` is the source of truth. The `.openfox/diff.json` sidecar is a regenerable cache, never required.
+
+- `chapters` and `chapter` write the review to `.openfox/review.json` by default and write `diff.json` next to it (`.openfox/diff.json`). `review` writes no file by default (IR to stdout, no sidecar); with `--output <path>` it writes the IR to that file and `diff.json` next to that file. The snapshot serializes with both SHAs and per-file hunks. A sidecar write failure is exit `5`.
+- `render` resolves the diff to embed in this order: explicit `--diff <path>`, then sibling `diff.json` of `--input` when its SHAs match the review, then `--project <path>` re-acquisition by the review base and head SHAs, then no diff (the earlier no-diff render behavior). Only the explicit `--diff` path fails hard on read, parse, or SHA mismatch (exit `5`); the sibling and `--project` fallbacks fall through silently.
+- Deleting `diff.json` never breaks a review. The next `render` without `--diff` or `--project` simply renders without a diff viewer, and the next file-writing `review`, `chapters`, or `chapter` run regenerates the sidecar.
+
+### `.openfoxignore` filtering
+
+Diff acquisition marks each changed file `ignored` using 38 stage default-ignore patterns layered under the repo-root `.openfoxignore` (gitignore syntax, later patterns win, so a `!pattern` negation re-includes a default). A missing `.openfoxignore` means defaults only. Matching is case-insensitive, `./` and `../` patterns (and invalid globs) are skipped, and an unreadable `.openfoxignore` fails diff acquisition with exit `5`. Ignored files stay in the snapshot with `ignored: true` instead of being dropped, so inventory validation and chapter coverage still include them.
+
+Wiring note: the marker lands in the snapshot, the `diff --json` output, and the `diff.json` sidecar. The prompt builder lists ignored files inventory-only (without hunks) via `is_inventory_only` reading the snapshot `ignored` marker, so ignored-file hunks never reach the model.
+
+### Markdown and diagrams in prose fields
+
+Only prose fields (prologue prose, `risk_context`, chapter summaries, finding bodies) go through the Markdown writer. Titles, ids, paths, and URLs stay on plain HTML escaping. The writer is escape-first, built on `pulldown-cmark` 0.13.6 (`default-features = false`)[^pulldown-cmark]: raw HTML becomes visible escaped text and never markup, links must pass a `safe_href` allowlist (fragment, relative, `http`, `https`, or `mailto`) or the `href` is dropped, and images render as alt text only. The prologue `diagram` field is bare Mermaid source without fences and renders as styled `<pre>` source; the renderer strips a surrounding fence defensively if a producer emits one anyway. This pass ships no Markdown JavaScript runtime, no pre-rendered Mermaid SVG, and no syntax-highlighting dependency (see ADR-0012 in `docs/decisions.md`).
 
 ### Local identity defaults
 
@@ -180,16 +262,17 @@ Rules that follow from the defaults:
 
 ### Validation rules
 
-- Unknown `schema_version` values are rejected.
+- `schema_version` `"2"` parses natively, `"1"` migrates as described above, and any other major version is rejected.
 - Unknown fields are denied. A typo fails closed instead of being silently dropped.
 - Agent-produced text is sanitized before strict IR validation: unknown keys stripped at every level, chapter files rescued to file_paths; file/feedback/config inputs remain deny-unknown strict.
 - `base_sha` and `head_sha` are required.
-- File paths must be project-relative and normalized.
+- File paths must be project-relative and normalized, including chapter `file_paths`, `hunk_refs[].file_path`, and key-change `line_refs[].file_path` values, which must also form valid line ranges.
 - Finding lines must fall inside the hunks of the diff side they cite.
 - Findings may not reference unknown files or binary files.
 - IDs are unique and stable across runs over the same input.
-- Chapter coverage must match the diff snapshot. Every changed file belongs to exactly one chapter.
-- Invalid or incomplete agent output is never rendered as a successful review.
+- Chapter coverage must match the diff snapshot: every changed file belongs to at least one chapter (hard tier), and every chapter file path exists in the snapshot.
+- Dangling `hunk_refs` are hard failures (see Quality tiers below).
+- Invalid or incomplete agent output is never rendered as a successful review. Quality-tier shortfalls are the only exception: they render as degraded IR with exit `6` (see Quality tiers below).
 
 ## 🤖 Agent contract: pinned OpenCode behavior
 
@@ -262,10 +345,11 @@ Exit codes are part of the agent contract. Human output and `--json` output shar
 | `2` | Argument or configuration error |
 | `4` | Schema validation failure |
 | `5` | Git or diff failure |
+| `6` | Degraded quality: outputs are written, and the review carries `quality.status` of `degraded` with warnings |
 | `8` | Stale feedback: wrong generation or head SHA |
 | `9` | Security refusal, such as credential-shaped render input |
 
-NDJSON parse/empty/provider failure -> 3 (provider class); assembled-text IR schema failure -> 4.
+NDJSON parse/empty/provider failure -> 3 (provider class); assembled-text IR schema failure -> 4. Exit `6` is reported after outputs are written: in human mode a warning goes to stderr. For file-output `review`/`chapters` and degraded `render`, `--json` carries the standard outcome keys plus the full `quality` report with `"error": "degraded_quality"`; stdout `review` with `--json` instead emits the IR itself as the single JSON object, with no outcome keys, and still exits `6`. Exit `6` paths include degraded `review` and `chapters` runs and degraded `render` runs.
 
 Codes for deployment and hosted API failures do not exist in v1, because those features do not exist in v1.
 
@@ -275,7 +359,7 @@ v1 is done when all of the following hold:
 
 - `openfox chapters --opencode ./project` and `openfox chapters --agent opencode --project ./p` both plan chapters for a local project.
 - `openfox chapter --id x` generates one named chapter and refuses unknown IDs.
-- `openfox review` validates into Review IR with the local identity defaults in Section 5 and writes `.openfox/review.json` by default.
+- `openfox review` validates into Review IR with the local identity defaults in Section 5, prints the IR JSON to stdout by default, and writes it to `--output <path>` (plus a sibling `diff.json`) when that flag is given.
 - `openfox diff --project ./p --base <ref> --head <ref> --json` emits the inventory as one JSON object and never calls an agent.
 - `openfox render --input .openfox/review.json --output .openfox/review.html` writes one offline HTML file.
 - `openfox feedback inspect` and `openfox feedback validate` handle local feedback files, including stale rejection.
@@ -285,7 +369,15 @@ v1 is done when all of the following hold:
 - The workspace contains only the eight `openfox-*` crates in Section 4. No hosting or GitHub API crate remains.
 - The test suite in `docs/testing.md` passes (final-tree rerun recorded in completion-report).
 - A recorded live-model full-chapters pass (met 2026-12-15: attempt 5 PASS in 89s, opencode/deepseek-v4.1-flash-free on the dummy project; single-model evidence, re-verify on other models).
-- A browser suite rerun (required for v1 done; currently NOT met).
+- A browser suite rerun (met 2026-12-15: 36/36 across chromium, firefox, and webkit).
+- Structured prologue and story-arc chapters render in the guided HTML: prologue sections with grounding rules, complexity pill, focus areas, and diagram pre-source; chapter risk pills with reasons, What-to-Review key-change questions linked to hunk anchors, grouped files with per-file counts, and hidden empty chrome (findings summary, diff-viewer navigation, severity filters when not applicable).
+- Schema v2 is written natively, v1 documents migrate (`prologue.outcome` from the v1 string, validated chapter `risk`, defaults elsewhere), and unknown major versions are rejected.
+- Quality tiers hold: hard-tier failures exit `4` with no artifact (including dangling `hunk_refs`), quality-tier shortfalls emit degraded IR and exit `6` after outputs, and the pipeline output `quality` overwrites the model-supplied value. No repair-prompt loop ships in this pass.
+- Diff persistence holds: `chapters` and `chapter` write `.openfox/review.json` plus the `diff.json` sidecar by default, file-output `review` writes the IR plus a sibling `diff.json` (stdout `review` writes no sidecar), `render` resolves `--diff` over sibling sidecar over `--project` re-acquisition over no diff, and the embedded diff in the HTML is the source of truth.
+- `.openfoxignore` marking holds: defaults layered under the repo-root file mark files `ignored` in the snapshot, `diff --json`, and sidecar without dropping them.
+- Prose Markdown is escape-first with a `safe_href` allowlist, images become alt text, raw HTML stays visible text, and bare Mermaid diagram source (without fences; a surrounding fence is stripped defensively) renders as styled pre source with no JS runtime. Syntax highlighting and pre-rendered Mermaid SVG remain deferred.
+- Guided-review test coverage in `docs/testing.md` passes at the final gate (schema migration and enums, quality tiers, dangling hunk refs, render goldens and Markdown XSS corpus, sidecar and render resolution): cargo workspace 184 passed and browser suite 36/36 (2026-12-15).
 
 [^opencode-cli]: [OpenCode CLI documentation](https://opencode.ai/docs/cli/)
 [^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+[^pulldown-cmark]: [pulldown-cmark on GitHub](https://github.com/raphlinus/pulldown-cmark)

@@ -31,7 +31,7 @@
 
 use std::collections::BTreeMap;
 
-use openfox_schema::{SCHEMA_VERSION, SchemaError};
+use openfox_schema::{SchemaError, validate::FEEDBACK_SCHEMA_VERSION};
 use thiserror::Error;
 
 pub use openfox_schema::{Feedback, FeedbackEntry, FeedbackKind, Target};
@@ -163,7 +163,7 @@ pub fn export_feedback(
     expected: &ExpectedGeneration,
 ) -> Result<Feedback, FeedbackError> {
     let document = Feedback {
-        schema_version: SCHEMA_VERSION.to_owned(),
+        schema_version: FEEDBACK_SCHEMA_VERSION.to_owned(),
         review_id: expected.review_id.clone(),
         repository_id: expected.repository_id,
         pull_request_number: expected.pull_request_number,

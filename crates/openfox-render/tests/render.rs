@@ -6,7 +6,10 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use openfox_diff::{ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind};
 use openfox_render::{RenderError, render, render_with_diff};
 use openfox_schema::{
-    Chapter, DiffSide, FileEntry, Finding, PullRequest, Repository, Review, Severity, Summary,
+    Chapter, Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FocusArea,
+    FocusAreaSeverity, FocusAreaType, HunkRef, KeyChange, LineRef, LineRefSide, Prologue,
+    PrologueKeyChange, PullRequest, QualityReport, QualityStatus, Repository, Review, RiskLevel,
+    Severity, Summary,
 };
 use sha2::{Digest, Sha256};
 
@@ -28,7 +31,7 @@ fn finding(id: &str, title: &str, body: &str, file_path: &str) -> Finding {
 /// Fixture per plan QA happy path: 2 chapters, 3 files, 4 findings.
 fn fixture() -> Review {
     Review {
-        schema_version: "1".to_owned(),
+        schema_version: "2".to_owned(),
         review_id: "review_test123".to_owned(),
         repository: Repository {
             owner: "example".to_owned(),
@@ -44,7 +47,36 @@ fn fixture() -> Review {
         generated_at: "2026-01-01T00:00:00Z".to_owned(),
         summary: Summary {
             title: "Review summary".to_owned(),
-            prologue: "What changed and why".to_owned(),
+            prologue: Prologue {
+                motivation: Some("Users lose data when the cache goes stale".to_owned()),
+                root_cause: Some("The cache was not invalidated on write".to_owned()),
+                outcome: Some("What changed and why".to_owned()),
+                diagram: Some("graph TD\n    A-->B".to_owned()),
+                key_changes: vec![PrologueKeyChange {
+                    summary: "Pill styling".to_owned(),
+                    description: "Adds **risk pills** to chapters".to_owned(),
+                }],
+                focus_areas: vec![
+                    FocusArea {
+                        r#type: FocusAreaType::Security,
+                        severity: FocusAreaSeverity::Critical,
+                        title: "Check auth paths".to_owned(),
+                        description: "Auth logic changed".to_owned(),
+                        locations: vec!["src/auth.rs".to_owned()],
+                    },
+                    FocusArea {
+                        r#type: FocusAreaType::TestingGap,
+                        severity: FocusAreaSeverity::Info,
+                        title: "Info-only area should be hidden".to_owned(),
+                        description: "Not worth a focus entry".to_owned(),
+                        locations: vec!["src/lib.rs".to_owned()],
+                    },
+                ],
+                complexity: Some(Complexity {
+                    level: ComplexityLevel::Medium,
+                    reasoning: "Touches three modules".to_owned(),
+                }),
+            },
             risk_context: "Areas requiring attention".to_owned(),
         },
         chapters: vec![
@@ -53,18 +85,41 @@ fn fixture() -> Review {
                 title: "Data model changes".to_owned(),
                 summary: "Introduces the new model".to_owned(),
                 file_paths: vec!["src/model.rs".to_owned()],
-                risk: "medium".to_owned(),
+                hunk_refs: vec![HunkRef {
+                    file_path: "src/model.rs".to_owned(),
+                    old_start: 1,
+                }],
+                key_changes: vec![KeyChange {
+                    content: "Is ordering preserved?".to_owned(),
+                    line_refs: vec![LineRef {
+                        file_path: "src/model.rs".to_owned(),
+                        side: LineRefSide::Additions,
+                        start_line: 2,
+                        end_line: 2,
+                    }],
+                }],
+                risk: Some(RiskLevel::Medium),
+                risk_reasons: vec!["Data loss if migration fails".to_owned()],
                 finding_ids: vec!["finding_1".to_owned(), "finding_2".to_owned()],
+                checked_clear: None,
             },
             Chapter {
                 id: "chapter_2".to_owned(),
                 title: "Call sites".to_owned(),
                 summary: "Updates callers".to_owned(),
                 file_paths: vec!["src/main.rs".to_owned(), "src/lib.rs".to_owned()],
-                risk: "low".to_owned(),
+                hunk_refs: vec![],
+                key_changes: vec![],
+                risk: Some(RiskLevel::Low),
+                risk_reasons: vec![],
                 finding_ids: vec!["finding_3".to_owned(), "finding_4".to_owned()],
+                checked_clear: Some("Checked callers; no issues found".to_owned()),
             },
         ],
+        quality: QualityReport {
+            status: QualityStatus::Full,
+            warnings: vec![],
+        },
         files: vec![
             FileEntry {
                 path: "src/model.rs".to_owned(),
@@ -143,11 +198,10 @@ fn happy_path_renders_one_offline_file_with_matching_csp_hashes() {
     let review = fixture();
     let html = render(&review).expect("fixture renders");
 
-    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.starts_with("<!doctype html>\n<html lang=\"en\" data-quality=\"full\">"));
     for needle in [
         "example/project",
         "#42",
-        "2222222222222222222222222222222222222222",
         "What changed and why",
         "Areas requiring attention",
         "Data model changes",
@@ -161,9 +215,26 @@ fn happy_path_renders_one_offline_file_with_matching_csp_hashes() {
         "id=\"finding-finding_3\"",
         "data-file-path=\"src/main.rs\"",
         "data-side=\"RIGHT\"",
+        "3 files \u{00b7} 2 chapters \u{00b7} 4 findings",
     ] {
         assert!(html.contains(needle), "missing {needle}");
     }
+    let header = between(&html, "id=\"review-header\"", "</header>");
+    assert!(header.contains("222222222222"), "short head SHA");
+    assert!(header.contains("111111111111"), "short base SHA");
+    assert!(
+        !header.contains("2222222222222222222222222222222222222222"),
+        "no full head SHA"
+    );
+    assert!(
+        !header.contains("1111111111111111111111111111111111111111"),
+        "no full base SHA"
+    );
+    assert!(header.contains("2026-01-01"), "date-only generated row");
+    assert!(
+        !header.contains("2026-01-01T00:00:00Z"),
+        "no timestamp in header"
+    );
     // PR URL is inert text, never an href attribute.
     assert!(!html.contains("href=\"http"), "no http href attributes");
     assert!(!html.contains("href=\"https"), "no https href attributes");
@@ -336,6 +407,7 @@ fn diff_fixture() -> DiffSnapshot {
                 additions: 1,
                 deletions: 1,
                 binary: false,
+                ignored: false,
                 hunks: vec![Hunk {
                     old_start: 1,
                     old_count: 3,
@@ -356,6 +428,7 @@ fn diff_fixture() -> DiffSnapshot {
                 additions: 0,
                 deletions: 0,
                 binary: true,
+                ignored: false,
                 hunks: vec![],
             },
         ],
@@ -372,8 +445,17 @@ fn nav_filters_and_detail_panel_present_in_shell() {
         "href=\"#summary\"",
         "href=\"#risk-overview\"",
         "href=\"#files\"",
-        "href=\"#diff-viewer\"",
         "href=\"#findings-summary\"",
+        "id=\"review-progress\"",
+        "0/2 chapters \u{00b7} 0/3 files",
+        "id=\"next-unreviewed\"",
+        "id=\"reset-viewed\"",
+        "data-viewed-kind=\"chapter\"",
+        "data-viewed-kind=\"file\"",
+        "data-viewed-kind=\"keychange\"",
+        "data-viewed-id=\"chapter:chapter_1\"",
+        "data-viewed-id=\"file:src/model.rs\"",
+        "data-viewed-id=\"keychange:chapter_1:0\"",
         "id=\"keyboard-help\"",
         "ArrowDown",
         "id=\"findings-summary\"",
@@ -394,6 +476,10 @@ fn nav_filters_and_detail_panel_present_in_shell() {
     ] {
         assert!(html.contains(needle), "missing {needle}");
     }
+    assert!(
+        !html.contains("<a href=\"#diff-viewer\">Diff viewer</a>"),
+        "diff nav hidden without snapshot"
+    );
     let lowered = html.to_ascii_lowercase();
     for handler in [
         " onclick=",
@@ -412,6 +498,11 @@ fn nav_filters_and_detail_panel_present_in_shell() {
     assert!(script.contains("data-severity-filter"));
     assert!(script.contains("finding-detail"));
     assert!(script.contains("slugifyPath"));
+    assert!(script.contains("data-viewed-id"));
+    assert!(script.contains("pagehide"));
+    assert!(script.contains("openfox.v2."));
+    assert!(script.contains("#s="));
+    assert!(script.contains("localStorage"));
     for forbidden in ["eval", "innerHTML", "document.write", "new Function"] {
         assert!(
             !script.contains(forbidden),
@@ -463,6 +554,9 @@ fn render_with_diff_embeds_diff_block_generation_and_file_sections() {
         "id=\"diff-line-src-model-rs-new-2\"",
         "id=\"diff-line-src-model-rs-old-2\"",
         "href=\"#file-src-model-rs\"",
+        "id=\"hunk-src-model-rs-1\"",
+        "href=\"#hunk-src-model-rs-1\"",
+        "href=\"#diff-viewer\"",
     ] {
         assert!(html.contains(needle), "missing {needle}");
     }
@@ -541,5 +635,355 @@ fn malicious_diff_text_cannot_break_out_of_data_block() {
     assert_eq!(
         value["files"][0]["hunks"][0]["lines"][2]["content"], "</script><script>alert(9)</script>",
         "neutralization is lossless"
+    );
+}
+
+#[test]
+fn prologue_sections_render_guided_content() {
+    let html = render(&fixture()).expect("renders");
+    for needle in [
+        "Why this change?",
+        "Users lose data when the cache goes stale",
+        "Root cause:",
+        "The cache was not invalidated on write",
+        "What it does",
+        "What changed and why",
+        "Key Changes",
+        "Pill styling",
+        "risk pills",
+        "Review Focus",
+        "Check auth paths",
+        "Auth logic changed",
+        "critical",
+        "complexity-pill complexity-medium",
+        "complexity-level",
+        "Touches three modules",
+        "title=\"Touches three modules\"",
+    ] {
+        assert!(html.contains(needle), "missing {needle}");
+    }
+    assert!(
+        html.contains("<strong>risk pills</strong>"),
+        "prologue key-change description goes through markdown"
+    );
+    let focus = between(&html, "Review Focus", "complexity-pill");
+    assert!(
+        !focus.contains("Info-only area should be hidden"),
+        "info focus areas hidden"
+    );
+    assert!(
+        focus.contains(">auth.rs<"),
+        "focus location is basename only: {focus}"
+    );
+    assert!(
+        !focus.contains("src/auth.rs"),
+        "focus location omits directory"
+    );
+    assert!(
+        html.contains("<pre class=\"mermaid-source\" lang=\"mermaid\"><code>graph TD\n    A--&gt;B</code></pre>"),
+        "prologue diagram renders as mermaid source pre"
+    );
+}
+
+#[test]
+fn chapter_risk_checklist_grouped_files_and_checked_clear_render() {
+    let mut review = fixture();
+    review.chapters[1]
+        .file_paths
+        .push("docs/guide.md".to_owned());
+    review.files.push(FileEntry {
+        path: "docs/guide.md".to_owned(),
+        status: "added".to_owned(),
+        additions: 5,
+        deletions: 0,
+    });
+    let html = render(&review).expect("renders");
+    for needle in [
+        "<span class=\"chapter-index\">1</span>",
+        "<span class=\"chapter-index\">2</span>",
+        "class=\"risk-pill risk-medium\"",
+        "Risk: Medium",
+        "class=\"risk-pill risk-low\"",
+        "Data loss if migration fails",
+        "class=\"risk-reasons\"",
+        "What to Review",
+        "Is ordering preserved?",
+        "href=\"#hunk-src-model-rs-1\"",
+        "data-viewed-kind=\"keychange\"",
+        "Checked clear:",
+        "Checked callers; no issues found",
+        "checked-clear",
+        "file-dir-label",
+        ">src</span>",
+        ">docs</span>",
+        "file-basename",
+        ">model.rs</span>",
+        ">guide.md</span>",
+        "+12 -4",
+        "+5 -0",
+    ] {
+        assert!(html.contains(needle), "missing {needle}");
+    }
+    assert_eq!(
+        html.matches("What to Review").count(),
+        1,
+        "checklist hidden when empty"
+    );
+    let chapter_two = between(&html, "id=\"chapter-chapter_2\"", "</main>");
+    assert!(
+        !chapter_two.contains("what-to-review"),
+        "no checklist box in chapter 2"
+    );
+}
+
+#[test]
+fn header_omits_zero_and_empty_rows_and_marks_degraded_quality() {
+    let mut review = fixture();
+    review.repository.owner = String::new();
+    review.repository.id = 0;
+    review.pull_request.number = 0;
+    review.pull_request.url = String::new();
+    review.quality = QualityReport {
+        status: QualityStatus::Degraded,
+        warnings: vec!["substantive chapter has no finding".to_owned()],
+    };
+    let html = render(&review).expect("renders");
+    assert!(html.contains("data-quality=\"degraded\""));
+    assert!(html.contains("Quality degraded"));
+    assert!(html.contains("substantive chapter has no finding"));
+    let header = between(&html, "id=\"review-header\"", "</header>");
+    assert!(
+        header.contains(">project</dd>"),
+        "owner omitted from repository row: {header}"
+    );
+    assert!(
+        !header.contains("Repository ID"),
+        "zero repository id omitted"
+    );
+    assert!(
+        !header.contains("Pull request"),
+        "zero/empty PR rows omitted"
+    );
+    assert!(header.contains("3 files"), "counts line present");
+}
+
+#[test]
+fn empty_chrome_is_hidden_and_skip_link_still_resolves() {
+    let mut review = fixture();
+    review.findings.clear();
+    for chapter in &mut review.chapters {
+        chapter.finding_ids.clear();
+    }
+    let html = render(&review).expect("renders");
+    let visible = html
+        .split("<script type=\"application/json\" id=\"review-data\">")
+        .next()
+        .expect("visible markup");
+    assert!(!visible.contains("id=\"findings-summary\""));
+    assert!(!visible.contains("href=\"#findings-summary\""));
+    assert!(!visible.contains("data-severity-filter="));
+    assert!(!visible.contains("id=\"finding-detail\""));
+    assert!(
+        visible.contains("href=\"#summary\""),
+        "skip link retargets to prologue"
+    );
+    assert!(
+        !visible.contains("<a href=\"#diff-viewer\">Diff viewer</a>"),
+        "diff nav hidden without snapshot"
+    );
+    let with_diff = render_with_diff(&review, Some(&diff_fixture()), None).expect("renders");
+    assert!(
+        with_diff.contains("<a href=\"#diff-viewer\">Diff viewer</a>"),
+        "diff nav shown with snapshot"
+    );
+}
+
+#[test]
+fn markdown_writer_blocks_xss_corpus_and_renders_safe_constructs() {
+    let mut review = fixture();
+    review.chapters[0].summary = concat!(
+        "Safe <script>alert(1)</script> text\n\n",
+        "[bad](javascript:alert(1)) and [bad2](\u{1}javascript:alert(1)) ",
+        "and [bad3](java\tscript:alert(1)) and [evil](//evil.example/x)\n\n",
+        "[ok](https://example.com) [rel](/docs/page) [frag](#chapter-1) [mail](mailto:a@b.c)\n\n",
+        "![alt text](x.png\" onerror=\"alert(1))\n\n",
+        "# Heading {#x .y onclick=evil}\n\n",
+        "```mermaid\n</pre><script>alert(9)</script>\n```\n\n",
+        "```rust\nfn x() {}\n```\n\n",
+        "- [ ] todo item\n- [x] done item\n\n",
+        "~~gone~~ and `code`\n\n",
+        "| A | B |\n|---|---|\n| 1 | 2 |\n",
+    )
+    .to_owned();
+    let html = render(&review).expect("renders");
+    let chapter = between(
+        &html,
+        "id=\"chapter-chapter_1\"",
+        "id=\"chapter-chapter_2\"",
+    );
+    assert!(
+        !chapter.contains("<script>alert"),
+        "raw script leaked: {chapter}"
+    );
+    assert!(
+        !chapter.contains("href=\"javascript:"),
+        "javascript href leaked"
+    );
+    assert!(
+        !chapter.contains("href=\"//evil"),
+        "protocol-relative href leaked"
+    );
+    assert!(!chapter.contains("<img"), "image tag leaked");
+    assert!(
+        !chapter.contains("</pre><script>"),
+        "mermaid breakout leaked"
+    );
+    assert!(
+        chapter.contains("&lt;/pre&gt;&lt;script&gt;"),
+        "mermaid content escaped"
+    );
+    assert!(
+        chapter.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "raw html escaped as text"
+    );
+    assert!(
+        !chapter.contains("<h1 id=\"x\""),
+        "heading attributes not emitted"
+    );
+    assert!(
+        !chapter.contains("class=\"y\""),
+        "heading classes not emitted"
+    );
+    assert!(
+        chapter.contains("href=\"https://example.com\""),
+        "https link kept"
+    );
+    assert!(
+        chapter.contains("href=\"/docs/page\""),
+        "relative link kept"
+    );
+    assert!(
+        chapter.contains("href=\"#chapter-1\""),
+        "fragment link kept"
+    );
+    assert!(
+        chapter.contains("href=\"mailto:a@b.c\""),
+        "mailto link kept"
+    );
+    assert!(chapter.contains("alt text"), "image alt text kept");
+    assert!(
+        chapter.contains("<pre class=\"mermaid-source\" lang=\"mermaid\"><code>"),
+        "mermaid fence rendered as source pre"
+    );
+    assert!(
+        chapter.contains("language-rust"),
+        "other fences keep language class"
+    );
+    assert!(
+        chapter.contains("type=\"checkbox\" disabled"),
+        "task list marker rendered"
+    );
+    assert!(
+        chapter.contains("<del>gone</del>"),
+        "strikethrough rendered"
+    );
+    assert!(
+        chapter.contains("<code>code</code>"),
+        "inline code rendered"
+    );
+    assert!(chapter.contains("<table>"), "table rendered");
+    assert!(
+        !chapter.contains("text-align"),
+        "table alignment style must not be emitted: {chapter}"
+    );
+    assert!(chapter.contains("todo item"), "task text kept");
+    let csp = between(
+        &html,
+        "http-equiv=\"Content-Security-Policy\" content=\"",
+        "\">",
+    );
+    assert!(csp.contains("default-src 'none'"), "csp baseline: {csp}");
+    assert!(!csp.contains("'unsafe-inline'"), "hash-only csp: {csp}");
+}
+
+#[test]
+fn markdown_writer_blocks_additional_xss_vectors() {
+    let mut review = fixture();
+    review.chapters[0].summary = concat!(
+        "[upper](JAVASCRIPT:alert(1)) [data](data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTw=) ",
+        "[vb](vbscript:msgbox(1)) [slashbs](</\\evil.example/x>) [bsbs](<\\\\evil.example/x>) ",
+        "[quote](<https://example.com/\"onclick=\"alert(1)>) ",
+        "<javascript:alert(2)> <someone@example.com> [bademail](foo:bar@example.com)\n\n",
+        "| A | B |\n|:---|---:|\n| 1 | 2 |\n",
+    )
+    .to_owned();
+    let html = render(&review).expect("renders");
+    let chapter = between(
+        &html,
+        "id=\"chapter-chapter_1\"",
+        "id=\"chapter-chapter_2\"",
+    );
+    let lowered = chapter.to_ascii_lowercase();
+    for leaked in [
+        "href=\"javascript:",
+        "href=\"data:",
+        "href=\"vbscript:",
+        "href=\"/\\evil",
+        "href=\"\\\\evil",
+        "href=\"//evil",
+        "mailto:javascript:",
+        "mailto:foo:",
+    ] {
+        assert!(!lowered.contains(leaked), "leaked {leaked}: {chapter}");
+    }
+    assert!(
+        !chapter.contains("\"onclick=\"alert"),
+        "href quote-breakout leaked an attribute: {chapter}"
+    );
+    assert!(
+        chapter.contains("href=\"mailto:someone@example.com\""),
+        "safe email autolink renders as mailto: {chapter}"
+    );
+    assert!(chapter.contains("<table>"), "aligned table still renders");
+    assert!(
+        !chapter.contains("text-align"),
+        "no text-align style emission: {chapter}"
+    );
+}
+
+#[test]
+fn key_change_anchor_falls_back_to_file_anchor_without_snapshot_match() {
+    let mut review = fixture();
+    review.chapters[0].key_changes[0].line_refs = vec![LineRef {
+        file_path: "ghost.txt".to_owned(),
+        side: LineRefSide::Additions,
+        start_line: 1,
+        end_line: 1,
+    }];
+    let html = render(&review).expect("renders");
+    assert!(
+        html.contains("href=\"#file-ghost-txt\""),
+        "unmatched key change uses file anchor, not an arbitrary hunk_ref: {html}"
+    );
+}
+
+#[test]
+fn fenced_diagram_renders_without_literal_fence_lines() {
+    let mut review = fixture();
+    review.summary.prologue.diagram = Some("```mermaid\ngraph TD\n    A-->B\n```".to_owned());
+    let html = render(&review).expect("renders");
+    let visible = html
+        .split("<script type=\"application/json\" id=\"review-data\">")
+        .next()
+        .expect("visible markup");
+    let diagram = between(
+        visible,
+        "<pre class=\"mermaid-source\" lang=\"mermaid\"><code>",
+        "</code></pre>",
+    );
+    assert_eq!(diagram, "graph TD\n    A--&gt;B");
+    assert!(
+        !visible.contains("```"),
+        "literal fence lines leaked into visible markup"
     );
 }

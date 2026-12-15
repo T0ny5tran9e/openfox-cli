@@ -3,8 +3,11 @@
 
 Reads the OpenFox review prompt from stdin, logs pwd+argv to
 $FAKE_OPENCODE_LOG (default /tmp/openfox-fake-opencode.log), and emits
-one NDJSON text event whose text is a snapshot-valid Review IR built
-from the prompt's IDENTITY block and file inventory.
+one NDJSON text event whose text is a snapshot-valid v2 Review IR
+built from the prompt's IDENTITY block and file inventory: real
+files, real hunk old_starts as hunk_refs, a finding per text file,
+and a key-change question (or checked_clear) per chapter, so the
+canned review satisfies every quality floor.
 
 Modes via $FAKE_OPENCODE_MODE: ok (default), fail (exit 3), sleep.
 """
@@ -46,6 +49,9 @@ pr_url = field("pull_request_url")
 
 files = []
 first_right = {}
+hunk_old_starts = {}
+binary_paths = set()
+ignored_paths = set()
 cur_path, cur_new = None, None
 for line in prompt.splitlines():
     m = re.match(r"file: (\S+) status: (\S+) additions: (\d+) deletions: (\d+)", line)
@@ -55,10 +61,21 @@ for line in prompt.splitlines():
             "additions": int(m.group(3)), "deletions": int(m.group(4)),
         })
         cur_path = m.group(1)
+        hunk_old_starts.setdefault(cur_path, [])
+        if "ignored: true" in line:
+            ignored_paths.add(cur_path)
         continue
-    h = re.match(r"@@ -\d+,\d+ \+(\d+),(\d+) @@", line)
+    if line.startswith("[binary]") and cur_path:
+        binary_paths.add(cur_path)
+        continue
+    if line.startswith("[ignored:") and cur_path:
+        ignored_paths.add(cur_path)
+        continue
+    h = re.match(r"@@ -(\d+),\d+ \+(\d+),(\d+) @@", line)
     if h:
-        cur_new = int(h.group(1))
+        cur_new = int(h.group(2))
+        if cur_path:
+            hunk_old_starts.setdefault(cur_path, []).append(int(h.group(1)))
         continue
     if cur_path and cur_new is not None and line[:1] in (" ", "+"):
         first_right.setdefault(cur_path, cur_new)
@@ -71,10 +88,16 @@ for f in files:
     if ch is None:
         ch = {"id": f"chapter_{stem}", "title": stem,
               "summary": f"Changes in {stem}", "file_paths": [],
-              "risk": "medium", "finding_ids": []}
+              "hunk_refs": [], "key_changes": [],
+              "risk": "medium", "risk_reasons": [],
+              "finding_ids": [], "checked_clear": None}
         by_stem[stem] = ch
         chapters.append(ch)
     ch["file_paths"].append(f["path"])
+    for old_start in hunk_old_starts.get(f["path"], []):
+        ch["hunk_refs"].append({"file_path": f["path"], "old_start": old_start})
+    if f["path"] in binary_paths or f["path"] in ignored_paths:
+        continue
     line_no = first_right.get(f["path"], 1)
     fid = f"finding_{stem}_{len(findings)}"
     findings.append({
@@ -87,17 +110,67 @@ for f in files:
     })
     ch["finding_ids"].append(fid)
 
+by_path = {f["path"]: f for f in files}
+for ch in chapters:
+    paths = ch["file_paths"]
+    churn = sum(by_path[p]["additions"] + by_path[p]["deletions"] for p in paths)
+    ch["summary"] = (
+        f"Impact first: `{paths[0]}` and the rest of this chapter change "
+        f"behavior worth a reviewer's eye. Files: {', '.join(paths)}."
+    )
+    ch["risk"] = "high" if churn >= 50 else ("medium" if churn > 0 else "low")
+    ch["risk_reasons"] = [
+        f"If this chapter is missed, changes in {', '.join(paths)} go unreviewed."
+    ]
+    for p in paths:
+        if p in binary_paths or p in ignored_paths or p not in first_right:
+            continue
+        line_no = first_right[p]
+        ch["key_changes"] = [{
+            "content": f"Is the change in {p} at line {line_no} the intended behavior?",
+            "line_refs": [{
+                "file_path": p, "side": "additions",
+                "start_line": line_no, "end_line": line_no,
+            }],
+        }]
+        break
+    if not ch["finding_ids"] and not ch["key_changes"]:
+        ch["checked_clear"] = (
+            "Checked and clear: binary or ignore-filtered files in this "
+            "chapter needed no findings."
+        )
+
+total_churn = sum(f["additions"] + f["deletions"] for f in files)
+level = "high" if total_churn >= 20 else ("medium" if total_churn > 0 else "low")
 review = {
-    "schema_version": "1",
+    "schema_version": "2",
     "review_id": review_id,
     "repository": {"owner": owner, "name": name, "id": repo_id},
     "pull_request": {"number": pr_number, "url": pr_url},
     "base_sha": base_sha, "head_sha": head_sha,
     "generated_at": generated_at,
     "summary": {"title": "Fake-agent review",
-                "prologue": "Deterministic review from fake agent.",
+                "prologue": {
+                    "motivation": None,
+                    "root_cause": None,
+                    "outcome": "Deterministic review from fake agent.",
+                    "diagram": None,
+                    "key_changes": [{
+                        "summary": "Fake-agent fixture review",
+                        "description": "Deterministic canned v2 review for tests.",
+                    }],
+                    "focus_areas": [],
+                    "complexity": {
+                        "level": level,
+                        "reasoning": (
+                            f"{len(files)} file(s) changed with "
+                            f"{total_churn} added/deleted line(s)."
+                        ),
+                    },
+                },
                 "risk_context": "Test fixture."},
     "chapters": chapters, "files": files, "findings": findings,
+    "quality": {"status": "full", "warnings": []},
 }
 print(json.dumps({"type": "text", "part": {"type": "text",
                                             "text": json.dumps(review)}}))
