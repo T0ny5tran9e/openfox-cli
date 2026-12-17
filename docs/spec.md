@@ -1,6 +1,6 @@
 # OpenFox v1 specification
 
-OpenFox v1 is a local-first Rust tool for chapter-based code review. It turns a local Git diff into a validated review document, then renders that document as one self-contained offline HTML file. Files and processes stay local (model inference goes to your configured provider unless local model). There is no hosted service, no pull request automation, and no database.
+OpenFox v1 is a local-first Rust tool for chapter-based code review. It turns a local Git diff into a validated review document, then renders that document as one self-contained offline HTML file. Files and processes stay local (model inference goes to your configured provider unless local model). There is no hosted service and no pull request automation; the only database is the local SQLite store under `.openfox/` (ADR-0014).
 
 This specification replaces the hosted Cycle 1 specification in full. Where older documents disagree with this file, this file wins for v1 behavior.
 
@@ -18,7 +18,7 @@ This specification replaces the hosted Cycle 1 specification in full. Where olde
 - Split a diff into logical chapters a reviewer can read in order.
 - Produce a review with a prologue, risk context, chapter summaries, and findings tied to file and line.
 - Keep the review data machine-readable, so other local tools can inspect, validate, and render it.
-- Render the review as one HTML file that works offline, with no server and no network calls.
+- Render the review as one HTML file that works offline, with no network calls (the optional loopback `openfox serve` is operator-started and offline).
 - Accept structured reviewer feedback as a local JSON file and fold it into the next review run as data, never as instructions to execute.
 - Work well for agents. Machine output is JSON, errors are structured, and no command waits for interactive input.
 
@@ -32,12 +32,11 @@ The following are explicitly out. A v1 build must not add them back through flag
 - Automatic commit, push, or merge of reviewed code.
 - Global config installs. v1 reads project-local config and, at most, a user config the operator already has. It never installs itself into global tool configuration.
 - A required direct LLM API. v1 does not require the operator to hold a direct provider API key. The agent runs through an agent CLI the operator already uses. --agent also accepts claude-code, pi, and direct from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode.
-- A database. State lives in local files under `.openfox/`.
-- A server process of any kind. The CLI runs, writes files, and exits. See the process-spawn decision in `docs/decisions.md`.
+- A hosted database or a server process beyond the operator-started loopback `openfox serve`. Run state lives in a local SQLite store under `.openfox/` (ADR-0014), superseding the earlier files-only rule; every other command runs, writes files, and exits.
 
 ## 🧭 Modes of operation
 
-OpenFox v1 has two modes. Both modes target the same review document and the same local files. They differ in who runs the agent and in validation: Mode B validates through the review pipeline; Mode A is unverified in-session; command instructs self-check + render-parse, not pipeline post-validation.
+OpenFox v1 has two modes. Both modes target the same review document and the same local files. They differ in who runs the agent and in validation: Mode B validates through the review pipeline (identity, inventory, coverage, findings, computed quality); Mode A validates through `openfox show` (coverage, sanitize, unescape, synthetic Other — not identity/inventory/finding checks, and quality is taken from the agent IR as authored).
 
 ### Mode A: agent-native inside an OpenCode session
 
@@ -45,7 +44,7 @@ OpenFox v1 has two modes. Both modes target the same review document and the sam
 - The operator runs `/stage-chapter` in that session.
 - Copy integrations/opencode/commands/stage-chapter.md and stage-resolve.md into your project's .opencode/commands/, then run /stage-chapter <chapter-id-or-scope> (arguments arrive via $ARGUMENTS).
 - No nested process starts. OpenFox does not spawn `opencode run`, does not start a server, and does not open a second session.
-- The agent already present in the session reads the diff plan and the chapter input and writes the chapter review content. Mode A is unverified in-session; command instructs self-check + render-parse, not pipeline post-validation.
+- The agent already present in the session runs `openfox prep` for the scope, reads the dual-number prep artifact, authors the chapter review content against hunk identities, and hands it to `openfox show`, which recomputes the scope, hard-fails hunk coverage, stores the run in SQLite, and exports the HTML (ADR-0014). The flow was verified end-to-end on the polar prototype fixture (2026-12-17) via CLI-driven agent output; slash-command in-session execution remains operator-verified.
 - Outputs land in the project-local `.openfox/` directory, exactly as in Mode B.
 
 Mode A is for operators who already work in an agent session. It avoids a second agent startup, a second model choice, and a second set of credentials.
@@ -103,9 +102,14 @@ Prints the diff snapshot the pipeline would use.
 Renders a validated review document to HTML.
 
 - `openfox render --input .openfox/review.json --output .openfox/review.html` writes one self-contained HTML file.
+- The file is a JSON-driven template (see Markdown and diagrams in prose fields below): Rust injects the transformed run-data JSON into the canonical template asset (`crates/openfox-render/assets/review-template.html`), and its inline JavaScript renderer builds the review into `#app` from the single embedded `#run-data` block. No review section is server-rendered.
 - All CSS, JavaScript, and assets are inlined. The file makes no network calls.
 - Rendering refuses credential-shaped input. See Section 8.
 - Diff embedding resolution order is `--diff <path>` first, then a sibling `diff.json` next to `--input` whose base and head SHAs match the review, then `--project <path>` re-acquisition by the review base and head SHAs, then no diff. An explicit `--diff` file that cannot be read, parsed, or matched to the review SHAs is an error (exit `5`). A corrupt, stale, or mismatched sibling sidecar falls through silently, and a failed `--project` re-acquisition falls through to a no-diff render. See Diff persistence and render resolution below.
+
+### `openfox prep`, `openfox show`, and `openfox serve`
+
+The Stage pipeline surface (ADR-0014): deterministically snapshot a diff scope into a dual-number text artifact, validate agent-authored chapters against an independently recomputed scope, store the run, and serve or export it. See `docs/cli-reference.md` for flags and semantics. Coverage is hard in both modes: every non-ignored hunk must be referenced exactly once (`show` exit 4 on missing/extra/duplicate; Mode B validation rejects the same way). The store is SQLite at `<repo>/.openfox/openfox.sqlite` holding the scope triple, prologue, chapters, key changes, findings, and view state — never the diff; `serve` recomputes diffs and file contents per request by scope kind, and `show` exports the same recomputed, per-chapter-filtered data as one HTML file.
 
 ### `openfox feedback inspect` and `openfox feedback validate`
 
@@ -126,7 +130,7 @@ Renders a validated review document to HTML.
 
 ## 🧱 Crates
 
-The workspace has eight crates. Names use the `openfox-` prefix.
+The workspace has nine crates. Names use the `openfox-` prefix.
 
 | Crate | Responsibility |
 |---|---|
@@ -136,6 +140,7 @@ The workspace has eight crates. Names use the `openfox-` prefix.
 | `openfox-agent` | Agent trait and the OpenCode child-process adapter |
 | `openfox-review` | Orchestration: chapter planning, prompt building, normalization, post-validation |
 | `openfox-feedback` | Feedback types, validation, and re-import display model |
+| `openfox-store` | SQLite run store under `.openfox/` (scope triple, narrative, view state; never the diff) |
 | `openfox-render` | Single-file offline HTML rendering |
 | `openfox-cli` | The `openfox` binary: commands, `--json` mode, and exit codes |
 
@@ -173,7 +178,7 @@ The prologue is an object, not a string. Every field is optional in the schema, 
 | `summary.prologue.motivation` | Why the change was made, or null when not grounded (see grounding below) |
 | `summary.prologue.root_cause` | Root cause, or null when not grounded |
 | `summary.prologue.outcome` | What the change does. The pipeline requires this to be non-empty |
-| `summary.prologue.diagram` | Optional bare Mermaid source without code fences, rendered as styled pre source (see Markdown and diagrams below; the renderer strips a surrounding fence defensively if a producer emits one anyway) |
+| `summary.prologue.diagram` | Optional bare Mermaid source without code fences, rendered client-side as SVG by the vendored mermaid bundle when a diagram is present, falling back to styled pre source (see Markdown and diagrams below; the JS renderer strips a surrounding fence defensively if a producer emits one anyway) |
 | `summary.prologue.key_changes` | List of `{summary, description}` headline changes |
 | `summary.prologue.focus_areas` | List of `{type, severity, title, description, locations}` reviewer focus items |
 | `summary.prologue.complexity` | Optional `{level, reasoning}` model-authored assessment |
@@ -196,7 +201,7 @@ Chapters tell a story arc (foundation first, then core changes, then integration
 | `risk_reasons` | Free-form strings giving the reasons behind `risk`. Model-authored, not machine-validated |
 | `checked_clear` | Optional attestation of what was checked and found clear, for a substantive chapter with nothing to flag |
 
-Every changed file must appear in at least one chapter `file_paths` (hard tier). Every hunk should be referenced by some chapter `hunk_refs` (quality warning when not).
+Every changed file must appear in at least one chapter `file_paths` (hard tier). Every non-ignored hunk MUST be referenced exactly once by some chapter `hunk_refs` (hard tier, ADR-0014).
 
 ### v1 migration
 
@@ -212,18 +217,17 @@ No v1 field is renamed except `summary.prologue` (string to object, migration co
 
 Validation has two tiers:
 
-- **Hard tier** (identity, schema, file inventory, chapter file coverage, `hunk_refs` integrity, finding locations): fails closed with exit `4` and no artifact. A dangling `hunk_ref` (file absent from the snapshot, or `old_start` matching no hunk and not `0` for an added or renamed file) rejects the whole review.
-- **Quality tier** (the findings floor and hunk reference coverage): never rejects. It emits the review with `quality.status` set to `degraded` plus warning strings, and the command exits `6` after its outputs are written. In `--json` mode, file-output `review` and `chapters` (and `chapter`) and degraded `render` carry the standard outcome keys plus the full `quality` report, with `"error": "degraded_quality"`; stdout `review` instead emits the IR itself as the single JSON object (no outcome keys) and still exits `6`.
+- **Hard tier** (identity, schema, file inventory, chapter file coverage, `hunk_refs` integrity and hunk coverage, finding locations): fails closed with exit `4` and no artifact. In Mode A, `show` applies the coverage part of this tier (plus sanitize/unescape/synthetic-Other); identity, inventory, and finding-location checks remain Mode B pipeline checks. A dangling `hunk_ref` (file absent from the snapshot, or `old_start` matching no hunk and not `0` for an added or renamed file) rejects the whole review.
+- **Quality tier** (the findings floor): never rejects. It emits the review with `quality.status` set to `degraded` plus warning strings, and the command exits `6` after its outputs are written. In `--json` mode, file-output `review` and `chapters` (and `chapter`) and degraded `render` carry the standard outcome keys plus the full `quality` report, with `"error": "degraded_quality"`; stdout `review` instead emits the IR itself as the single JSON object (no outcome keys) and still exits `6`.
 
 Quality floor warnings are emitted when:
 
 - a substantive chapter (at least 20 changed lines across its files, or at least 3 files) has no linked finding, no key-change question, and no non-blank `checked_clear` attestation,
-- the review has no findings and no chapter key changes anywhere, or
-- one or more non-ignored hunks are not referenced by any chapter `hunk_refs`.
+- the review has no findings and no chapter key changes anywhere.
 
-Ignored files are excluded from substantive churn and file counts and from the unreferenced-hunk count by design, because the prompt withholds their hunks (they are listed inventory-only), so a chapter over ignored files alone cannot become substantive and ignored hunks never warn as unreferenced.
+Ignored files are excluded from substantive churn and file counts and from hunk coverage by design, because the prep artifact withholds their hunks (they are listed inventory-only), so a chapter over ignored files alone cannot become substantive and ignored hunks never fail coverage; `show` synthesizes their Other-changes refs instead.
 
-The pipeline overwrites any model-supplied `quality` with the computed tier. The prompt skeleton emits `{"status": "full", "warnings": []}` and the pipeline replaces it, so the model value is never trusted. There is no repair-prompt loop in this pass: a hard-tier failure is final for that run, and a quality-tier shortfall is reported, not retried (see ADR-0010 in `docs/decisions.md`).
+In Mode B the pipeline overwrites any model-supplied `quality` with the computed tier. The prompt skeleton emits `{"status": "full", "warnings": []}` and the pipeline replaces it, so the model value is never trusted. (`show` in Mode A does not recompute quality; the agent-authored value, normally `full`, is carried into the store and export.) There is no repair-prompt loop in this pass: a hard-tier failure is final for that run, and a quality-tier shortfall is reported, not retried (see ADR-0010 in `docs/decisions.md`).
 
 ### Diff persistence and render resolution
 
@@ -241,7 +245,21 @@ Wiring note: the marker lands in the snapshot, the `diff --json` output, and the
 
 ### Markdown and diagrams in prose fields
 
-Only prose fields (prologue prose, `risk_context`, chapter summaries, finding bodies) go through the Markdown writer. Titles, ids, paths, and URLs stay on plain HTML escaping. The writer is escape-first, built on `pulldown-cmark` 0.13.6 (`default-features = false`)[^pulldown-cmark]: raw HTML becomes visible escaped text and never markup, links must pass a `safe_href` allowlist (fragment, relative, `http`, `https`, or `mailto`) or the `href` is dropped, and images render as alt text only. The prologue `diagram` field is bare Mermaid source without fences and renders as styled `<pre>` source; the renderer strips a surrounding fence defensively if a producer emits one anyway. This pass ships no Markdown JavaScript runtime, no pre-rendered Mermaid SVG, and no syntax-highlighting dependency (see ADR-0012 in `docs/decisions.md`).
+The emitted file is a shell plus a JavaScript renderer, not server-rendered sections (see ADR-0013 in `docs/decisions.md`):
+
+- Rust injects tokens into the fixed template asset only: a hash-locked CSP meta, the escaped document title, a plain-text `<noscript>` stub, and the run-data JSON in a never-executed `<script type="application/json" id="run-data">` block (the validated Review IR transformed to the template shape, plus the raw IR under `ir`; the diff snapshot, when supplied, becomes `files[]` patch text and rendered diff HTML, otherwise `files[]` falls back to the IR inventory). Shell-visible IR strings (document title, noscript title, chapter titles, prologue outcome) are HTML-escaped plain text, the JSON has `<`, `>`, and `&` unicode-escaped so nothing breaks out of it, scripts stay hash-locked under the CSP, and `style-src` allows inline styles because the template builds data-dependent `style` attributes. Rendering still refuses credential-shaped input fail-closed at emit time, scanning the serialized run-data before any bytes are written (see Safety rules below).
+- The embedded `#run-data` block is the source of truth for everything the page shows. The inline renderer re-parses it on every render, builds the prologue, chapters, findings, and diff viewer into `#app`, sets `html[data-review-ready]`, and exposes `window.__openfoxRender()` as the re-render hook. Swapping the block contents and calling `__openfoxRender()` re-renders the same shell with new data, so data and content are interchangeable through one fixed template. A shim also copies the raw IR (`__tplData.ir`) to `window.__openfoxReview` for the appended feedback script.
+- The layout is the stage-cli routed shape: tabbed routes for overview, one route per chapter, files, raw diff, and run data, themed by the template's dark `oklch` tokens. Template-v2 has no theme toggle; chapter and file viewed marks are ephemeral toggles, while key-change checks and per-line comments persist in `localStorage` under `tpl-keychecked:` and `tpl-comments:` keys scoped by run id.
+- The diff body is generated at emit time as Pierre-style split markup (`data-diff-type="split"` grid columns for old/new gutters and content, rows aligned across paired deletions and additions) and inserted by the template; the same generated patch text feeds the raw-diff route. There is no unified/split toggle in template-v2.
+
+Only prose fields (prologue prose, `risk_context`, chapter summaries, finding bodies) go through the renderer's Markdown subset. Titles, ids, paths, and URLs never enter it and stay plain text. The subset is escape-first string building: model text is HTML-escaped first and only then transformed, so raw HTML stays visible text and never markup, and constructs outside the subset degrade to plain text. The supported subset is:
+
+- Blocks: paragraphs (split on blank lines). Headings, lists, tables, blockquotes, and fenced code from model prose degrade to plain paragraph text in template-v2.
+- Inline: code spans, strong, and emphasis; links only for `http`/`https` destinations (other schemes stay plain text and gain `rel="noopener noreferrer"` when linked). Images and raw HTML render as visible text.
+
+The prologue `diagram` field is bare Mermaid source without fences; fenced `mermaid` blocks in chapter summaries behave the same. When any diagram is present the exported HTML inlines the vendored mermaid bundle (hash-locked in the CSP, ADR-0014) and the JS renderer draws SVG into the diagram slots, falling back to styled `<pre>` source on render failure or when no bundle is injected. Our generator always emits `diagramHtml: null`; the template's pre-rendered-SVG path exists for externally supplied data only. No syntax-highlighting dependency ships (see ADR-0012, ADR-0013, and ADR-0014 in `docs/decisions.md`).
+
+Without JavaScript, only the `<noscript>` stub is readable: the review title, the chapter titles as an ordered list, and the prologue outcome when it is non-empty. Findings, prose formatting, and the diff viewer all require JavaScript. That is an accepted tradeoff of the template design, recorded in ADR-0013.
 
 ### Local identity defaults
 
@@ -343,13 +361,14 @@ Exit codes are part of the agent contract. Human output and `--json` output shar
 | `0` | Success |
 | `1` | General failure, including agent failure |
 | `2` | Argument or configuration error |
+| `3` | Provider failure |
 | `4` | Schema validation failure |
 | `5` | Git or diff failure |
 | `6` | Degraded quality: outputs are written, and the review carries `quality.status` of `degraded` with warnings |
 | `8` | Stale feedback: wrong generation or head SHA |
 | `9` | Security refusal, such as credential-shaped render input |
 
-NDJSON parse/empty/provider failure -> 3 (provider class); assembled-text IR schema failure -> 4. Exit `6` is reported after outputs are written: in human mode a warning goes to stderr. For file-output `review`/`chapters` and degraded `render`, `--json` carries the standard outcome keys plus the full `quality` report with `"error": "degraded_quality"`; stdout `review` with `--json` instead emits the IR itself as the single JSON object, with no outcome keys, and still exits `6`. Exit `6` paths include degraded `review` and `chapters` runs and degraded `render` runs.
+NDJSON parse/empty/provider failure -> 3 (provider class); assembled-text IR schema failure -> 4. Exit `6` is reported after outputs are written: in human mode a warning goes to stderr. For file-output `review`/`chapters` and degraded `render`, `--json` carries the standard outcome keys plus the full `quality` report with `"error": "degraded_quality"`; stdout `review` with `--json` instead emits the IR itself as the single JSON object, with no outcome keys, and still exits `6`. Exit `6` paths include degraded `review`, `chapters`, `show`, and `render` runs. Store and serve failures (database open, bind) are general failures (exit `1`).
 
 Codes for deployment and hosted API failures do not exist in v1, because those features do not exist in v1.
 
@@ -365,19 +384,19 @@ v1 is done when all of the following hold:
 - `openfox feedback inspect` and `openfox feedback validate` handle local feedback files, including stale rejection.
 - `openfox doctor` reports local readiness without installing or editing anything.
 - Global `--json` emits exactly one JSON object on stdout for every command.
-- Mode A `/stage-chapter` produces the same local files inside a current OpenCode session, with no nested process (required for v1 done; currently NOT met).
-- The workspace contains only the eight `openfox-*` crates in Section 4. No hosting or GitHub API crate remains.
+- Mode A `/stage-chapter` produces the same local files inside a current OpenCode session, with no nested process, via `openfox prep` → author → `openfox show` (verified end-to-end on the polar prototype fixture; in-session slash execution itself remains operator-verified).
+- `openfox prep` writes the dual-number artifact and `openfox show` validates coverage, stores the run in SQLite, and exports one HTML file; `openfox serve` serves a stored run over loopback with per-request recomputation.
+- The workspace contains only the nine `openfox-*` crates in Section 4. No hosting or GitHub API crate remains.
 - The test suite in `docs/testing.md` passes (final-tree rerun recorded in completion-report).
 - A recorded live-model full-chapters pass (met 2026-12-15: attempt 5 PASS in 89s, opencode/deepseek-v4.1-flash-free on the dummy project; single-model evidence, re-verify on other models).
-- A browser suite rerun (met 2026-12-15: 36/36 across chromium, firefox, and webkit).
-- Structured prologue and story-arc chapters render in the guided HTML: prologue sections with grounding rules, complexity pill, focus areas, and diagram pre-source; chapter risk pills with reasons, What-to-Review key-change questions linked to hunk anchors, grouped files with per-file counts, and hidden empty chrome (findings summary, diff-viewer navigation, severity filters when not applicable).
+- A browser suite rerun (met 2026-12-16: 33/33 across chromium, firefox, and webkit on the template-v2 suite).
+- Structured prologue and story-arc chapters render in the guided HTML: prologue sections with grounding rules, complexity pill, focus areas, and client-rendered mermaid diagrams (pre-source fallback); chapter risk pills with reasons, What-to-Review key-change questions linked to hunk anchors, grouped files with per-file counts, and hidden empty chrome (findings summary, diff-viewer navigation, severity filters when not applicable).
 - Schema v2 is written natively, v1 documents migrate (`prologue.outcome` from the v1 string, validated chapter `risk`, defaults elsewhere), and unknown major versions are rejected.
 - Quality tiers hold: hard-tier failures exit `4` with no artifact (including dangling `hunk_refs`), quality-tier shortfalls emit degraded IR and exit `6` after outputs, and the pipeline output `quality` overwrites the model-supplied value. No repair-prompt loop ships in this pass.
 - Diff persistence holds: `chapters` and `chapter` write `.openfox/review.json` plus the `diff.json` sidecar by default, file-output `review` writes the IR plus a sibling `diff.json` (stdout `review` writes no sidecar), `render` resolves `--diff` over sibling sidecar over `--project` re-acquisition over no diff, and the embedded diff in the HTML is the source of truth.
 - `.openfoxignore` marking holds: defaults layered under the repo-root file mark files `ignored` in the snapshot, `diff --json`, and sidecar without dropping them.
-- Prose Markdown is escape-first with a `safe_href` allowlist, images become alt text, raw HTML stays visible text, and bare Mermaid diagram source (without fences; a surrounding fence is stripped defensively) renders as styled pre source with no JS runtime. Syntax highlighting and pre-rendered Mermaid SVG remain deferred.
-- Guided-review test coverage in `docs/testing.md` passes at the final gate (schema migration and enums, quality tiers, dangling hunk refs, render goldens and Markdown XSS corpus, sidecar and render resolution): cargo workspace 184 passed and browser suite 36/36 (2026-12-15).
+- The single-file template holds: Rust injects tokens into the fixed template-v2 asset (CSP meta, escaped title, noscript stub, and one `#run-data` JSON block) with the transformed IR plus raw IR under `ir` as the source of truth, and the template renderer builds the page from that block, re-rendering through `window.__openfoxRender()` when the block changes. Prose Markdown renders in the browser through the template's escape-first subset (paragraphs, inline code, strong/em, https links), raw HTML stays visible text, and Mermaid diagrams render client-side from the conditionally injected vendored bundle (pre-source fallback); the diff is generated Pierre-style split HTML with a raw-diff route. The theme is dark-only, and without JavaScript only the noscript stub (title, chapter titles, prologue outcome) is readable. Syntax highlighting remains deferred; pre-rendered SVG is supported by the template when supplied in data but is not produced by our generator (ADR-0014).
+- Guided-review test coverage in `docs/testing.md` passes at the final gate (schema migration and enums, quality tiers, dangling hunk refs, render goldens and Markdown XSS corpus, sidecar and render resolution): cargo workspace 176 passed and browser suite 33/33 (2026-12-16).
 
 [^opencode-cli]: [OpenCode CLI documentation](https://opencode.ai/docs/cli/)
 [^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
-[^pulldown-cmark]: [pulldown-cmark on GitHub](https://github.com/raphlinus/pulldown-cmark)

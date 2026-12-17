@@ -114,6 +114,7 @@ pub fn validate_against_snapshot(
     let by_path = snapshot_files_by_path(snapshot);
     validate_chapters(review, snapshot, &by_path)?;
     validate_findings(review, &by_path)?;
+    validate_coverage(review, snapshot)?;
     review.quality = compute_quality(review, snapshot, &by_path);
     Ok(())
 }
@@ -149,7 +150,7 @@ fn key_change_counts(
 /// Never fails; the pipeline overwrites any model-supplied quality.
 fn compute_quality(
     review: &Review,
-    snapshot: &DiffSnapshot,
+    _snapshot: &DiffSnapshot,
     by_path: &BTreeMap<&str, &openfox_diff::ChangedFile>,
 ) -> QualityReport {
     let mut warnings: Vec<String> = Vec::new();
@@ -195,32 +196,6 @@ fn compute_quality(
         })
     {
         warnings.push("review has no findings and no chapter key changes".to_owned());
-    }
-    let referenced: BTreeSet<(&str, u64)> = review
-        .chapters
-        .iter()
-        .flat_map(|chapter| {
-            chapter
-                .hunk_refs
-                .iter()
-                .map(|hunk_ref| (hunk_ref.file_path.as_str(), hunk_ref.old_start))
-        })
-        .collect();
-    let mut unreferenced: usize = 0;
-    for file in &snapshot.files {
-        if file.ignored {
-            continue;
-        }
-        for hunk in &file.hunks {
-            if !referenced.contains(&(file.path.as_str(), u64::from(hunk.old_start))) {
-                unreferenced += 1;
-            }
-        }
-    }
-    if unreferenced > 0 {
-        warnings.push(format!(
-            "{unreferenced} hunk(s) are not referenced by any chapter hunk_refs"
-        ));
     }
     if warnings.is_empty() {
         QualityReport::default()
@@ -358,6 +333,75 @@ fn validate_chapters(
         }
     }
     Ok(())
+}
+
+/// Hard hunk-coverage gate (Stage `show` semantics): every non-ignored
+/// snapshot hunk must be referenced by exactly one chapter `hunk_refs`
+/// entry. Missing, extra, or duplicate references reject the whole
+/// review with no IR emitted.
+fn validate_coverage(review: &Review, snapshot: &DiffSnapshot) -> Result<(), ReviewError> {
+    let mut expected: BTreeSet<(String, u64)> = BTreeSet::new();
+    for file in &snapshot.files {
+        if file.ignored {
+            continue;
+        }
+        for hunk in &file.hunks {
+            expected.insert((file.path.clone(), u64::from(hunk.old_start)));
+        }
+    }
+    let mut counts: BTreeMap<(String, u64), usize> = BTreeMap::new();
+    for chapter in &review.chapters {
+        for hunk_ref in &chapter.hunk_refs {
+            *counts
+                .entry((hunk_ref.file_path.clone(), hunk_ref.old_start))
+                .or_default() += 1;
+        }
+    }
+    let missing: Vec<&(String, u64)> = expected
+        .iter()
+        .filter(|key| !counts.contains_key(*key))
+        .collect();
+    let mut extra: Vec<&(String, u64)> = Vec::new();
+    let mut duplicates: Vec<&(String, u64)> = Vec::new();
+    for (key, count) in &counts {
+        if !expected.contains(key) {
+            extra.push(key);
+        }
+        if *count > 1 {
+            duplicates.push(key);
+        }
+    }
+    if missing.is_empty() && extra.is_empty() && duplicates.is_empty() {
+        return Ok(());
+    }
+    let mut msg = String::from("Hunk coverage validation failed.");
+    let fmt_bucket = |head: &str, tail: &str, bucket: &[&(String, u64)], msg: &mut String| {
+        if !bucket.is_empty() {
+            msg.push_str(&format!("\n{head} ({}){tail}:", bucket.len()));
+            for (path, old_start) in bucket {
+                msg.push_str(&format!("\n  filePath: \"{path}\", oldStart: {old_start}"));
+            }
+        }
+    };
+    fmt_bucket(
+        "Missing hunks",
+        " \u{2014} not assigned to any chapter",
+        &missing,
+        &mut msg,
+    );
+    fmt_bucket(
+        "Extra hunks",
+        " \u{2014} not found in the diff",
+        &extra,
+        &mut msg,
+    );
+    fmt_bucket(
+        "Duplicate hunks",
+        " \u{2014} assigned to multiple chapters",
+        &duplicates,
+        &mut msg,
+    );
+    Err(reject(msg))
 }
 
 fn validate_findings(

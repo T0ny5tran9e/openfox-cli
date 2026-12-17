@@ -53,33 +53,76 @@ hunk_old_starts = {}
 binary_paths = set()
 ignored_paths = set()
 cur_path, cur_new = None, None
+in_ignored_section = False
+counts = {}
 for line in prompt.splitlines():
-    m = re.match(r"file: (\S+) status: (\S+) additions: (\d+) deletions: (\d+)", line)
+    if line.startswith("=== IGNORED FILES ==="):
+        in_ignored_section = True
+        cur_path = None
+        continue
+    if line.startswith("=== ") and not line.startswith("=== IGNORED"):
+        in_ignored_section = False
+    if in_ignored_section:
+        path = line.strip()
+        if path:
+            ignored_paths.add(path)
+            files.append({"path": path, "status": "modified",
+                          "additions": 0, "deletions": 0})
+            hunk_old_starts.setdefault(path, [])
+        continue
+    m = re.match(r'=== File: (.+) \((\S+)\) \| filePath: "(.+)", oldStart: (\d+) ===', line)
     if m:
+        cur_path = m.group(3)
+        cur_new = None
+        counts[cur_path] = [0, 0]
         files.append({
-            "path": m.group(1), "status": m.group(2),
-            "additions": int(m.group(3)), "deletions": int(m.group(4)),
+            "path": cur_path, "status": m.group(2),
+            "additions": 0, "deletions": 0,
         })
-        cur_path = m.group(1)
         hunk_old_starts.setdefault(cur_path, [])
-        if "ignored: true" in line:
-            ignored_paths.add(cur_path)
         continue
     if line.startswith("[binary]") and cur_path:
         binary_paths.add(cur_path)
         continue
-    if line.startswith("[ignored:") and cur_path:
-        ignored_paths.add(cur_path)
-        continue
-    h = re.match(r"@@ -(\d+),\d+ \+(\d+),(\d+) @@", line)
+    h = re.match(r"=== Hunk @(\d+): ", line)
     if h:
-        cur_new = int(h.group(2))
         if cur_path:
             hunk_old_starts.setdefault(cur_path, []).append(int(h.group(1)))
         continue
-    if cur_path and cur_new is not None and line[:1] in (" ", "+"):
-        first_right.setdefault(cur_path, cur_new)
-        cur_new += 1
+    d = re.match(r"\s*(\d+)?\s+(\d+)?\s*\|([+\- ])", line)
+    if d and cur_path:
+        prefix = d.group(3)
+        if prefix == "+":
+            counts[cur_path][0] += 1
+        elif prefix == "-":
+            counts[cur_path][1] += 1
+        if prefix in (" ", "+") and d.group(2):
+            first_right.setdefault(cur_path, int(d.group(2)))
+        continue
+
+# Per-file counts come from the prep dual lines; ignored/binary files have
+# no hunks in the artifact, so fall back to git numstat for those.
+numstat = {}
+try:
+    import subprocess
+    out = subprocess.run(
+        ["git", "diff", "--numstat", base_sha, head_sha],
+        capture_output=True, text=True, timeout=30,
+    ).stdout
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            numstat[parts[-1]] = (parts[0], parts[1])
+except Exception:
+    pass
+for f in files:
+    add, dele = counts.get(f["path"], [0, 0])
+    if f["path"] in ignored_paths or f["path"] in binary_paths:
+        raw = numstat.get(f["path"], ("0", "0"))
+        add = 0 if raw[0] == "-" else int(raw[0])
+        dele = 0 if raw[1] == "-" else int(raw[1])
+    f["additions"] = add
+    f["deletions"] = dele
 
 chapters, findings, by_stem = [], [], {}
 for f in files:

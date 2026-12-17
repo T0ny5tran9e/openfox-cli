@@ -9,6 +9,7 @@ members = [
     "crates/openfox-render",
     "crates/openfox-feedback",
     "crates/openfox-cli",
+    "crates/openfox-store",
 ]
 
 [workspace.package]

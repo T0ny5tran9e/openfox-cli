@@ -31,3 +31,6 @@ opencode-proxy/
 .sentrux/
 _bmad/
 skills-lock.json
+
+temp/
+.openfox/

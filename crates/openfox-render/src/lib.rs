@@ -1,75 +1,79 @@
-//! Single-file HTML rendering of a Review IR document (spec §11.1/§11.4/§11.5).
+//! Single-file HTML rendering of a Review IR document through the
+//! canonical review template (`assets/review-template.html`).
 //!
-//! The emitted document is one self-contained file: server-rendered semantic
-//! sections, the Review IR embedded in a never-executed
-//! `<script type="application/json" id="review-data">` block, one inline
-//! `<style>` block, two inline executable `<script>` blocks (review.js,
-//! then feedback.js — Todo 18 wiring; feedback reads
-//! `window.__openfoxReview` lazily, so order is safe), and one inline
-//! SVG icon. There are no external references.
+//! The template is the stage-derived single-page app: static chrome
+//! (brand bar, tabs nav, status bar, help dialog), a loading
+//! `<main id="app">`, a `<noscript>` stub, two inline `<style>` blocks,
+//! one never-executed `<script type="application/json" id="run-data">`
+//! data block, and one inline renderer script that builds the whole
+//! review (overview, chapters, files, raw diff, run data) from that
+//! single JSON document. Rendering is token injection into the asset:
+//! `@@OPENFOX_CSP@@` (hash-only CSP meta), `@@OPENFOX_TITLE@@` (escaped
+//! summary title), `@@OPENFOX_NOSCRIPT@@` (escaped plain-text fallback),
+//! and `@@OPENFOX_RUN_DATA@@` (the transformed run-data JSON from
+//! [`run_data`], breakout-neutralized). Swapping the `#run-data` block
+//! contents and calling `window.__openfoxRender()` re-renders the same
+//! shell with new data, so data and content stay interchangeable
+//! through one fixed template. Two further scripts are appended before
+//! `</body>`: a shim copying `window.__tplData.ir` to
+//! `window.__openfoxReview`, then `assets/feedback.js`, which reads the
+//! IR lazily for feedback capture/export.
 //!
-//! Shell hooks for Todo 16 (navigation/filters/diff viewer):
-//! - header `#review-header` (class `review-header`), meta rows `.review-meta`
-//! - `#summary`, `#risk-overview`, `#files` sections
-//! - chapter sections `section.chapter[id="chapter-<chapter id>"]`
-//! - finding cards `article.finding.severity-<level>[id="finding-<finding id>"]`
-//!   with `data-finding-id`, `data-severity`, `data-file-path`, `data-side`
-//! - orphan findings (not referenced by any chapter) under `#orphan-findings`
-//! - `#review-data` holds the IR JSON; the executable script parses it into
-//!   `window.__openfoxReview` and sets `data-review-ready` on `<html>`
+//! Export safety: the noscript/title strings are HTML-escaped as plain
+//! text; IR strings are never emitted as `href`/`src` values by Rust.
+//! The embedded JSON has `<`, `>`, and `&` unicode-escaped so no payload
+//! can break out of the data block. The CSP meta keeps scripts
+//! hash-only (`default-src 'none'` plus `sha256-` hashes over the exact
+//! emitted script bytes — the template renderer, the shim, and
+//! feedback.js, plus the vendored mermaid bundle when the review
+//! carries a mermaid diagram to render client-side (see
+//! [`render_with_diff_and_contents`]); `img-src data:` covers the template's data-URI
+//! favicon). `style-src` allows inline styles: the stage-derived
+//! template carries inline `style` attributes throughout (hashes do
+//! not apply to attributes without `'unsafe-hashes'`, and their values
+//! are data-dependent), so enumerating hashes is impossible. Style
+//! injection cannot execute script, and every attribute value the
+//! template builds from data passes through its `esc()` quoting.
 //!
-//! Todo 16 hooks: skip link, `nav#chapter-nav` (server-rendered anchors +
-//! `#keyboard-help` legend), `#findings-summary` severity filters
-//! (`data-severity-filter`, `#filter-status`), `aside#finding-detail`
-//! detail panel, `section#diff-viewer` with per-file
-//! `section.diff-file[id="file-<slug>"]`, finding action buttons
-//! `.finding-select` and source links `.finding-source-link`.
-//! [`render_with_diff`] additionally embeds the diff snapshot in a second
-//! never-executed block `script#diff-data[type="application/json"]`
-//! (parsed into `window.__openfoxDiff`) and shows the caller-supplied
-//! generation in the header; [`render`] keeps the Todo 15 output shape
-//! (no diff block, no generation row — never fabricated).
-//!
-//! Export safety (spec §11.4/§11.5): every IR-derived string is HTML-escaped
-//! as text or attribute content; IR strings are never emitted verbatim as
-//! `href`/`src` values. Emitted `href`s are server-generated internal
-//! anchors (`#chapter-…`, `#file-…`, `#hunk-…`) or Markdown link
-//! destinations that passed the `safe_href` allowlist in `markdown.rs`
-//! (fragment, schemeless relative reference, or `http`/`https`/`mailto`
-//! with controls stripped); a destination outside the allowlist drops
-//! the `href` entirely. The embedded JSON has `<`, `>`, and `&` unicode-escaped so no
-//! payload can break out of the data block. The CSP meta is hash-only
-//! (`default-src 'none'` plus `sha256-` hashes over the exact emitted style
-//! and script bytes); it contains no `'unsafe-inline'`. The executable
-//! script registers listeners with `addEventListener` only.
-//!
-//! Credential rule (spec §11.4 "Do not place GitHub credentials… in the
-//! page", §11.5 "The page must not contain a GitHub token"): rendering is
-//! refused fail-closed. If the serialized IR contains a credential-shaped
-//! string (GitHub token prefixes, AWS access-key shape, `Bearer` tokens,
-//! JWT-like tokens), [`render`] returns [`RenderError::CredentialLike`]
-//! without emitting a document and without echoing the matched value.
+//! Credential rule: rendering is refused fail-closed. If the serialized
+//! run-data (IR plus generated patch/rendered diff text) contains a
+//! credential-shaped string (GitHub token prefixes, AWS access-key
+//! shape, `Bearer` tokens, JWT-like tokens), [`render`] returns
+//! [`RenderError::CredentialLike`] without emitting a document and
+//! without echoing the matched value.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use openfox_diff::DiffSnapshot;
-use openfox_schema::{Finding, QualityStatus, Review};
+use openfox_schema::Review;
 use thiserror::Error;
 
-mod chrome;
 mod credentials;
 mod diff_html;
 mod escaping;
-mod markdown;
-mod sections;
+mod run_data;
 
 use credentials::credential_pattern;
 use escaping::{escape_html, neutralize_json, sha256_base64};
-use sections::{finding_html, push_chapter, push_files, push_header, push_summary};
 
-const CSS: &str = include_str!("../assets/review.css");
-const SCRIPT: &str = include_str!("../assets/review.js");
+const TEMPLATE: &str = include_str!("../assets/review-template.html");
 const FEEDBACK_SCRIPT: &str = include_str!("../assets/feedback.js");
+/// Vendored mermaid bundle (mermaid 11.15.0, MIT — see
+/// `assets/mermaid-LICENSE.txt`). It assigns `globalThis.mermaid`, so
+/// it injects as a classic inline script before the template renderer;
+/// the renderer calls `mermaid.render` client-side for diagram slots
+/// that carry source but no server-rendered `diagramHtml`.
+const MERMAID_SCRIPT: &str = include_str!("../assets/mermaid.min.js");
+/// Copies the template renderer's raw IR onto the legacy global
+/// `feedback.js` reads. Registered after the renderer's own
+/// DOMContentLoaded handler, so `__tplData` is already set.
+const SHIM_SCRIPT: &str = "document.addEventListener(\"DOMContentLoaded\",function(){window.__openfoxReview=(window.__tplData&&window.__tplData.ir)||null;});";
+
+const CSP_TOKEN: &str = "@@OPENFOX_CSP@@";
+const TITLE_TOKEN: &str = "@@OPENFOX_TITLE@@";
+const NOSCRIPT_TOKEN: &str = "@@OPENFOX_NOSCRIPT@@";
+const RUN_DATA_TOKEN: &str = "@@OPENFOX_RUN_DATA@@";
+const MERMAID_TOKEN: &str = "@@OPENFOX_MERMAID@@";
 
 /// Errors raised while rendering a Review document.
 #[derive(Debug, Error)]
@@ -84,6 +88,33 @@ pub enum RenderError {
     /// The IR could not be serialized to JSON.
     #[error("failed to serialize review IR: {0}")]
     Serialize(#[from] serde_json::Error),
+    /// The template asset is missing a required injection token.
+    #[error("review template is missing required token {0}")]
+    TemplateMissing(&'static str),
+}
+
+/// Old/new textual contents of one changed file, used to reconstruct
+/// per-chapter intermediate file views (see
+/// [`render_with_diff_and_contents`]). `None` on a side means the file
+/// has no content on that side (added/deleted) and is treated as empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileContents {
+    /// File content at the base revision.
+    pub old: Option<String>,
+    /// File content at the head revision.
+    pub new: Option<String>,
+}
+
+/// Reviewer view state echoed into the run-data `viewState` block
+/// (chapters / key changes / files already marked as viewed).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RenderViewState {
+    /// IDs of chapters marked as viewed.
+    pub chapter_ids: Vec<String>,
+    /// IDs of key changes marked as reviewed.
+    pub key_change_ids: Vec<String>,
+    /// Paths of files marked as viewed.
+    pub file_paths: Vec<String>,
 }
 
 /// Render `review` as one self-contained HTML document (IR only).
@@ -93,108 +124,158 @@ pub fn render(review: &Review) -> Result<String, RenderError> {
 
 /// Render `review` with an optional diff snapshot and generation.
 ///
-/// The snapshot is embedded in a second `application/json` data block
-/// (`id="diff-data"`, same breakout neutralization and credential scan
-/// as the IR block) for the JS diff viewer; nothing here executes it.
-/// `generation` is shown in the header only when supplied by the
-/// caller — it is never derived or fabricated.
+/// The snapshot feeds the run-data `files[]` entries (patch text and
+/// rendered diff HTML); without one, `files[]` falls back to the IR
+/// file inventory. `generation` is accepted for API compatibility but
+/// no longer shown: the template chrome is static and carries no
+/// per-render metadata.
 pub fn render_with_diff(
     review: &Review,
     diff: Option<&DiffSnapshot>,
-    generation: Option<u64>,
+    _generation: Option<u64>,
 ) -> Result<String, RenderError> {
-    let json = serde_json::to_string(review)?;
+    render_with_diff_and_contents(review, diff, None, None)
+}
+
+/// Render `review` with an optional diff snapshot, per-file old/new
+/// contents, and reviewer view state.
+///
+/// `contents` (keyed by file path) drives the run-data v2
+/// `chapters[].fileViews` intermediate reconstruction: non-chapter
+/// hunks are applied to the old content and the result is diffed
+/// against the new content, so each chapter view shows only that
+/// chapter's delta. Without contents, chapter views fall back to the
+/// snapshot hunks the chapter references. `view_state` is echoed into
+/// the top-level run-data `viewState` block (empty lists when absent).
+///
+/// When any chapter summary carries a ```mermaid fence or the
+/// prologue carries a diagram, the vendored mermaid bundle is injected
+/// as an inline classic script before the template renderer and its
+/// `sha256` hash joins the CSP `script-src` list; otherwise the CSP is
+/// byte-identical to the no-mermaid baseline.
+pub fn render_with_diff_and_contents(
+    review: &Review,
+    diff: Option<&DiffSnapshot>,
+    contents: Option<&BTreeMap<String, FileContents>>,
+    view_state: Option<&RenderViewState>,
+) -> Result<String, RenderError> {
+    let run_data = run_data::build(review, diff, contents, view_state)?;
+    let json = serde_json::to_string(&run_data)?;
     if let Some(pattern) = credential_pattern(&json) {
         return Err(RenderError::CredentialLike { pattern });
     }
-    let diff_block = match diff {
-        Some(snapshot) => {
-            let diff_json = diff_html::diff_json(snapshot)?;
-            if let Some(pattern) = credential_pattern(&diff_json) {
-                return Err(RenderError::CredentialLike { pattern });
-            }
-            Some(neutralize_json(&diff_json))
-        }
-        None => None,
+    let include_mermaid = review.summary.prologue.diagram.is_some()
+        || review
+            .chapters
+            .iter()
+            .any(|chapter| run_data::extract_mermaid(&chapter.summary).is_some());
+    let csp = content_security_policy(include_mermaid)?;
+    let mermaid_block = if include_mermaid {
+        format!("<script>{MERMAID_SCRIPT}</script>")
+    } else {
+        String::new()
     };
-    let has_diff = diff.is_some();
-    let data_block = neutralize_json(&json);
-    let csp = format!(
-        "default-src 'none'; script-src 'sha256-{}' 'sha256-{}'; style-src 'sha256-{}'; \
-         base-uri 'none'; form-action 'none'",
-        sha256_base64(SCRIPT),
-        sha256_base64(FEEDBACK_SCRIPT),
-        sha256_base64(CSS),
+
+    let mut noscript = format!("<h1>{}</h1>\n<ol>\n", escape_html(&review.summary.title));
+    for chapter in &review.chapters {
+        noscript.push_str(&format!("<li>{}</li>\n", escape_html(&chapter.title)));
+    }
+    noscript.push_str("</ol>\n");
+    if let Some(outcome) = &review.summary.prologue.outcome
+        && !outcome.trim().is_empty()
+    {
+        noscript.push_str(&format!("<p>{}</p>\n", escape_html(outcome)));
+    }
+
+    let mut out = String::with_capacity(
+        TEMPLATE.len()
+            + json.len()
+            + FEEDBACK_SCRIPT.len()
+            + SHIM_SCRIPT.len()
+            + mermaid_block.len()
+            + noscript.len(),
     );
-
-    let mut out =
-        String::with_capacity(json.len() + CSS.len() + SCRIPT.len() + FEEDBACK_SCRIPT.len() + 4096);
-    let quality = match review.quality.status {
-        QualityStatus::Full => "full",
-        QualityStatus::Degraded => "degraded",
+    out.push_str(&inject(TEMPLATE, CSP_TOKEN, &csp)?);
+    let out = inject(&out, TITLE_TOKEN, &escape_html(&review.summary.title))?;
+    let out = inject(&out, NOSCRIPT_TOKEN, &noscript)?;
+    // Mermaid token is replaced before run-data so JSON payload text
+    // can never be rescanned for the token; the vendored bundle itself
+    // contains no OPENFOX tokens.
+    let out = inject(&out, MERMAID_TOKEN, &mermaid_block)?;
+    let out = inject(&out, RUN_DATA_TOKEN, &neutralize_json(&json))?;
+    // Splice the tail at the last `</body>`: the injected mermaid
+    // bundle contains `</body>` string literals, so a first-match
+    // replacement would corrupt the bundle mid-script.
+    let Some(body_end) = out.rfind("</body>") else {
+        return Err(RenderError::TemplateMissing("</body>"));
     };
-    out.push_str(&format!(
-        "<!doctype html>\n<html lang=\"en\" data-quality=\"{quality}\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
-    ));
-    out.push_str(&format!(
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n"
-    ));
-    out.push_str(&format!(
-        "<title>{}</title>\n",
-        escape_html(&review.summary.title)
-    ));
-    out.push_str(&format!("<style>{CSS}</style>\n</head>\n<body>\n"));
-
-    chrome::push_skip_link(&mut out, review);
-    push_header(&mut out, review, generation);
-    out.push_str("<div class=\"review-layout\">\n");
-    chrome::push_nav(&mut out, review, has_diff);
-    out.push_str("<main class=\"review-main\" id=\"review-main\">\n");
-    push_summary(&mut out, review);
-    push_files(&mut out, review);
-    chrome::push_filters_and_detail(&mut out, review);
-    diff_html::push_diff_viewer(&mut out, diff);
-
-    let by_id: BTreeMap<&str, &Finding> = review
-        .findings
-        .iter()
-        .map(|finding| (finding.id.as_str(), finding))
-        .collect();
-    let referenced: BTreeSet<&str> = review
-        .chapters
-        .iter()
-        .flat_map(|chapter| chapter.finding_ids.iter().map(String::as_str))
-        .collect();
-    for (index, chapter) in review.chapters.iter().enumerate() {
-        push_chapter(&mut out, review, chapter, index, &by_id, has_diff, diff);
-    }
-
-    let orphans: Vec<&Finding> = review
-        .findings
-        .iter()
-        .filter(|finding| !referenced.contains(finding.id.as_str()))
-        .collect();
-    if !orphans.is_empty() {
-        out.push_str("<section class=\"orphan-findings\" id=\"orphan-findings\">\n");
-        out.push_str("<h2>Findings</h2>\n");
-        for finding in orphans {
-            out.push_str(&finding_html(finding, has_diff));
-        }
-        out.push_str("</section>\n");
-    }
-
-    out.push_str("</main>\n</div>\n");
-    out.push_str(&format!(
-        "<script type=\"application/json\" id=\"review-data\">{data_block}</script>\n"
-    ));
-    if let Some(diff_block) = &diff_block {
-        out.push_str(&format!(
-            "<script type=\"application/json\" id=\"diff-data\">{diff_block}</script>\n"
-        ));
-    }
-    out.push_str(&format!(
-        "<script>{SCRIPT}</script>\n<script>{FEEDBACK_SCRIPT}</script>\n</body>\n</html>\n"
-    ));
+    let tail =
+        format!("<script>{SHIM_SCRIPT}</script>\n<script>{FEEDBACK_SCRIPT}</script>\n</body>");
+    let mut out = out;
+    out.replace_range(body_end..body_end + "</body>".len(), &tail);
     Ok(out)
+}
+
+/// Build the run-data JSON document (the `#run-data` payload) for
+/// `serve` APIs, with the same credential scan as full rendering.
+pub fn run_data_value(
+    review: &Review,
+    diff: Option<&DiffSnapshot>,
+    contents: Option<&BTreeMap<String, FileContents>>,
+    view_state: Option<&RenderViewState>,
+) -> Result<serde_json::Value, RenderError> {
+    let run_data = run_data::build(review, diff, contents, view_state)?;
+    let json = serde_json::to_string(&run_data)?;
+    if let Some(pattern) = credential_pattern(&json) {
+        return Err(RenderError::CredentialLike { pattern });
+    }
+    Ok(run_data)
+}
+
+/// Unified-diff patch text for one snapshot file (raw-diff route).
+#[must_use]
+pub fn patch_text_for_file(file: &openfox_diff::ChangedFile) -> String {
+    diff_html::patch_text(file)
+}
+
+/// Replace the first occurrence of `token` in `template`, failing closed
+/// when the asset does not carry it.
+fn inject(template: &str, token: &'static str, value: &str) -> Result<String, RenderError> {
+    if !template.contains(token) {
+        return Err(RenderError::TemplateMissing(token));
+    }
+    Ok(template.replacen(token, value, 1))
+}
+
+/// Inner text of the template's executable renderer script (the first
+/// bare `<script>` block; the JSON data block carries attributes).
+fn renderer_script(template: &str) -> Option<&str> {
+    let start = template.find("<script>")? + "<script>".len();
+    let end = template[start..].find("</script>")? + start;
+    Some(&template[start..end])
+}
+
+/// CSP over the exact bytes this module emits: scripts hash-locked,
+/// inline styles allowed for the template's style attributes (see the
+/// module docs). The mermaid bundle hash joins the list only when the
+/// bundle is actually injected, keeping no-mermaid output identical.
+fn content_security_policy(include_mermaid: bool) -> Result<String, RenderError> {
+    let renderer = renderer_script(TEMPLATE).ok_or(RenderError::TemplateMissing("<script>"))?;
+    let mut hashes = vec![
+        sha256_base64(renderer),
+        sha256_base64(SHIM_SCRIPT),
+        sha256_base64(FEEDBACK_SCRIPT),
+    ];
+    if include_mermaid {
+        hashes.push(sha256_base64(MERMAID_SCRIPT));
+    }
+    let script_src = hashes
+        .iter()
+        .map(|hash| format!("'sha256-{hash}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(format!(
+        "default-src 'none'; script-src {script_src}; \
+         style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
+    ))
 }

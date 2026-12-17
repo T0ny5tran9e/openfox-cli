@@ -119,6 +119,83 @@ openfox render --input .openfox/review.json --output .openfox/review.html --proj
 - Diff resolution order is `--diff`, then a sibling `diff.json` next to `--input` whose base and head SHAs match the review, then `--project` re-acquisition by the review SHAs, then no diff. A corrupt, stale, or mismatched sibling sidecar falls through silently, a failed `--project` re-acquisition falls through to a no-diff render, and only an explicit `--diff` failure is an error (exit `5`). The resolved diff, when any, is embedded in the HTML and is the source of truth; the sidecar is only a cache.
 - A degraded-quality review (`quality.status` of `degraded`) still writes the HTML file, then exits `6` with a warning on stderr in human mode. In `--json` mode the single outcome object carries the standard outcome keys plus the full `quality` report, with `"error": "degraded_quality"`.
 
+## 🧪 `openfox prep`
+
+Writes the deterministic prep artifact for a diff scope: the canonical text the agent (Mode A) or provider (Mode B) authors chapters against. Prints only the artifact path on stdout.
+
+```bash
+openfox prep --repo ./p --scope committed --base main --head HEAD
+openfox prep --repo ./p            # auto: dirty tree = work scope, clean = committed
+openfox prep --repo ./p --scope staged
+```
+
+| Flag | Meaning |
+|---|---|
+| `--repo <path>` | Repository worktree. Default: current directory |
+| `--scope <kind>` | `auto`, `committed`, `work`, `staged`, or `unstaged`. Default: `auto` |
+| `--base <ref>` | Base ref (default: detected `origin/HEAD`, then `main`, `master`, `origin/main`, `origin/master`) |
+| `--head <ref>` | Head ref for committed scope. Default: `HEAD` |
+| `--instructions <text>` | Extra instructions appended last (max 1000 chars) |
+| `--out <path>` | Artifact path. Default: `<repo>/.openfox/prep/<scope-hash>.txt` |
+
+- The artifact lists `STATS` (all files, pre-filter), `COMMIT MESSAGES`, `IGNORED FILES` (inventoried paths whose hunks are withheld), and `HUNKS` in dual-number format (`old new |content`, blank column for the missing side) with `filePath`/`oldStart` headers — line numbers are copied from it, never counted.
+- Scope semantics mirror stage-cli: committed diffs run from the merge-base (an explicit `--head` forces committed even on a dirty tree under `auto`); `work` diffs the whole worktree against the merge-base including untracked files (synthesized from `/dev/null`, skipped past a 50 MiB aggregate cap); `staged` is index-vs-HEAD; `unstaged` is worktree-vs-index.
+- Record the exact scope arguments and pass them unchanged to `openfox show`; do not modify the working tree between `prep` and `show`.
+- Git failures exit `5`; over-long instructions exit `2`.
+
+## 🎬 `openfox show`
+
+Validates agent-authored chapters against an independently recomputed scope, stores the run in SQLite, and exports the single-file HTML.
+
+```bash
+openfox show .openfox/agent-output.json --repo ./p --scope committed --base main --head HEAD
+openfox show .openfox/agent-output.json            # committed pair from the IR SHAs
+openfox show .openfox/agent-output.json --no-export
+```
+
+| Flag | Meaning |
+|---|---|
+| `<chapters>` | Agent-output Review IR JSON (positional). Required |
+| `--repo <path>` | Repository worktree. Default: current directory |
+| `--scope`, `--base`, `--head` | Scope to recompute; repeat the exact `prep` scope |
+| `--export <path>` | HTML export path. Default: `<repo>/.openfox/review.html` |
+| `--no-export` | Store only; skip the HTML export |
+
+- Coverage is hard: every non-ignored hunk must be referenced by exactly one chapter `hunk_refs` entry. Missing, extra, or duplicate hunks fail with exit `4`, listing each offending `filePath`/`oldStart`; nothing is stored and any prior export is untouched. The chapter id `chapter-other-changes` is reserved — `show` synthesizes that chapter for ignored and zero-hunk files listed in `file_paths`.
+- Key-change line refs outside their chapter's hunks are dropped, and a key change left with no surviving refs is dropped whole (counts are reported). Literal `\n` sequences in prologue fields, chapter summaries, and key-change content are unescaped outside inline code spans (fenced blocks included); findings, titles, and risk text are not unescaped.
+- The run (scope triple, prologue, chapters, key changes, findings, file inventory — never the diff) is stored in `<repo>/.openfox/openfox.sqlite` with hashed external ids; re-showing the same scope replaces the run and preserves reviewer view state for surviving ids. Gitignore `.openfox/` so the database is never committed.
+- The exported HTML embeds the run-data (per-chapter `fileViews` via intermediate reconstruction when file contents are available, chapter-hunk filtering otherwise; mermaid sources) in the canonical template. A degraded-quality review still stores and exports, then exits `6`. An export/render failure after the store write exits `1` with the run already stored. Note `show` does not re-check agent identity stamps, file inventory, or finding locations against the recomputed scope (Mode B pipeline checks), and trusts the authored `quality` value; all working-tree kinds share one `workingTree:` scope key and replace each other on re-show.
+
+## 📡 `openfox serve`
+
+Serves a stored run over loopback HTTP, recomputing diffs and file contents per request so working-tree scopes always reflect disk.
+
+```bash
+openfox serve --repo ./p                 # latest run at the printed URL
+openfox serve --repo ./p --port 0 --run committed:<base>:<head>:<merge-base>
+```
+
+| Flag | Meaning |
+|---|---|
+| `--repo <path>` | Repository worktree holding `.openfox/openfox.sqlite` |
+| `--port <n>` | Loopback port (0 = ephemeral; URL printed on stdout) |
+| `--run <scope_key>` | Run served at `/`. Default: latest stored run |
+
+- Routes: `GET /` and `GET /runs/<scope_key>` (single-file HTML), `GET /api/runs/<scope_key>/chapters` (run-data JSON), `GET /api/runs/<scope_key>/diff.patch` (`patch` + `fileContents`), and `POST /api/runs/<scope_key>/view-state` (replaces reviewer view state; unknown chapter or key-change ids are rejected with `400`).
+- The server binds `127.0.0.1` only and runs until interrupted. No network beyond loopback is used. Store-open and bind failures exit `1`. A missing run returns `500` on GET routes and `404` on POST view-state. View-state POST replaces all three sets (omitted fields clear) and validates chapter/key-change ids (`400` on unknown ids); file paths are not validated.
+
+```mermaid
+flowchart LR
+    accTitle: OpenFox stage pipeline
+    accDescr: Prep writes a deterministic artifact, the agent authors chapters against it, and show validates coverage before storing the run in SQLite and exporting one HTML file; serve recomputes diffs per request
+    prep[openfox prep] --> artifact[prep artifact]
+    artifact --> author[agent authors chapters]
+    author --> show[openfox show]
+    show --> store[(SQLite store)]
+    show --> export[review.html]
+    store --> serve[openfox serve]
+```
+
 ## 💬 `openfox feedback inspect`
 
 Shows what a feedback file targets, without applying it.
@@ -172,13 +249,14 @@ openfox doctor --json
 | `0` | Success |
 | `1` | General failure, including agent failure |
 | `2` | Argument or configuration error |
+| `3` | Provider failure |
 | `4` | Schema validation failure |
 | `5` | Git or diff failure |
 | `6` | Degraded quality: outputs are written, and the review carries `quality.status` of `degraded` with warnings |
 | `8` | Stale feedback: wrong generation or head SHA |
 | `9` | Security refusal, such as credential-shaped render input |
 
-Exit `6` is reported after outputs are written, so a degraded `review`, `chapters`, or `render` run still produces its files (stdout `review` produces the IR on stdout instead of a file). For file-output `review`/`chapters` and degraded `render`, `--json` carries the full `quality` report alongside the standard status, code, error (`degraded_quality`), and message keys; stdout `review` with `--json` instead emits the IR itself as the single JSON object, with no outcome keys, and still exits `6`.
+Exit `6` is reported after outputs are written, so a degraded `review`, `chapters`, `show`, or `render` run still produces its files (stdout `review` produces the IR on stdout instead of a file). For file-output `review`/`chapters` and degraded `render`, `--json` carries the full `quality` report alongside the standard status, code, error (`degraded_quality`), and message keys; stdout `review` with `--json` instead emits the IR itself as the single JSON object, with no outcome keys, and still exits `6`.
 
 There are no deployment or hosted API exit codes in v1, because those features are out of scope. See `docs/spec.md` Section 3.
 

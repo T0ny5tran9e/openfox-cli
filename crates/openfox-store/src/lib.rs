@@ -1,0 +1,841 @@
+//! SQLite persistence for OpenFox runs, chapters, key changes, and view state.
+//!
+//! The database lives at `<project>/.openfox/openfox.sqlite` (created by
+//! [`Store::open`]). [`Store`] holds only the path; every operation opens a
+//! fresh connection, because `serve` is thread-per-connection.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Errors returned by [`Store`] operations.
+#[derive(Debug, Error)]
+pub enum StoreError {
+    /// Filesystem failure while creating the database directory/file parent.
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    /// SQLite failure.
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    /// JSON encoding/decoding of a stored JSON column.
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+    /// No run exists for the requested scope key. Returned by
+    /// [`Store::get_view_state`] and [`Store::set_view_state`]; `serve`
+    /// validates the run exists anyway, so a missing view state is an error
+    /// rather than an empty default.
+    #[error("run not found for scope_key {scope_key:?}")]
+    NotFound {
+        /// The scope key that was looked up.
+        scope_key: String,
+    },
+    /// A stored `scope_kind` string this build does not understand.
+    #[error("invalid scope_kind {0:?}")]
+    InvalidScopeKind(String),
+    /// A stored integer cannot be represented in the Rust record field type.
+    #[error("integer conversion failed: {0}")]
+    Conversion(String),
+}
+
+/// The scope a run was generated for. Serialized (and stored) lowercase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScopeKind {
+    /// A committed range (`base..head` with a merge base).
+    Committed,
+    /// The whole working tree.
+    Work,
+    /// Staged changes only.
+    Staged,
+    /// Unstaged working-tree changes only.
+    Unstaged,
+}
+
+impl ScopeKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            ScopeKind::Committed => "committed",
+            ScopeKind::Work => "work",
+            ScopeKind::Staged => "staged",
+            ScopeKind::Unstaged => "unstaged",
+        }
+    }
+
+    fn from_db_str(value: &str) -> Result<Self, StoreError> {
+        match value {
+            "committed" => Ok(ScopeKind::Committed),
+            "work" => Ok(ScopeKind::Work),
+            "staged" => Ok(ScopeKind::Staged),
+            "unstaged" => Ok(ScopeKind::Unstaged),
+            other => Err(StoreError::InvalidScopeKind(other.to_owned())),
+        }
+    }
+}
+
+/// Identifies the diff scope a run belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeTriple {
+    /// Which kind of scope this is.
+    pub kind: ScopeKind,
+    /// Working-tree reference; `None` for committed runs.
+    pub working_tree_ref: Option<String>,
+    /// Base SHA of the range.
+    pub base_sha: String,
+    /// Head SHA of the range.
+    pub head_sha: String,
+    /// Merge-base SHA of the range.
+    pub merge_base_sha: String,
+}
+
+impl ScopeTriple {
+    /// Stage-canonical scope key for this triple.
+    pub fn scope_key(&self) -> String {
+        match self.kind {
+            ScopeKind::Committed => format!(
+                "committed:{}:{}:{}",
+                self.base_sha, self.head_sha, self.merge_base_sha
+            ),
+            _ => format!(
+                "workingTree:{}:{}:{}:{}",
+                self.working_tree_ref.as_deref().unwrap_or(""),
+                self.base_sha,
+                self.head_sha,
+                self.merge_base_sha
+            ),
+        }
+    }
+}
+
+/// Stage-canonical scope key: `Committed` yields
+/// `committed:{base}:{head}:{merge_base}`; every other kind yields
+/// `workingTree:{ref}:{base}:{head}:{merge_base}` (empty ref if absent).
+pub fn scope_key(scope: &ScopeTriple) -> String {
+    scope.scope_key()
+}
+
+/// External chapter id: first 24 hex chars of
+/// `sha256("{scope_key} {agent_chapter_id}")`.
+///
+/// The agent chapter id is hashed (not an external id), matching Stage.
+pub fn chapter_external_id(scope_key: &str, agent_chapter_id: &str) -> String {
+    let full = openfox_core::ids::sha256_hex(format!("{scope_key} {agent_chapter_id}").as_bytes());
+    full[..24].to_owned()
+}
+
+/// External key-change id: first 24 hex chars of
+/// `sha256("{scope_key} {agent_chapter_id} {content} {line_refs_json}")`.
+pub fn key_change_external_id(
+    scope_key: &str,
+    agent_chapter_id: &str,
+    content: &str,
+    line_refs_json: &str,
+) -> String {
+    let full = openfox_core::ids::sha256_hex(
+        format!("{scope_key} {agent_chapter_id} {content} {line_refs_json}").as_bytes(),
+    );
+    full[..24].to_owned()
+}
+
+/// One stored run (excluding its chapters).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRecord {
+    /// Scope the run was generated for.
+    pub scope: ScopeTriple,
+    /// Repository root the diff was taken from, as supplied by the caller.
+    pub repo_root: String,
+    /// Generation timestamp (RFC 3339 string, as supplied by the caller).
+    pub generated_at: String,
+    /// Serialized prologue JSON, if any.
+    pub prologue_json: Option<String>,
+    /// Serialized findings JSON.
+    pub findings_json: String,
+    /// Serialized files-inventory JSON.
+    pub files_json: String,
+    /// SHA-256 of the patch the run was generated from.
+    pub patch_sha256: String,
+    /// Serialized full Review IR the run was generated from (post-sanitize),
+    /// so serve/export can rebuild the document without the other columns.
+    #[serde(default)]
+    pub review_json: String,
+}
+
+/// One stored key change within a chapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyChangeRecord {
+    /// External id (see [`key_change_external_id`]).
+    pub external_id: String,
+    /// Key-change text.
+    pub content: String,
+    /// Serialized line refs JSON (Stage camelCase keys).
+    pub line_refs_json: String,
+}
+
+/// One stored chapter within a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChapterRecord {
+    /// External id (see [`chapter_external_id`]).
+    pub external_id: String,
+    /// Zero-based position of the chapter in the run.
+    pub chapter_index: u32,
+    /// Chapter title.
+    pub title: String,
+    /// Chapter summary.
+    pub summary: String,
+    /// Repository-relative paths the chapter touches.
+    pub file_paths: Vec<String>,
+    /// Serialized hunk refs JSON.
+    pub hunk_refs_json: String,
+    /// Key changes, in stored order.
+    pub key_changes: Vec<KeyChangeRecord>,
+    /// Risk level, if the review assigned one.
+    pub risk_level: Option<String>,
+    /// Risk reasons.
+    pub risk_reasons: Vec<String>,
+    /// "Checked clear" note, if any.
+    pub checked_clear: Option<String>,
+    /// Added lines.
+    pub additions: u64,
+    /// Deleted lines.
+    pub deletions: u64,
+}
+
+/// User view state for one run. Empty by default; setting an empty
+/// `ViewState` clears any previously stored state for the run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewState {
+    /// External ids of key changes the user has checked.
+    pub checked_key_change_ids: Vec<String>,
+    /// External ids of chapters the user has viewed.
+    pub viewed_chapter_ids: Vec<String>,
+    /// File paths the user has viewed.
+    pub viewed_file_paths: Vec<String>,
+}
+
+/// A run together with its chapters (in `chapter_index` order, each
+/// chapter's key changes in stored order).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRun {
+    /// The run record.
+    pub run: RunRecord,
+    /// Its chapters.
+    pub chapters: Vec<ChapterRecord>,
+}
+
+const SCHEMA: &str = "\
+CREATE TABLE IF NOT EXISTS runs(\
+scope_key TEXT PRIMARY KEY, \
+scope_kind TEXT NOT NULL, \
+working_tree_ref TEXT, \
+base_sha TEXT NOT NULL, \
+head_sha TEXT NOT NULL, \
+merge_base_sha TEXT NOT NULL, \
+repo_root TEXT NOT NULL, \
+generated_at TEXT NOT NULL, \
+prologue_json TEXT, \
+findings_json TEXT NOT NULL DEFAULT '[]', \
+files_json TEXT NOT NULL DEFAULT '[]', \
+patch_sha256 TEXT NOT NULL DEFAULT '', \
+review_json TEXT NOT NULL DEFAULT '');\
+CREATE TABLE IF NOT EXISTS chapters(\
+run_scope_key TEXT NOT NULL REFERENCES runs(scope_key) ON DELETE CASCADE, \
+chapter_index INTEGER NOT NULL, \
+external_id TEXT NOT NULL, \
+title TEXT NOT NULL, \
+summary TEXT NOT NULL, \
+file_paths_json TEXT NOT NULL, \
+hunk_refs_json TEXT NOT NULL, \
+risk_level TEXT, \
+risk_reasons_json TEXT NOT NULL, \
+checked_clear TEXT, \
+additions INTEGER NOT NULL, \
+deletions INTEGER NOT NULL, \
+PRIMARY KEY(run_scope_key, chapter_index), \
+UNIQUE(run_scope_key, external_id));\
+CREATE TABLE IF NOT EXISTS key_changes(\
+run_scope_key TEXT NOT NULL, \
+chapter_external_id TEXT NOT NULL, \
+kc_index INTEGER NOT NULL, \
+external_id TEXT NOT NULL, \
+content TEXT NOT NULL, \
+line_refs_json TEXT NOT NULL, \
+PRIMARY KEY(run_scope_key, chapter_external_id, kc_index), \
+FOREIGN KEY(run_scope_key, chapter_external_id) \
+REFERENCES chapters(run_scope_key, external_id) ON DELETE CASCADE);\
+CREATE TABLE IF NOT EXISTS view_state(\
+run_scope_key TEXT PRIMARY KEY REFERENCES runs(scope_key) ON DELETE CASCADE, \
+checked_key_change_ids_json TEXT NOT NULL DEFAULT '[]', \
+viewed_chapter_ids_json TEXT NOT NULL DEFAULT '[]', \
+viewed_file_paths_json TEXT NOT NULL DEFAULT '[]');\
+";
+
+/// SQLite-backed store. Holds only the database path.
+#[derive(Debug, Clone)]
+pub struct Store {
+    path: PathBuf,
+}
+
+impl Store {
+    /// Open (creating parent directories and schema if needed) the store
+    /// at `path`. Sets `PRAGMA user_version=1` and `PRAGMA foreign_keys=ON`.
+    pub fn open(path: &Path) -> Result<Store, StoreError> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let store = Store {
+            path: path.to_path_buf(),
+        };
+        let conn = store.conn()?;
+        conn.execute_batch(SCHEMA)?;
+        conn.execute_batch("PRAGMA user_version = 1; PRAGMA foreign_keys = ON;")?;
+        Ok(store)
+    }
+
+    fn conn(&self) -> Result<Connection, StoreError> {
+        let conn = Connection::open(&self.path)?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        Ok(conn)
+    }
+
+    /// Insert (or replace) a run and its chapters in a single transaction.
+    ///
+    /// Any existing run with the same scope key is deleted first (children
+    /// cascade), so re-showing the same scope is idempotent. Returns the
+    /// scope key.
+    pub fn insert_run(
+        &self,
+        run: &RunRecord,
+        chapters: &[ChapterRecord],
+    ) -> Result<String, StoreError> {
+        let key = run.scope.scope_key();
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM runs WHERE scope_key = ?1", params![key])?;
+        tx.execute(
+            "INSERT INTO runs (scope_key, scope_kind, working_tree_ref, base_sha, \
+             head_sha, merge_base_sha, repo_root, generated_at, prologue_json, \
+             findings_json, files_json, patch_sha256, review_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                key,
+                run.scope.kind.as_str(),
+                run.scope.working_tree_ref,
+                run.scope.base_sha,
+                run.scope.head_sha,
+                run.scope.merge_base_sha,
+                run.repo_root,
+                run.generated_at,
+                run.prologue_json,
+                run.findings_json,
+                run.files_json,
+                run.patch_sha256,
+                run.review_json,
+            ],
+        )?;
+        for chapter in chapters {
+            tx.execute(
+                "INSERT INTO chapters (run_scope_key, chapter_index, external_id, title, \
+                 summary, file_paths_json, hunk_refs_json, risk_level, risk_reasons_json, \
+                 checked_clear, additions, deletions) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    key,
+                    i64::from(chapter.chapter_index),
+                    chapter.external_id,
+                    chapter.title,
+                    chapter.summary,
+                    serde_json::to_string(&chapter.file_paths)?,
+                    chapter.hunk_refs_json,
+                    chapter.risk_level,
+                    serde_json::to_string(&chapter.risk_reasons)?,
+                    chapter.checked_clear,
+                    i64::try_from(chapter.additions).map_err(|_| StoreError::Conversion(
+                        format!("additions {} exceeds i64", chapter.additions)
+                    ))?,
+                    i64::try_from(chapter.deletions).map_err(|_| StoreError::Conversion(
+                        format!("deletions {} exceeds i64", chapter.deletions)
+                    ))?,
+                ],
+            )?;
+            for (kc_index, kc) in chapter.key_changes.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO key_changes (run_scope_key, chapter_external_id, kc_index, \
+                     external_id, content, line_refs_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        key,
+                        chapter.external_id,
+                        i64::try_from(kc_index).map_err(|_| StoreError::Conversion(format!(
+                            "key-change index {kc_index} exceeds i64"
+                        )))?,
+                        kc.external_id,
+                        kc.content,
+                        kc.line_refs_json,
+                    ],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(key)
+    }
+
+    /// Fetch a run by scope key, or `Ok(None)` if absent. Chapters are
+    /// ordered by `chapter_index` ascending and key changes by their
+    /// stored index ascending.
+    pub fn get_run(&self, scope_key: &str) -> Result<Option<StoredRun>, StoreError> {
+        let conn = self.conn()?;
+        let row = conn
+            .query_row(
+                "SELECT scope_kind, working_tree_ref, base_sha, head_sha, merge_base_sha, \
+                 repo_root, generated_at, prologue_json, findings_json, files_json, \
+                 patch_sha256, review_json FROM runs WHERE scope_key = ?1",
+                params![scope_key],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                        row.get::<_, String>(8)?,
+                        row.get::<_, String>(9)?,
+                        row.get::<_, String>(10)?,
+                        row.get::<_, String>(11)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            kind_str,
+            working_tree_ref,
+            base_sha,
+            head_sha,
+            merge_base_sha,
+            repo_root,
+            generated_at,
+            prologue_json,
+            findings_json,
+            files_json,
+            patch_sha256,
+            review_json,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let run = RunRecord {
+            scope: ScopeTriple {
+                kind: ScopeKind::from_db_str(&kind_str)?,
+                working_tree_ref,
+                base_sha,
+                head_sha,
+                merge_base_sha,
+            },
+            repo_root,
+            generated_at,
+            prologue_json,
+            findings_json,
+            files_json,
+            patch_sha256,
+            review_json,
+        };
+
+        let raw_chapters = {
+            let mut stmt = conn.prepare(
+                "SELECT chapter_index, external_id, title, summary, file_paths_json, \
+                 hunk_refs_json, risk_level, risk_reasons_json, checked_clear, additions, \
+                 deletions FROM chapters WHERE run_scope_key = ?1 \
+                 ORDER BY chapter_index ASC",
+            )?;
+            let mapped = stmt.query_map(params![scope_key], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, i64>(9)?,
+                    row.get::<_, i64>(10)?,
+                ))
+            })?;
+            let mut collected = Vec::new();
+            for item in mapped {
+                collected.push(item?);
+            }
+            collected
+        };
+
+        let mut chapters = Vec::with_capacity(raw_chapters.len());
+        for (
+            chapter_index,
+            external_id,
+            title,
+            summary,
+            file_paths_json,
+            hunk_refs_json,
+            risk_level,
+            risk_reasons_json,
+            checked_clear,
+            additions,
+            deletions,
+        ) in raw_chapters
+        {
+            chapters.push(ChapterRecord {
+                external_id: external_id.clone(),
+                chapter_index: u32::try_from(chapter_index).map_err(|_| {
+                    StoreError::Conversion(format!("chapter_index {chapter_index} negative"))
+                })?,
+                title,
+                summary,
+                file_paths: serde_json::from_str(&file_paths_json)?,
+                hunk_refs_json,
+                key_changes: fetch_key_changes(&conn, scope_key, &external_id)?,
+                risk_level,
+                risk_reasons: serde_json::from_str(&risk_reasons_json)?,
+                checked_clear,
+                additions: u64::try_from(additions).map_err(|_| {
+                    StoreError::Conversion(format!("additions {additions} negative"))
+                })?,
+                deletions: u64::try_from(deletions).map_err(|_| {
+                    StoreError::Conversion(format!("deletions {deletions} negative"))
+                })?,
+            });
+        }
+        Ok(Some(StoredRun { run, chapters }))
+    }
+
+    /// All stored scope keys, in ascending order.
+    pub fn list_scope_keys(&self) -> Result<Vec<String>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare("SELECT scope_key FROM runs ORDER BY scope_key ASC")?;
+        let mapped = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut keys = Vec::new();
+        for item in mapped {
+            keys.push(item?);
+        }
+        Ok(keys)
+    }
+
+    /// View state for a run. Returns [`StoreError::NotFound`] if the run is
+    /// absent; a present run with no stored view state yields the empty
+    /// default.
+    pub fn get_view_state(&self, scope_key: &str) -> Result<ViewState, StoreError> {
+        let conn = self.conn()?;
+        ensure_run_exists(&conn, scope_key)?;
+        let row = conn
+            .query_row(
+                "SELECT checked_key_change_ids_json, viewed_chapter_ids_json, \
+                 viewed_file_paths_json FROM view_state WHERE run_scope_key = ?1",
+                params![scope_key],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((checked, viewed_chapters, viewed_files)) = row else {
+            return Ok(ViewState::default());
+        };
+        Ok(ViewState {
+            checked_key_change_ids: serde_json::from_str(&checked)?,
+            viewed_chapter_ids: serde_json::from_str(&viewed_chapters)?,
+            viewed_file_paths: serde_json::from_str(&viewed_files)?,
+        })
+    }
+
+    /// Upsert the view state for a run. Setting the empty default clears
+    /// stored state. Returns [`StoreError::NotFound`] if the run is absent.
+    pub fn set_view_state(
+        &self,
+        scope_key: &str,
+        view_state: &ViewState,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn()?;
+        ensure_run_exists(&conn, scope_key)?;
+        conn.execute(
+            "INSERT INTO view_state (run_scope_key, checked_key_change_ids_json, \
+             viewed_chapter_ids_json, viewed_file_paths_json) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(run_scope_key) DO UPDATE SET \
+             checked_key_change_ids_json = excluded.checked_key_change_ids_json, \
+             viewed_chapter_ids_json = excluded.viewed_chapter_ids_json, \
+             viewed_file_paths_json = excluded.viewed_file_paths_json",
+            params![
+                scope_key,
+                serde_json::to_string(&view_state.checked_key_change_ids)?,
+                serde_json::to_string(&view_state.viewed_chapter_ids)?,
+                serde_json::to_string(&view_state.viewed_file_paths)?,
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+fn ensure_run_exists(conn: &Connection, scope_key: &str) -> Result<(), StoreError> {
+    let exists = conn
+        .query_row(
+            "SELECT 1 FROM runs WHERE scope_key = ?1",
+            params![scope_key],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(StoreError::NotFound {
+            scope_key: scope_key.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn fetch_key_changes(
+    conn: &Connection,
+    scope_key: &str,
+    chapter_external_id: &str,
+) -> Result<Vec<KeyChangeRecord>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT external_id, content, line_refs_json FROM key_changes \
+         WHERE run_scope_key = ?1 AND chapter_external_id = ?2 ORDER BY kc_index ASC",
+    )?;
+    let mapped = stmt.query_map(params![scope_key, chapter_external_id], |row| {
+        Ok(KeyChangeRecord {
+            external_id: row.get(0)?,
+            content: row.get(1)?,
+            line_refs_json: row.get(2)?,
+        })
+    })?;
+    let mut changes = Vec::new();
+    for item in mapped {
+        changes.push(item?);
+    }
+    Ok(changes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_db_path() -> PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        std::env::temp_dir().join(format!(
+            "openfox-store-test-{}-{}.sqlite",
+            std::process::id(),
+            n
+        ))
+    }
+
+    fn cleanup(path: &Path) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+        let _ = std::fs::remove_file(format!("{}-journal", path.display()));
+    }
+
+    fn committed_scope() -> ScopeTriple {
+        ScopeTriple {
+            kind: ScopeKind::Committed,
+            working_tree_ref: None,
+            base_sha: "aaa".to_owned(),
+            head_sha: "bbb".to_owned(),
+            merge_base_sha: "mmm".to_owned(),
+        }
+    }
+
+    fn sample_run(scope: ScopeTriple) -> RunRecord {
+        RunRecord {
+            scope,
+            repo_root: "/tmp/repo".to_owned(),
+            generated_at: "2026-01-01T00:00:00Z".to_owned(),
+            prologue_json: None,
+            findings_json: "[]".to_owned(),
+            files_json: "[]".to_owned(),
+            patch_sha256: "patchsha".to_owned(),
+            review_json: "{}".to_owned(),
+        }
+    }
+
+    fn sample_chapter(index: u32, external_id: &str) -> ChapterRecord {
+        ChapterRecord {
+            external_id: external_id.to_owned(),
+            chapter_index: index,
+            title: format!("Chapter {index}"),
+            summary: "summary".to_owned(),
+            file_paths: vec!["a.rs".to_owned()],
+            hunk_refs_json: "[]".to_owned(),
+            key_changes: vec![
+                KeyChangeRecord {
+                    external_id: format!("kc-{index}-0"),
+                    content: "first".to_owned(),
+                    line_refs_json: "[]".to_owned(),
+                },
+                KeyChangeRecord {
+                    external_id: format!("kc-{index}-1"),
+                    content: "second".to_owned(),
+                    line_refs_json: "[]".to_owned(),
+                },
+            ],
+            risk_level: Some("low".to_owned()),
+            risk_reasons: vec!["none".to_owned()],
+            checked_clear: None,
+            additions: 10,
+            deletions: 3,
+        }
+    }
+
+    #[test]
+    fn scope_key_canonical_strings() {
+        assert_eq!(scope_key(&committed_scope()), "committed:aaa:bbb:mmm");
+        assert_eq!(committed_scope().scope_key(), "committed:aaa:bbb:mmm");
+
+        let work = ScopeTriple {
+            kind: ScopeKind::Work,
+            working_tree_ref: Some("wt1".to_owned()),
+            ..committed_scope()
+        };
+        assert_eq!(scope_key(&work), "workingTree:wt1:aaa:bbb:mmm");
+
+        let staged = ScopeTriple {
+            kind: ScopeKind::Staged,
+            ..work.clone()
+        };
+        assert_eq!(scope_key(&staged), "workingTree:wt1:aaa:bbb:mmm");
+    }
+
+    #[test]
+    fn external_id_known_vectors() {
+        let scope = "committed:aaa:bbb:mmm";
+        assert_eq!(
+            chapter_external_id(scope, "chapter-1"),
+            "ca08b8171068c1be408a5dd3"
+        );
+        assert_eq!(
+            key_change_external_id(
+                scope,
+                "chapter-1",
+                "Is x ok?",
+                r#"[{"filePath":"a.rs","side":"additions","startLine":1,"endLine":2}]"#
+            ),
+            "b8806b8cc9de844741f7e54d"
+        );
+        assert_eq!(chapter_external_id(scope, "chapter-1").len(), 24);
+        assert_eq!(chapter_external_id("", "").len(), 24);
+    }
+
+    #[test]
+    fn insert_get_roundtrip_orders_chapters_and_key_changes() {
+        let path = temp_db_path();
+        cleanup(&path);
+        let store = Store::open(&path).expect("open");
+        let run = sample_run(committed_scope());
+        let chapters = vec![sample_chapter(1, "ext-1"), sample_chapter(0, "ext-0")];
+        let key = store.insert_run(&run, &chapters).expect("insert");
+        assert_eq!(key, "committed:aaa:bbb:mmm");
+
+        let stored = store.get_run(&key).expect("get").expect("present");
+        assert_eq!(stored.run, run);
+        assert_eq!(stored.chapters.len(), 2);
+        assert_eq!(stored.chapters[0].external_id, "ext-0");
+        assert_eq!(stored.chapters[1].external_id, "ext-1");
+        assert_eq!(stored.chapters[0].chapter_index, 0);
+        assert_eq!(stored.chapters[0].key_changes[0].content, "first");
+        assert_eq!(stored.chapters[0].key_changes[1].content, "second");
+        assert_eq!(stored.chapters[0].file_paths, vec!["a.rs".to_owned()]);
+        assert_eq!(stored.chapters[0].risk_level.as_deref(), Some("low"));
+        assert_eq!(store.list_scope_keys().expect("list"), vec![key]);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn idempotent_reshow_replaces_chapters() {
+        let path = temp_db_path();
+        cleanup(&path);
+        let store = Store::open(&path).expect("open");
+        let run = sample_run(committed_scope());
+        store
+            .insert_run(
+                &run,
+                &[sample_chapter(0, "ext-0"), sample_chapter(1, "ext-1")],
+            )
+            .expect("insert first");
+        store
+            .insert_run(&run, &[sample_chapter(0, "ext-0b")])
+            .expect("insert second");
+
+        let stored = store
+            .get_run("committed:aaa:bbb:mmm")
+            .expect("get")
+            .expect("present");
+        assert_eq!(stored.chapters.len(), 1);
+        assert_eq!(stored.chapters[0].external_id, "ext-0b");
+        assert_eq!(
+            store.list_scope_keys().expect("list"),
+            vec!["committed:aaa:bbb:mmm".to_owned()]
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn get_run_missing_is_none_and_view_state_not_found() {
+        let path = temp_db_path();
+        cleanup(&path);
+        let store = Store::open(&path).expect("open");
+        assert!(store.get_run("committed:no:no:no").expect("get").is_none());
+        let err = store
+            .get_view_state("committed:no:no:no")
+            .expect_err("missing run must error");
+        assert!(matches!(err, StoreError::NotFound { .. }));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn view_state_upsert_and_clear() {
+        let path = temp_db_path();
+        cleanup(&path);
+        let store = Store::open(&path).expect("open");
+        let run = sample_run(committed_scope());
+        let key = store
+            .insert_run(&run, &[sample_chapter(0, "ext-0")])
+            .expect("insert");
+
+        assert_eq!(
+            store.get_view_state(&key).expect("default"),
+            ViewState::default()
+        );
+
+        let state = ViewState {
+            checked_key_change_ids: vec!["kc-0".to_owned()],
+            viewed_chapter_ids: vec!["ext-0".to_owned()],
+            viewed_file_paths: vec!["a.rs".to_owned()],
+        };
+        store.set_view_state(&key, &state).expect("set");
+        assert_eq!(store.get_view_state(&key).expect("get"), state);
+
+        let updated = ViewState {
+            checked_key_change_ids: vec!["kc-1".to_owned()],
+            ..ViewState::default()
+        };
+        store.set_view_state(&key, &updated).expect("upsert");
+        assert_eq!(store.get_view_state(&key).expect("get"), updated);
+
+        store
+            .set_view_state(&key, &ViewState::default())
+            .expect("clear");
+        assert_eq!(
+            store.get_view_state(&key).expect("get"),
+            ViewState::default()
+        );
+        cleanup(&path);
+    }
+}

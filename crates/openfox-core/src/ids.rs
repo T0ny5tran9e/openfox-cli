@@ -7,6 +7,11 @@
 
 use sha2::{Digest, Sha256};
 
+/// Return the full lowercase hex SHA-256 digest (64 chars) of `data`.
+pub fn sha256_hex(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
 /// Derive a stable identifier from a prefix and ordered components.
 ///
 /// Each component is length-prefixed before hashing so that distinct component
@@ -24,7 +29,20 @@ pub fn stable_id(prefix: &str, parts: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::stable_id;
+    use super::{sha256_hex, stable_id};
+
+    #[test]
+    fn sha256_hex_matches_known_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(sha256_hex(b"abc").len(), 64);
+    }
 
     #[test]
     fn stable_id_is_deterministic_and_component_sensitive() {

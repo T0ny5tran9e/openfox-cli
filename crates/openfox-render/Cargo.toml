@@ -8,9 +8,10 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
-pulldown-cmark = { version = "0.13.6", default-features = false }
 openfox-diff = { path = "../openfox-diff" }
 openfox-schema = { path = "../openfox-schema" }
+serde = "1"
 serde_json = "1"
 sha2 = "0.10"
+similar = "2"
 thiserror = "2"

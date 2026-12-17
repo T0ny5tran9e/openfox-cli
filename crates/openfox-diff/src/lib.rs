@@ -20,11 +20,15 @@ mod ignore_filter;
 pub mod model;
 pub mod parse;
 pub mod patch;
+pub mod prep;
+pub mod scope;
 pub mod text_diff;
 
 pub use error::{DiffError, EXIT_CODE_GIT_DIFF};
 pub use git::resolve_ref;
 pub use model::{ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind};
+pub use prep::{format_prep, format_prep_snapshot};
+pub use scope::{ContentRef, ResolvedScope, ScopeKind, ScopeKindArg, content_refs, resolve_scope};
 pub use text_diff::diff_texts;
 
 use std::path::Path;
@@ -51,10 +55,7 @@ pub fn acquire(repo: &Path, base_ref: &str, head_ref: &str) -> Result<DiffSnapsh
         &git::numstat(repo, &base_sha, &head_sha)?,
         &git::patch(repo, &base_sha, &head_sha)?,
     )?;
-    let matcher = ignore_filter::build_matcher(repo)?;
-    for file in &mut files {
-        file.ignored = ignore_filter::is_ignored(&matcher, &file.path);
-    }
+    ignore_filter::mark_ignored(repo, &mut files)?;
     Ok(DiffSnapshot {
         base_sha,
         head_sha,

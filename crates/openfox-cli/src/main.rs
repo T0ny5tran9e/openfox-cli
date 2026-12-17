@@ -30,6 +30,8 @@ mod feedback_cmd;
 mod probes;
 mod provider_cmd;
 mod review_cmd;
+mod serve_cmd;
+mod show_cmd;
 
 /// Top-level CLI. `--json` is global so `openfox --json review` and
 /// `openfox review --json` both work. `--help`/`--version` and usage
@@ -58,6 +60,12 @@ enum Command {
     Diff(DiffArgs),
     /// Render a review document to a single HTML file.
     Render(RenderArgs),
+    /// Write the deterministic prep artifact for a diff scope (path only on stdout).
+    Prep(PrepArgs),
+    /// Validate agent chapters against a recomputed scope, store the run in SQLite, and export HTML.
+    Show(ShowArgs),
+    /// Serve a stored run over loopback HTTP (diffs recomputed per request).
+    Serve(ServeArgs),
     /// Validate or inspect captured feedback.
     Feedback(FeedbackArgs),
     /// Manage LLM providers.
@@ -166,6 +174,70 @@ struct RenderArgs {
     /// base/head SHAs, when no diff file resolves.
     #[arg(long, alias = "repo")]
     project: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct PrepArgs {
+    /// Repository worktree path. Default: current directory.
+    #[arg(long, alias = "project", default_value = ".")]
+    pub(crate) repo: PathBuf,
+    /// Diff scope: auto (dirty tree => work, else committed), committed,
+    /// work (vs merge-base incl. untracked), staged, or unstaged.
+    #[arg(long, value_parser = ["auto", "committed", "work", "staged", "unstaged"])]
+    pub(crate) scope: Option<String>,
+    /// Base git ref (scope-dependent; default: detected base ref).
+    #[arg(long)]
+    pub(crate) base: Option<String>,
+    /// Head git ref (committed scope; default: HEAD).
+    #[arg(long)]
+    pub(crate) head: Option<String>,
+    /// Extra instructions appended to the prep artifact (max 1000 chars;
+    /// combined with a contained repo-root `.stageinstructions` if present).
+    #[arg(long)]
+    pub(crate) instructions: Option<String>,
+    /// Output path for the prep artifact. Default:
+    /// `<repo>/.openfox/prep/<scope-hash>.txt`.
+    #[arg(long)]
+    pub(crate) out: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ShowArgs {
+    /// Agent-authored Review IR JSON (chapters/prologue/findings).
+    pub(crate) chapters: PathBuf,
+    /// Repository worktree path. Default: current directory.
+    #[arg(long, alias = "project", default_value = ".")]
+    pub(crate) repo: PathBuf,
+    /// Diff scope to recompute (repeat the exact `prep` scope). Default:
+    /// committed pair from the IR's base/head SHAs.
+    #[arg(long, value_parser = ["auto", "committed", "work", "staged", "unstaged"])]
+    pub(crate) scope: Option<String>,
+    /// Base git ref for the recomputed scope.
+    #[arg(long)]
+    pub(crate) base: Option<String>,
+    /// Head git ref for the recomputed scope.
+    #[arg(long)]
+    pub(crate) head: Option<String>,
+    /// Export the single-file HTML here. Default:
+    /// `<repo>/.openfox/review.html` (unless --no-export).
+    #[arg(long)]
+    pub(crate) export: Option<PathBuf>,
+    /// Store the run without exporting HTML.
+    #[arg(long)]
+    pub(crate) no_export: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ServeArgs {
+    /// Repository worktree path. Default: current directory.
+    #[arg(long, alias = "project", default_value = ".")]
+    pub(crate) repo: PathBuf,
+    /// Loopback port (0 = ephemeral; the URL is printed on stdout).
+    #[arg(long, default_value_t = 0)]
+    pub(crate) port: u16,
+    /// Scope key of the run to serve at `/`. Default: latest stored run.
+    #[arg(long)]
+    pub(crate) run: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -401,6 +473,9 @@ async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
         Command::Chapters(args) => run_review_cmd(args, true, None).await,
         Command::Chapter(args) => run_review_cmd(&args.review, true, Some(&args.id)).await,
         Command::Diff(args) => run_diff(args),
+        Command::Prep(args) => crate::show_cmd::run_prep(args),
+        Command::Show(args) => crate::show_cmd::run_show(args),
+        Command::Serve(args) => crate::serve_cmd::run_serve(args, cli.json),
         Command::Render(args) => {
             let quality = run_render(
                 &args.input,

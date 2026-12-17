@@ -255,14 +255,69 @@ fn sanitize_model_review_json(text: &str) -> String {
                             area,
                             &["type", "severity", "title", "description", "locations"],
                         );
+                        // Focus-area severity uses the stage vocabulary
+                        // (critical|high|medium|info), which differs from
+                        // finding severity (critical|warning|info); models
+                        // conflate them, so alias the finding words here.
+                        let normalized =
+                            area.get("severity")
+                                .and_then(Value::as_str)
+                                .and_then(|severity| {
+                                    match severity.to_ascii_lowercase().as_str() {
+                                        "error" | "err" | "critical" => Some("critical"),
+                                        "high" | "severe" => Some("high"),
+                                        "warning" | "warn" | "moderate" => Some("medium"),
+                                        "info" | "information" | "low" => Some("info"),
+                                        _ => None,
+                                    }
+                                });
+                        if let Some(severity) = normalized {
+                            area.insert("severity".to_owned(), Value::String(severity.to_owned()));
+                        }
                     }
                 }
+            }
+            if let Some(focus_areas) = prologue
+                .get_mut("focus_areas")
+                .and_then(Value::as_array_mut)
+            {
+                focus_areas.retain(|area| {
+                    let valid = |key: &str, allowed: &[&str]| {
+                        area.get(key).and_then(Value::as_str).is_some_and(|v| {
+                            allowed.contains(&v.trim().to_ascii_lowercase().as_str())
+                        })
+                    };
+                    valid(
+                        "type",
+                        &[
+                            "security",
+                            "breaking-change",
+                            "high-complexity",
+                            "data-integrity",
+                            "new-pattern",
+                            "architecture",
+                            "performance",
+                            "testing-gap",
+                        ],
+                    ) && valid("severity", &["critical", "high", "medium", "info"])
+                });
             }
             if let Some(complexity) = prologue
                 .get_mut("complexity")
                 .and_then(Value::as_object_mut)
             {
                 retain_only(complexity, &["level", "reasoning"]);
+            }
+            let complexity_valid = prologue
+                .get("complexity")
+                .and_then(|c| c.get("level"))
+                .and_then(Value::as_str)
+                .is_some_and(|l| {
+                    ["low", "medium", "high", "very-high"]
+                        .contains(&l.trim().to_ascii_lowercase().as_str())
+                });
+            if !complexity_valid {
+                prologue.remove("complexity");
             }
         }
     }
@@ -325,14 +380,35 @@ fn sanitize_model_review_json(text: &str) -> String {
                             .get_mut("line_refs")
                             .and_then(Value::as_array_mut)
                         {
-                            for line_ref in line_refs {
-                                if let Some(line_ref) = line_ref.as_object_mut() {
-                                    retain_only(
-                                        line_ref,
-                                        &["file_path", "side", "start_line", "end_line"],
-                                    );
+                            line_refs.retain_mut(|line_ref| {
+                                let Some(line_ref) = line_ref.as_object_mut() else {
+                                    return false;
+                                };
+                                retain_only(
+                                    line_ref,
+                                    &["file_path", "side", "start_line", "end_line"],
+                                );
+                                let side =
+                                    line_ref.get("side").and_then(Value::as_str).map(|s| {
+                                        match s.trim().to_ascii_lowercase().as_str() {
+                                            "additions" | "addition" | "right" | "added"
+                                            | "new" => Some("additions"),
+                                            "deletions" | "deletion" | "left" | "deleted"
+                                            | "old" => Some("deletions"),
+                                            _ => None,
+                                        }
+                                    });
+                                match side {
+                                    Some(Some(side)) => {
+                                        line_ref.insert(
+                                            "side".to_owned(),
+                                            Value::String(side.to_owned()),
+                                        );
+                                        true
+                                    }
+                                    _ => false,
                                 }
-                            }
+                            });
                         }
                     }
                 }
@@ -349,6 +425,8 @@ fn sanitize_model_review_json(text: &str) -> String {
                 .map(str::to_owned);
             if let Some(risk) = normalized_risk {
                 chapter.insert("risk".to_owned(), Value::String(risk));
+            } else if chapter.contains_key("risk") {
+                chapter.remove("risk");
             }
         }
     }
@@ -382,9 +460,9 @@ fn sanitize_model_review_json(text: &str) -> String {
                         .get("severity")
                         .and_then(Value::as_str)
                         .and_then(|severity| match severity.to_ascii_lowercase().as_str() {
-                            "error" | "err" | "critical" => Some("critical"),
-                            "warn" | "warning" => Some("warning"),
-                            "info" | "information" => Some("info"),
+                            "error" | "err" | "critical" | "high" => Some("critical"),
+                            "warn" | "warning" | "medium" => Some("warning"),
+                            "info" | "information" | "low" => Some("info"),
                             _ => None,
                         });
                 if let Some(severity) = normalized {

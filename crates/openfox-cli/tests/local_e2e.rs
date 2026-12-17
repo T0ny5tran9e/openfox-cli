@@ -520,7 +520,7 @@ fn dummy_project_local_review_end_to_end() {
     let html_text =
         fs::read_to_string(&html).unwrap_or_else(|e| panic!("html readable: {e}\n{}", show(&o)));
     assert!(
-        html_text.contains("id=\"diff-data\""),
+        html_text.contains("id=\"run-data\""),
         "render embeds the sibling diff.json sidecar:\n{}",
         show(&o)
     );
