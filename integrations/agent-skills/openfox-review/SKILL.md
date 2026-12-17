@@ -27,6 +27,8 @@ plugin, or extension API.
 
 ## 🔎 Inspect the diff
 
+0. Confirm you are inside a git work tree: `git rev-parse --is-inside-work-tree` must
+   print `true`. Otherwise fail closed (see Safety rules) and emit nothing.
 1. Determine the base and head revisions from the caller-supplied context (for example a
    base ref/sha and a head ref/sha). If the caller gave explicit SHAs, preserve them exactly
    in `base_sha` and `head_sha`.
@@ -68,9 +70,11 @@ plugin, or extension API.
   Each carries `content` (one sentence) and `line_refs`
   (`{"file_path", "side": "additions"|"deletions", "start_line", "end_line"}`) naming one
   tight range inside the chapter's hunks on that side. A substantive chapter (at least 20
-  changed lines or at least 3 files) with no finding and no key change must instead set
-  `checked_clear` to a short attestation of what you checked and found clear — silence
-  reads as not reviewed.
+  changed lines across non-ignored files, or at least 3 non-ignored files) MUST carry at
+  least one linked finding (in `finding_ids`) or at least one `key_changes` entry with
+  non-empty `line_refs`; `checked_clear` is an optional note only and does NOT satisfy
+  this floor — downstream `openfox show` recomputes it after sanitize and forces
+  degraded exit 6 when a substantive chapter has neither. Chapters over ignored files only are never substantive (zero-hunk non-ignored files still count toward the 3-file test; only the synthetic Other chapter is exempt).
 
 ## 📝 Write the summary: prologue and risk context
 
@@ -147,11 +151,57 @@ Top-level fields (no others; unknown fields are rejected):
   chapter's `finding_ids`, and every chapter `finding_id` resolves to a finding
 - `quality`: `{"status": "full", "warnings": []}` (the pipeline recomputes the tier)
 
+Output shape — every field, exactly as nested (placeholder values only; never emit
+them):
+
+```json
+{
+  "schema_version": "2",
+  "review_id": "x",
+  "repository": {"owner": "", "name": "local", "id": 0},
+  "pull_request": {"number": 0, "url": ""},
+  "base_sha": "x",
+  "head_sha": "x",
+  "generated_at": "x",
+  "summary": {
+    "title": "x",
+    "prologue": {
+      "motivation": null,
+      "root_cause": null,
+      "outcome": "x",
+      "diagram": null,
+      "key_changes": [{"summary": "x", "description": "x"}],
+      "focus_areas": [{"type": "security", "severity": "info", "title": "x",
+        "description": "x", "locations": ["x"]}],
+      "complexity": {"level": "low", "reasoning": "x"}
+    },
+    "risk_context": "x"
+  },
+  "chapters": [{
+    "id": "x", "title": "x", "summary": "x", "file_paths": ["x"],
+    "hunk_refs": [{"file_path": "x", "old_start": 0}],
+    "key_changes": [{"content": "x", "line_refs": [
+      {"file_path": "x", "side": "additions", "start_line": 1, "end_line": 1}]}],
+    "risk": "low", "risk_reasons": ["x"], "finding_ids": ["x"],
+    "checked_clear": null
+  }],
+  "files": [{"path": "x", "status": "modified", "additions": 0, "deletions": 0}],
+  "findings": [{
+    "id": "x", "severity": "warning", "title": "x", "body": "x",
+    "file_path": "x", "start_line": 1, "end_line": 1, "side": "RIGHT",
+    "confidence": 0.5, "evidence": ["x"]
+  }],
+  "quality": {"status": "full", "warnings": []}
+}
+```
+
+Downstream `openfox show` applies the same `checked_clear` floor described above.
+
 Do not add fields, rename fields, or change types to "improve" the shape. Do not copy
-identity values from caller context. Stamp the local zeroed defaults from `docs/spec.md`
-(Review IR and local identity defaults): `repository.owner` is the empty string,
-`repository.name` is `local`, `repository.id` is `0`, `pull_request.number` is `0`, and
-`pull_request.url` is the empty string. Never invent a real-looking repository or pull
+identity values from caller context. Stamp the local zeroed defaults:
+`repository.owner` is the empty string, `repository.name` is `local`,
+`repository.id` is `0`, `pull_request.number` is `0`, and `pull_request.url` is the
+empty string. Never invent a real-looking repository or pull
 request identity.
 
 ## ✅ Validate before emitting

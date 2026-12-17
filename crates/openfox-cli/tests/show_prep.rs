@@ -71,6 +71,37 @@ fn make_repo() -> (PathBuf, String, String) {
     (dir, base, head)
 }
 
+/// Repo whose feat branch changes 20 of 25 lines in file.rs (one hunk,
+/// churn 40): a single-file substantive chapter per the D1 floor.
+fn make_big_repo() -> (PathBuf, String, String) {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir =
+        std::env::temp_dir().join(format!("openfox-show-big-test-{}-{n}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("repo dir");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    let base_content: String = (1..=25).map(|i| format!("line{i:02}\n")).collect();
+    fs::write(dir.join("file.rs"), base_content).expect("base file.rs");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "base"]);
+    let base = git(&dir, &["rev-parse", "HEAD"]);
+    git(&dir, &["checkout", "-q", "-b", "feat"]);
+    let feat_content: String = (1..=25)
+        .map(|i| {
+            if i <= 20 {
+                format!("CHANGED{i:02}\n")
+            } else {
+                format!("line{i:02}\n")
+            }
+        })
+        .collect();
+    fs::write(dir.join("file.rs"), feat_content).expect("feat file.rs");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "feat: change 20 lines"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    (dir, base, head)
+}
+
 fn agent_output(base: &str, head: &str, hunk_refs_json: &str, extra_kc_refs: &str) -> String {
     format!(
         r##"{{
@@ -259,6 +290,96 @@ fn show_success_sanitizes_stores_and_exports_with_other_chapter() {
     assert!(bad.contains("400"), "view-state bogus id must 400:\n{bad}");
     child.kill().expect("kill serve");
     let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_degrades_when_substantive_chapter_only_checked_clear() {
+    let (dir, base, head) = make_big_repo();
+    let input = dir.join("agent.json");
+    let big_output = format!(
+        r##"{{
+  "schema_version": "2",
+  "review_id": "review_showbig1",
+  "repository": {{ "owner": "", "name": "local", "id": 0 }},
+  "pull_request": {{ "number": 0, "url": "" }},
+  "base_sha": "{base}",
+  "head_sha": "{head}",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "summary": {{
+    "title": "Show big test review",
+    "prologue": {{ "outcome": "20 lines changed", "motivation": null, "root_cause": null, "diagram": null, "key_changes": [], "focus_areas": [], "complexity": null }},
+    "risk_context": "larger change"
+  }},
+  "chapters": [{{
+    "id": "chapter-1",
+    "title": "Change 20 lines",
+    "summary": "summary of the big change",
+    "file_paths": ["file.rs"],
+    "hunk_refs": [{{ "file_path": "file.rs", "old_start": 1 }}],
+    "key_changes": [],
+    "risk": "low",
+    "risk_reasons": ["trivial"],
+    "finding_ids": [],
+    "checked_clear": "Checked the changed lines and found them clear."
+  }}],
+  "files": [
+    {{ "path": "file.rs", "status": "modified", "additions": 20, "deletions": 20 }}
+  ],
+  "findings": [],
+  "quality": {{ "status": "full", "warnings": [] }}
+}}"##
+    );
+    fs::write(&input, big_output).expect("agent output");
+    let out = run(&[
+        "--json",
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(
+        code(&out),
+        6,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    assert_eq!(json["status"], "degraded", "json: {json}");
+    assert_eq!(json["code"], 6, "json: {json}");
+    assert_eq!(json["error"], "degraded_quality", "json: {json}");
+    assert_eq!(json["quality"]["status"], "degraded", "json: {json}");
+    let warnings = json["quality"]["warnings"]
+        .as_array()
+        .expect("quality warnings array");
+    assert!(
+        warnings.iter().any(|warning| {
+            warning
+                .as_str()
+                .is_some_and(|text| text.contains("chapter-1") && text.contains("substantive"))
+        }),
+        "warnings: {warnings:?}"
+    );
+    assert_eq!(json["chapters"], 1, "json: {json}");
+    assert_eq!(json["dropped_refs"], 0, "json: {json}");
+    assert_eq!(json["dropped_key_changes"], 0, "json: {json}");
+    assert_eq!(json["synthetic_other"], false, "json: {json}");
+    assert!(
+        json["scope_key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty()),
+        "json: {json}"
+    );
+    assert!(json["export"].is_string(), "json: {json}");
+    assert!(json["store"].is_string(), "json: {json}");
+    let db = dir.join(".openfox").join("openfox.sqlite");
+    assert!(
+        db.exists() && fs::metadata(&db).expect("db meta").len() > 0,
+        "store written"
+    );
+    let html_path = dir.join(".openfox").join("review.html");
+    assert!(html_path.exists(), "export still written on degraded");
     let _ = fs::remove_dir_all(&dir);
 }
 

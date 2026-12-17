@@ -36,7 +36,7 @@ The following are explicitly out. A v1 build must not add them back through flag
 
 ## 🧭 Modes of operation
 
-OpenFox v1 has two modes. Both modes target the same review document and the same local files. They differ in who runs the agent and in validation: Mode B validates through the review pipeline (identity, inventory, coverage, findings, computed quality); Mode A validates through `openfox show` (coverage, sanitize, unescape, synthetic Other — not identity/inventory/finding checks, and quality is taken from the agent IR as authored).
+OpenFox v1 has two modes. Both modes target the same review document and the same local files. They differ in who runs the agent and in validation: Mode B validates through the review pipeline (identity, inventory, coverage, findings, computed quality); Mode A validates through `openfox show` (coverage, sanitize, unescape, synthetic Other — not identity/inventory/finding checks, and quality is taken from the agent IR as authored except `show`'s downward-only floor override: authored `full` becomes `degraded` with appended warnings, authored `degraded` is never upgraded).
 
 ### Mode A: agent-native inside an OpenCode session
 
@@ -199,7 +199,7 @@ Chapters tell a story arc (foundation first, then core changes, then integration
 | `key_changes` | List of `{content, line_refs}` reviewer questions, each with `{file_path, side, start_line, end_line}` line references where `side` is `additions` or `deletions` |
 | `risk` | Optional closed level `low`, `medium`, or `high`, phrased as the consequence if the chapter is missed |
 | `risk_reasons` | Free-form strings giving the reasons behind `risk`. Model-authored, not machine-validated |
-| `checked_clear` | Optional attestation of what was checked and found clear, for a substantive chapter with nothing to flag |
+| `checked_clear` | Optional note attesting what was checked and found clear. Note only: it does not satisfy the quality floor (ADR-0015) |
 
 Every changed file must appear in at least one chapter `file_paths` (hard tier). Every non-ignored hunk MUST be referenced exactly once by some chapter `hunk_refs` (hard tier, ADR-0014).
 
@@ -222,12 +222,12 @@ Validation has two tiers:
 
 Quality floor warnings are emitted when:
 
-- a substantive chapter (at least 20 changed lines across its files, or at least 3 files) has no linked finding, no key-change question, and no non-blank `checked_clear` attestation,
+- a substantive chapter (at least 20 changed lines across distinct non-ignored files, or at least 3 distinct non-ignored files) has no linked finding and no key-change question with a surviving line ref (a `checked_clear` note alone does not satisfy the floor, ADR-0015),
 - the review has no findings and no chapter key changes anywhere.
 
 Ignored files are excluded from substantive churn and file counts and from hunk coverage by design, because the prep artifact withholds their hunks (they are listed inventory-only), so a chapter over ignored files alone cannot become substantive and ignored hunks never fail coverage; `show` synthesizes their Other-changes refs instead.
 
-In Mode B the pipeline overwrites any model-supplied `quality` with the computed tier. The prompt skeleton emits `{"status": "full", "warnings": []}` and the pipeline replaces it, so the model value is never trusted. (`show` in Mode A does not recompute quality; the agent-authored value, normally `full`, is carried into the store and export.) There is no repair-prompt loop in this pass: a hard-tier failure is final for that run, and a quality-tier shortfall is reported, not retried (see ADR-0010 in `docs/decisions.md`).
+In Mode B the pipeline overwrites any model-supplied `quality` with the computed tier. The prompt skeleton emits `{"status": "full", "warnings": []}` and the pipeline replaces it, so the model value is never trusted. (`show` in Mode A trusts the authored value except for the floor: it recomputes the substantive-chapter floor after sanitize and forces `degraded` when a substantive authored chapter has neither a linked finding nor a surviving key change, the synthetic Other chapter exempt; see ADR-0015.) There is no repair-prompt loop in this pass: a hard-tier failure is final for that run, and a quality-tier shortfall is reported, not retried (see ADR-0010 in `docs/decisions.md`).
 
 ### Diff persistence and render resolution
 
@@ -368,7 +368,7 @@ Exit codes are part of the agent contract. Human output and `--json` output shar
 | `8` | Stale feedback: wrong generation or head SHA |
 | `9` | Security refusal, such as credential-shaped render input |
 
-NDJSON parse/empty/provider failure -> 3 (provider class); assembled-text IR schema failure -> 4. Exit `6` is reported after outputs are written: in human mode a warning goes to stderr. For file-output `review`/`chapters` and degraded `render`, `--json` carries the standard outcome keys plus the full `quality` report with `"error": "degraded_quality"`; stdout `review` with `--json` instead emits the IR itself as the single JSON object, with no outcome keys, and still exits `6`. Exit `6` paths include degraded `review`, `chapters`, `show`, and `render` runs. Store and serve failures (database open, bind) are general failures (exit `1`).
+NDJSON parse/empty/provider failure -> 3 (provider class); assembled-text IR schema failure -> 4. Exit `6` is reported after outputs are written: in human mode a warning goes to stderr. For file-output `review`/`chapters` and degraded `render`, `--json` carries the standard outcome keys plus the full `quality` report with `"error": "degraded_quality"`; stdout `review` with `--json` instead emits the IR itself as the single JSON object, with no outcome keys, and still exits `6`. Exit `6` paths include degraded `review`, `chapters`, `show`, and `render` runs. Degraded `show` `--json` carries the standard keys plus `quality`, `scope_key`, `chapters`, `dropped_refs`, `dropped_key_changes`, `synthetic_other`, `export`, and `store`. Store and serve failures (database open, bind) are general failures (exit `1`).
 
 Codes for deployment and hosted API failures do not exist in v1, because those features do not exist in v1.
 
@@ -395,7 +395,7 @@ v1 is done when all of the following hold:
 - Quality tiers hold: hard-tier failures exit `4` with no artifact (including dangling `hunk_refs`), quality-tier shortfalls emit degraded IR and exit `6` after outputs, and the pipeline output `quality` overwrites the model-supplied value. No repair-prompt loop ships in this pass.
 - Diff persistence holds: `chapters` and `chapter` write `.openfox/review.json` plus the `diff.json` sidecar by default, file-output `review` writes the IR plus a sibling `diff.json` (stdout `review` writes no sidecar), `render` resolves `--diff` over sibling sidecar over `--project` re-acquisition over no diff, and the embedded diff in the HTML is the source of truth.
 - `.openfoxignore` marking holds: defaults layered under the repo-root file mark files `ignored` in the snapshot, `diff --json`, and sidecar without dropping them.
-- The single-file template holds: Rust injects tokens into the fixed template-v2 asset (CSP meta, escaped title, noscript stub, and one `#run-data` JSON block) with the transformed IR plus raw IR under `ir` as the source of truth, and the template renderer builds the page from that block, re-rendering through `window.__openfoxRender()` when the block changes. Prose Markdown renders in the browser through the template's escape-first subset (paragraphs, inline code, strong/em, https links), raw HTML stays visible text, and Mermaid diagrams render client-side from the conditionally injected vendored bundle (pre-source fallback); the diff is generated Pierre-style split HTML with a raw-diff route. The theme is dark-only, and without JavaScript only the noscript stub (title, chapter titles, prologue outcome) is readable. Syntax highlighting remains deferred; pre-rendered SVG is supported by the template when supplied in data but is not produced by our generator (ADR-0014).
+- The single-file template holds: Rust injects tokens into the fixed template-v2 asset (CSP meta, escaped title, noscript stub, and one `#run-data` JSON block) with the transformed IR plus raw IR under `ir` as the source of truth, and the template renderer builds the page from that block, re-rendering through `window.__openfoxRender()` when the block changes. Prose Markdown renders in the browser through the template's escape-first subset (paragraphs, inline code, strong/em, https links), raw HTML stays visible text, and Mermaid diagrams render client-side from the conditionally injected vendored bundle (pre-source fallback); the diff is generated Pierre-style split HTML with a raw-diff route. The theme is dark-only, and without JavaScript only the noscript stub (title, chapter titles, prologue outcome) is readable. Diff highlighting is a hand-rolled line-local tokenizer (no highlighting dependency); pre-rendered SVG is supported by the template when supplied in data but is not produced by our generator (ADR-0014/0015). Context beyond 3 kept lines per side collapses behind expand separators (middle runs keep 3 per side, so only runs over 6 hide lines; hidden rows stay in the DOM and are revealed one-way by template JS); raw-diff `patch_text` stays uncollapsed.
 - Guided-review test coverage in `docs/testing.md` passes at the final gate (schema migration and enums, quality tiers, dangling hunk refs, render goldens and Markdown XSS corpus, sidecar and render resolution): cargo workspace 176 passed and browser suite 33/33 (2026-12-16).
 
 [^opencode-cli]: [OpenCode CLI documentation](https://opencode.ai/docs/cli/)
