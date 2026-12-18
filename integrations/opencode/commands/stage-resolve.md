@@ -131,7 +131,8 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    or prose-clear chapters — most single-layer chapters should NOT have a diagram, but
    if the chapter spans 3+ files across layers/components (e.g. service -> page ->
    component -> formatting util), a diagram is expected unless the prose clearly
-   suffices); `file_paths`;
+   suffices — Bad: "Adds X, updates Y, and documents Z." (changelog list); Good:
+   impact-first causal sentence); `file_paths`;
    `hunk_refs`; `key_changes`; `risk` (`"low"`, `"medium"`, or
    `"high"` — the consequence if a reviewer missed a problem in this chapter, not a guess
    that the code is buggy); `risk_reasons` (short plain-English strings); `finding_ids`.
@@ -157,10 +158,15 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    or would 30 minutes be safer?" / "Does this new index cover the query patterns the
    team actually uses in production?" Bad: "Check that the auth logic is correct."
    (vague, verifiable by reading) / "The function now handles errors." (changelog item,
-   not a question) / "Make sure the tests pass." (CI catches this). A question must
+   not a question) / "Make sure the tests pass." (CI catches this) / "Does the
+   docs adequately document X?" (docs-adequacy: verifiable by reading the docs,
+   not a judgment call). A question must
    rest on evidence in the diff and name a real decision (default, threshold,
    compatibility); do not ask about external-system semantics the diff cannot
-   evidence — verify from code or drop the question. A declarative
+   evidence — verify from code or drop the question. One decision, one question:
+   if the same default/decision spans chapters, ask once in the chapter that
+   owns the decision (where the default is set) and cross-reference it in the
+   other chapter's summary instead of re-asking. A declarative
    `content` (e.g. describing what the code now does) is invalid even if true; if no
    genuine judgment-call question exists, satisfy the substantive floor with a linked
    finding, not a fabricated key change. A substantive chapter (at least 20 changed lines
@@ -208,7 +214,14 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    rendered as code under the finding, so quote verbatim — do not paraphrase evidence you
    did not read. A behavior break (new code throws where the old silently coerced, a
    default silently changes what users see) is a `warning`/`info` finding with quoted
-   evidence AND, when product intent is genuinely open, also a key-change question. Pure
+   evidence AND, when product intent is genuinely open, also a key-change question.
+   Certainty rule: quoted-and-traced (you can quote the diff line showing the
+   problem) = finding/defect; pattern-match without a shown failure = question;
+   no quotable line = drop it. Worked pair: ✓ new code throws on input the old
+   code silently coerced → `warning` finding quoting the throw line, stating
+   old-vs-new behavior (+ key-change question only if intent genuinely open);
+   ✗ question-only "should this throw?" with no finding when the throw line is
+   quotable. Pure
    judgment calls with no defect are key changes only, not findings. Do not file findings
    for style. Do not re-report defects the current diff has genuinely fixed.
 5. **Validate before writing (pre-write self-check).** Confirm the files array lists every
@@ -221,7 +234,9 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    unique, severities stay in the closed set, the identity fields hold the local zeroed
 defaults above, and every substantive chapter carries at least one linked finding or at
 least one key-change question (`checked_clear` is note-only, `null` in the skeleton, and
-does NOT satisfy the floor). Fix any failure before writing the file.
+does NOT satisfy the floor), every behavior break carries a finding with quoted
+evidence (not question-only), and no decision is asked twice across chapters
+(one question per decision, in the chapter that owns it). Fix any failure before writing the file.
 6. **Write the agent-output JSON and hand it to `openfox show`.** Write exactly one
    canonical JSON object with schema_version "2" and the fields review_id, repository,
    pull_request, base_sha, head_sha, generated_at, summary, chapters, files, findings, and
@@ -244,9 +259,16 @@ does NOT satisfy the floor). Fix any failure before writing the file.
    reporting: start `openfox serve` in the background, curl the chapters endpoint
    (`/api/runs/<scope_key>/chapters`) and confirm HTTP 200 and your chapter titles, then
    stop the server. Report the URL you verified. (Scope key is in show's stdout line.)
+   `openfox serve` startup prints `chapters:` and `api chapters:` URL lines —
+   verify against the printed chapters URL. Background servers started from some
+   shells are killed on shell exit — confirm the process persists (curl
+   succeeds) before concluding, using setsid/nohup or tmux when needed.
    Exit code 6 means
    degraded quality (outputs still written): tighten the content and re-show, or report
-   the degradation. Report only the written paths and the show result in your reply.
+   the degradation. A key change added to satisfy the floor must meet the same
+   bar (named decision + diff evidence); if none exists, report the degradation
+   rather than fabricating one (exit 6 still writes outputs). Report only the
+   written paths and the show result in your reply.
 
 ## 🛡️ Safety rules
 
