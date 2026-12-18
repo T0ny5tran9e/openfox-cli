@@ -192,7 +192,7 @@
   [data-column-number]:is([data-indicators="bars"] [data-line-type="change-deletion"], [data-indicators="bars"] [data-line-type="change-addition"])::before { content: ""; user-select: none; contain: strict; width: 4px; height: 100%; display: block; position: absolute; top: 0px; left: 0px; }
   [data-column-number]:is([data-indicators="bars"] [data-line-type="change-deletion"])::before { background-image: linear-gradient(0deg, var(--diffs-bg-deletion) 50%, var(--diffs-deletion-base) 50%); background-repeat: repeat; background-size: calc(1lh / round(1lh / 2px)) calc(1lh / round(1lh / 2px)); }
   [data-column-number]:is([data-indicators="bars"] [data-line-type="change-addition"])::before { background-color: var(--diffs-addition-base); }
-  [data-overflow="wrap"] [data-line], [data-overflow="wrap"] [data-annotation-content] { white-space: pre-wrap; word-break: break-word; }
+  [data-overflow="wrap"] [data-line], [data-overflow="wrap"] [data-annotation-content] { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
   [data-overflow="scroll"] [data-line] { white-space: pre; min-height: 1lh; }
   [data-column-number] { box-sizing: content-box; text-align: right; user-select: none; color: var(--diffs-fg-number); padding-left: 2ch; }
   [data-line-number-content] { min-width: var(--diffs-min-number-column-width,var(--diffs-min-number-column-width-default,3ch)); z-index: 1; display: inline-block; position: relative; }
@@ -498,6 +498,9 @@ diffs-container{
   --diffs-gap-fallback:6px;
 }
 diffs-container [data-line]{font-size:12px}
+diffs-container [data-overflow="wrap"]{--diffs-code-grid:var(--diffs-grid-number-column-width) minmax(0,1fr)}
+diffs-container [data-overflow="wrap"] [data-line]{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+diffs-container [data-overflow="wrap"] [data-line] span{overflow-wrap:anywhere}
 diffs-container [data-column-number],diffs-container [data-gutter-buffer]{font-size:11px}
 diffs-container [data-collapsed-group][hidden],diffs-container [data-expand-index][hidden]{display:none!important}
 diffs-container .tok-k{color:#FF678D}
@@ -885,6 +888,15 @@ function render(data){
       +'<div class="chmeta-row">'+riskBtn(c.riskLevel,c.riskReasons||[])
       +'<span class="stats">'+statsMono(c.additions,c.deletions)+'</span></div></div>';
     html+='<div class="chscroll">';
+    html+=mdParagraphs((c.mermaid||c.diagramHtml)?(c.summary||"").replace(/```mermaid[\s\S]*?```/g,""):(c.summary||""));
+    if(c.diagramHtml){
+      var dgHtml=String(c.diagramHtml).replace(/mermaid-diagram-\d+/g,"mermaid-diagram-ch"+c.number);
+      html+='<div class="diagrambox" style="margin-bottom:13px"><div class="tpl-diagram-svg">'+dgHtml+'</div>'
+        +'<button type="button" class="tpl-diagram-open" aria-label="View full diagram"><span>view full diagram</span></button></div>';
+    } else if(c.mermaid){
+      html+='<div class="diagrambox tpl-mermaid" style="margin-bottom:13px"><div class="tpl-diagram-svg"><pre style="margin:9px 0;padding:8px;border:1px solid var(--bd);background:var(--bg0);overflow:auto;font-size:11px;color:var(--fg1)">'+esc(c.mermaid)+'</pre></div>'
+        +'<button type="button" class="tpl-diagram-open" aria-label="View full diagram"><span>view full diagram</span></button></div>';
+    }
     if(c.keyChanges&&c.keyChanges.length){
       html+='<div style="margin-bottom:13px"><div class="sectionhead"><h2>what to review</h2><span class="meta">'+c.keyChanges.length+'</span></div><ul class="kc-list">';
       c.keyChanges.forEach(function(k,kidx){
@@ -895,15 +907,6 @@ function render(data){
       });
       html+='</ul></div>';
     }
-    if(c.diagramHtml){
-      var dgHtml=String(c.diagramHtml).replace(/mermaid-diagram-\d+/g,"mermaid-diagram-ch"+c.number);
-      html+='<div class="diagrambox" style="margin-bottom:13px"><div class="tpl-diagram-svg">'+dgHtml+'</div>'
-        +'<button type="button" class="tpl-diagram-open" aria-label="View full diagram"><span>view full diagram</span></button></div>';
-    } else if(c.mermaid){
-      html+='<div class="diagrambox tpl-mermaid" style="margin-bottom:13px"><div class="tpl-diagram-svg"><pre style="margin:9px 0;padding:8px;border:1px solid var(--bd);background:var(--bg0);overflow:auto;font-size:11px;color:var(--fg1)">'+esc(c.mermaid)+'</pre></div>'
-        +'<button type="button" class="tpl-diagram-open" aria-label="View full diagram"><span>view full diagram</span></button></div>';
-    }
-    html+=mdParagraphs(c.summary||"");
     html+='</div>';
     html+='<div class="chfiles"><div class="sectionhead"><h3>Files <span class="meta">('+chFiles.length+')</span></h3></div>'
       +filterRow("filter chapter files…")
@@ -1013,16 +1016,48 @@ function initInteractions(){
       var group=sep.getAttribute("data-expand-index");
       var container=btn.closest("diffs-container");
       if(group==null||!container) return;
-      var hiddenRows=container.querySelectorAll('[data-collapsed-group="'+group+'"]');
+      var hiddenRows=[];
+      container.querySelectorAll('[data-collapsed-group="'+group+'"]').forEach(function(r){ if(r.hidden) hiddenRows.push(r); });
       if(!hiddenRows.length) return;
       var label=sep.querySelector("[data-unmodified-lines]");
-      var n=label?parseInt(label.textContent,10):0;
-      hiddenRows.forEach(function(r){ r.hidden=false; });
-      container.querySelectorAll('[data-expand-index="'+group+'"]').forEach(function(s){ s.hidden=true; });
+      var parsed=label?parseInt(label.textContent,10):0;
+      var hasLineIds=hiddenRows.some(function(r){ return r.getAttribute("data-collapsed-line"); });
+      var revealedCount;
+      var remaining;
+      if(hasLineIds){
+        var byLine={};
+        var keys=[];
+        hiddenRows.forEach(function(r){
+          var key=r.getAttribute("data-collapsed-line");
+          if(!key) return;
+          if(!byLine[key]){ byLine[key]=[]; keys.push(key); }
+          byLine[key].push(r);
+        });
+        keys.sort(function(a,b){
+          return parseInt(a.split(":")[1],10)-parseInt(b.split(":")[1],10);
+        });
+        var toReveal=keys.slice(0,20);
+        toReveal.forEach(function(key){ byLine[key].forEach(function(r){ r.hidden=false; }); });
+        revealedCount=toReveal.length;
+        remaining=keys.length-revealedCount;
+      } else {
+        hiddenRows.forEach(function(r){ r.hidden=false; });
+        revealedCount=isNaN(parsed)?0:parsed;
+        remaining=0;
+      }
+      var separators=container.querySelectorAll('[data-expand-index="'+group+'"]');
+      if(remaining>0){
+        separators.forEach(function(s){
+          var lab=s.querySelector("[data-unmodified-lines]");
+          if(lab) lab.textContent=remaining+" unmodified lines";
+        });
+      } else {
+        separators.forEach(function(s){ s.hidden=true; });
+      }
       var code=container.querySelector("[data-code]");
       if(code&&code.getAttribute("data-row-span")){
         var cur=parseInt(code.getAttribute("data-row-span"),10);
-        var delta=n-1;
+        var delta=revealedCount-(remaining>0?0:1);
         if(delta>0&&!isNaN(cur)){
           var next=cur+delta;
           code.setAttribute("data-row-span",String(next));

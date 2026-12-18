@@ -4,10 +4,11 @@
 //! `format-diff.ts`; paths keep snapshot (Git) order and are never
 //! re-sorted, so determinism comes from Git itself.
 //!
-//! Two deliberate deviations from Stage, both documented at their sites:
-//! ignored files get their own inventory section (Stage omits them), and
+//! Three deliberate deviations from Stage, all documented at their sites:
+//! ignored files get their own inventory section (Stage omits them),
 //! binary files get a `[binary]` marker (Stage emits nothing for them
-//! because its parser yields no hunks).
+//! because its parser yields no hunks), and per-file headers carry
+//! `+A/-D` counts (Stage headers carry no counts).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -48,9 +49,11 @@ fn hunk_header(hunk: &Hunk) -> String {
 
 fn file_header(file: &ChangedFile, old_start: u32) -> String {
     format!(
-        "=== File: {} ({}) | filePath: \"{}\", oldStart: {} ===",
+        "=== File: {} ({}) +{}/-{} | filePath: \"{}\", oldStart: {} ===",
         file.path,
         file.status.as_str(),
+        file.additions,
+        file.deletions,
         file.path,
         old_start
     )

@@ -142,10 +142,12 @@ pub fn build_prompt(
          ([{\"file_path\", \"side\": \"additions\"|\"deletions\", \"start_line\", \"end_line\"}]).\n\
          - QUALITY FLOOR (disclosed, checked after generation): a substantive chapter (at \
          least 20 changed lines across its files, or at least 3 files) needs at least one \
-         linked finding or at least one key-change question; \"checked_clear\" is an \
-         optional note only and does not satisfy the floor; a review with no findings and \
+         linked finding or at least one key-change question; \"checked_clear\" may record \
+         what you checked on non-substantive or ignored chapters but never substitutes \
+         for a finding or key-change question on a substantive chapter (it is an \
+         optional note only and does not satisfy the floor); a review with no findings and \
          no key changes anywhere is also below the floor. Falling below the floor does not \
-         reject the review, but it marks the report degraded.\n\
+         reject the review, but it marks the report degraded (exit 6).\n\
          - Files marked \"ignored: true\" below are inventory-only: their hunks are omitted, \
          so place them in the Other / support chapter and base nothing on their content.\n\
          - \"quality\" must be exactly {\"status\": \"full\", \"warnings\": []} in your output; \
