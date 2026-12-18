@@ -10,7 +10,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use openfox_diff::{ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind};
 use openfox_render::{
     FileContents, RenderError, RenderViewState, render, render_with_diff,
-    render_with_diff_and_contents,
+    render_with_diff_and_contents, validate_html_document,
 };
 use openfox_schema::{
     Chapter, Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FocusArea,
@@ -1310,4 +1310,115 @@ fn feedback_panel_dark_css_is_in_rendered_template() {
     // Token highlight palette is emitted with the template CSS.
     assert!(html.contains(".tok-k{color:#FF678D}"), "tok-k palette");
     assert!(html.contains(".tok-s{color:#5ECC71}"), "tok-s palette");
+}
+
+#[test]
+fn rendered_document_passes_structural_validation() {
+    let html = render(&fixture()).expect("fixture renders");
+    assert_eq!(
+        validate_html_document(&html),
+        Vec::<String>::new(),
+        "good rendered fixture must validate clean"
+    );
+}
+
+#[test]
+fn structural_validation_flags_tampered_rendered_documents() {
+    let html = render(&fixture()).expect("fixture renders");
+
+    let cases: Vec<(String, &str)> = vec![
+        (
+            html.replacen("</title>", "@@OPENFOX_TITLE@@</title>", 1),
+            "@@OPENFOX_TITLE@@",
+        ),
+        (
+            html.replacen("\"review_test123\"", "\"review_test123", 1),
+            "not valid JSON",
+        ),
+        (
+            html.replacen("\"review_test123\"", "\"x</script>y\"", 1),
+            "breakout",
+        ),
+        (
+            html.replacen("<main id=\"app\">", "<main id=\"other\">", 1),
+            "<main id=\"app\"",
+        ),
+        (
+            html.trim_end()
+                .strip_suffix("</html>")
+                .expect("rendered document ends with </html>")
+                .to_owned(),
+            "</html>",
+        ),
+    ];
+
+    for (tampered, needle) in cases {
+        let problems = validate_html_document(&tampered);
+        assert!(
+            problems.iter().any(|problem| problem.contains(needle)),
+            "expected a problem containing {needle:?}, got {problems:?}"
+        );
+    }
+}
+
+/// html-conform conformance for a representative rendered review.
+///
+/// The rendered fixture is not finding-free: html-conform reports
+/// three pre-existing classes, none introduced by this test's track.
+/// The allowlist below is message-specific so a genuinely new finding
+/// (new rule, or a new message under a known rule) still fails:
+///
+/// - `parser.html5` "a control character in the input stream": a
+///   single `0x01` byte inside the vendored `mermaid.min.js` bundle.
+/// - `schema.html5` "missing required content at ...": the static
+///   template's `<img id="tpl-logo" alt="OpenFox">` carries no `src`;
+///   the template script fills it from a data URI at runtime.
+/// - `csp.meta-enforcement` (Untested, not an error): the checker
+///   does not evaluate hash-based CSP sources against inline scripts.
+#[test]
+fn rendered_document_has_no_new_html_conform_findings() {
+    let allowlisted = |rule_id: &str, message: &str| match rule_id {
+        "parser.html5" => message == "a control character in the input stream",
+        "schema.html5" => message == "missing required content at 604:5",
+        "csp.meta-enforcement" => {
+            message.starts_with("Inline content is governed by a Content Security Policy")
+        }
+        _ => false,
+    };
+
+    let html = render(&fixture()).expect("fixture renders");
+    let report = html_conform::check(&html).expect("html-conform check runs");
+    let converted = report.to_report();
+    let all: Vec<String> = converted
+        .findings
+        .iter()
+        .map(|finding| format!("{}: {}", finding.rule_id, finding.message))
+        .collect();
+    let unexpected: Vec<String> = converted
+        .findings
+        .iter()
+        .filter(|finding| !allowlisted(&finding.rule_id, &finding.message))
+        .map(|finding| format!("{}: {}", finding.rule_id, finding.message))
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "new html-conform findings beyond the documented allowlist: {unexpected:?}; \
+         all findings: {all:?}"
+    );
+    for (rule, expected) in [
+        ("parser.html5", 1),
+        ("schema.html5", 1),
+        ("csp.meta-enforcement", 5),
+    ] {
+        let count = converted
+            .findings
+            .iter()
+            .filter(|finding| finding.rule_id == rule)
+            .count();
+        assert_eq!(
+            count, expected,
+            "allowlisted class {rule} changed count ({count} vs {expected}); \
+             update the documented allowlist deliberately"
+        );
+    }
 }

@@ -120,7 +120,15 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    belong with them. Tests stay with the implementation they cover; a move/refactor (code
    removed in one file, added in another) is one chapter; put docs, lockfiles, generated
    noise, and ignore-filtered files in a single Other/support chapter. Split only when a
-   reviewer could understand one part without knowing the other. The files array lists
+   reviewer could understand one part without knowing the other. Micro-chapters: a file
+   earns its own chapter only when it raises an independent concern a reviewer would
+   decide on separately (its own risk, decision, or domain boundary); files sharing one
+   decision, one fix, or one concern stay together in ONE chapter, and when the clauses
+   conflict the shared-decision test wins over differing risk ratings; small
+   utility/formatting/config files whose hunks carry no feature behavior go to the
+   authored support chapter with their `hunk_refs`, while utility code implementing part
+   of a feature stays with that feature's chapter; never duplicate a file or hunk across
+   chapters. The files array lists
    every changed file exactly once (counts are machine-owned at `show`; copy the prep header counts), and every file belongs to exactly one chapter's
    `file_paths`; every non-ignored hunk appears in exactly one chapter's `hunk_refs`
    (`{"file_path", "old_start"}`). Ignored files (the artifact's IGNORED FILES section)
@@ -146,6 +154,8 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    `hunk_refs`; `key_changes`; `risk` (`"low"`, `"medium"`, or
    `"high"` — the consequence if a reviewer missed a problem in this chapter, not a guess
    that the code is buggy); `risk_reasons` (short plain-English strings); `finding_ids`.
+   Chapters have no `diagram` field: a diagram belongs only in `summary.prologue.diagram`
+   or as a fenced mermaid block inside a chapter `summary`.
    Risk rubric: score the chapter, not the whole change; highest applicable category
    wins. Do not use file count or lines changed as the main signal. Medium includes
    localized production behavior; internal API/service changes with a small caller set;
@@ -269,14 +279,17 @@ evidence (not question-only), and no decision is asked twice across chapters
    `show` (do not re-run prep; do not touch the tree). Key-change refs outside their
    chapter's hunks are dropped silently (count reported in the output). On success the run
    is stored in `.openfox/openfox.sqlite` and the single-file review is exported to
-   `.openfox/review.html`; serve it any time with `openfox serve`. Verify live before
-   reporting: start `openfox serve` in the background, curl the chapters endpoint
-   (`/api/runs/<scope_key>/chapters`) and confirm HTTP 200 and your chapter titles, then
-   stop the server — stop the exact server you started (capture its PID at launch (`$!` under setsid/nohup) or discover it by port in a later call, then kill that PID/process group — setsid-launched servers survive shell exit and naive kills) and confirm the port no longer answers (curl fails) before reporting it stopped. Report the URL you verified. (Scope key is in show's stdout line.)
-   `openfox serve` startup prints `chapters:` and `api chapters:` URL lines —
-   verify against the printed chapters URL. Background servers started from some
-   shells are killed on shell exit — confirm the process persists (curl
-   succeeds) before concluding, using setsid/nohup or tmux when needed.
+   `.openfox/review.html`; serve it any time with `openfox serve` for human review.
+   Do NOT start a server just to verify: `show` already validates the exported HTML
+   structurally (leftover injection tokens, a malformed run-data block, missing app
+   mount, truncated document) and exits non-zero naming every problem instead of
+   writing a broken export. If you want extra assurance after a successful run
+   (exit 0/6), check the static file only: grep `.openfox/review.html` for your chapter
+   titles and for `id="run-data"` (exactly one) — no server, no PID handling. On a
+   failed `show` the file is the previous run's export (validation writes nothing), so
+   never grep it as evidence of this run. Start `openfox serve`
+   only when a human asked to click through the review, and leave it running until
+   they say stop. (Scope key is in show's stdout line.)
    Exit code 6 means
    degraded quality (outputs still written): tighten the content and re-show, or report
    the degradation. A key change added to satisfy the floor must meet the same

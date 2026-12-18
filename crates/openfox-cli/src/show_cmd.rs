@@ -812,6 +812,13 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
             Some(&render_state),
         )
         .map_err(|e| CliError::General(format!("render: {e}")))?;
+        let problems = openfox_render::validate_html_document(&html);
+        if !problems.is_empty() {
+            return Err(CliError::General(format!(
+                "rendered HTML failed structural validation: {}",
+                problems.join("; ")
+            )));
+        }
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
