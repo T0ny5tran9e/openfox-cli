@@ -265,7 +265,19 @@ fn show_success_sanitizes_stores_and_exports_with_other_chapter() {
     // Serve smoke: export run is live behind the loopback server.
     let scope_key = json["scope_key"].as_str().expect("scope_key").to_owned();
     let mut child = spawn_serve(&dir);
-    let url = read_url_line(&mut child);
+    let startup = read_startup_lines(&mut child);
+    assert_eq!(startup.len(), 3, "startup lines: {startup:?}");
+    assert!(
+        startup[1].starts_with("chapters: ") && startup[1].contains("%3A"),
+        "chapters hint line: {}",
+        startup[1]
+    );
+    assert!(
+        startup[2].starts_with("api chapters: ") && startup[2].ends_with("/chapters"),
+        "api chapters hint line: {}",
+        startup[2]
+    );
+    let url = startup[0].clone();
     let port = url
         .trim()
         .trim_end_matches('/')
@@ -457,7 +469,13 @@ fn show_finding_on_real_file_omitted_from_authored_files_passes() {
         "--repo",
         dir.to_str().expect("utf8 dir"),
     ]);
-    assert_eq!(code(&out), 0, "stdout={} stderr={}", stdout(&out), stderr(&out));
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -476,12 +494,25 @@ fn spawn_serve(dir: &Path) -> Child {
         .expect("serve spawns")
 }
 
-fn read_url_line(child: &mut Child) -> String {
+fn read_startup_lines(child: &mut Child) -> Vec<String> {
+    // Startup lines arrive in one write; read the URL line plus the hint
+    // lines (two chapters hints, or one no-runs line) without blocking
+    // for a further line the server never sends.
     let stdout = child.stdout.take().expect("serve stdout");
     let mut reader = BufReader::new(stdout);
+    let mut lines = Vec::new();
     let mut line = String::new();
     reader.read_line(&mut line).expect("url line");
-    line
+    lines.push(line.trim().to_owned());
+    line.clear();
+    reader.read_line(&mut line).expect("second startup line");
+    lines.push(line.trim().to_owned());
+    if lines[1].starts_with("chapters: ") {
+        line.clear();
+        reader.read_line(&mut line).expect("third startup line");
+        lines.push(line.trim().to_owned());
+    }
+    lines
 }
 
 fn http_exchange(port: &str, request: &str) -> String {

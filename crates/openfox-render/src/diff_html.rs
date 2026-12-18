@@ -62,6 +62,15 @@ fn code_open(span: usize) -> String {
     )
 }
 
+fn additions_code_open(span: usize) -> String {
+    format!(
+        "<code data-additions=\"\" data-code=\"\" data-container-size=\"\" \
+         style=\"grid-row: span {span}; --diffs-column-content-width: auto; \
+         --diffs-column-width: auto; --diffs-column-number-width: 38px;\" \
+         data-row-span=\"{span}\">"
+    )
+}
+
 fn gutter_buffer() -> &'static str {
     "<div data-buffer-size=\"1\" data-gutter-buffer=\"buffer\" \
      style=\"grid-row: span 1;min-height:calc(1 * 1lh);\"></div>"
@@ -445,9 +454,10 @@ struct CollapsePlan {
     separator_before_row: std::collections::HashMap<usize, Separator>,
 }
 
-/// Per hunk, collapse long context runs: a leading run keeps its last 3
-/// lines (adjacent to the first change), a trailing run its first 3, and
-/// a middle run 3 on each side (Pierre's expand-both shape). Deviation
+/// Per hunk, collapse long context runs: a leading run keeps its last 4
+/// lines (adjacent to the first change), a trailing run its first 4, and
+/// a middle run 4 on each side (Pierre's expand-both shape; Pierre's
+/// `context` default is 4 unchanged lines around each change). Deviation
 /// from Pierre: hidden rows stay in the DOM (searchable) instead of
 /// Pierre's buffer-only placeholder, and the template JS reveals them.
 fn collapse_plan(file: &ChangedFile, rows: &[PairedRow]) -> CollapsePlan {
@@ -481,18 +491,18 @@ fn collapse_plan(file: &ChangedFile, rows: &[PairedRow]) -> CollapsePlan {
             }
             let len = end - start;
             let (hidden_range, sep_line, dir, last) = if start == 0 {
-                (start..end.saturating_sub(3), start, ExpandDir::Down, false)
+                (start..end.saturating_sub(4), start, ExpandDir::Down, false)
             } else if end == hunk.lines.len() {
                 (
-                    (start + 3).min(end)..end,
-                    (start + 3).min(end.saturating_sub(1)),
+                    (start + 4).min(end)..end,
+                    (start + 4).min(end.saturating_sub(1)),
                     ExpandDir::Up,
                     hunk_index == last_hunk,
                 )
             } else {
                 (
-                    start + 3..end.saturating_sub(3),
-                    start + 3,
+                    start + 4..end.saturating_sub(4),
+                    start + 4,
                     ExpandDir::Both,
                     false,
                 )
@@ -573,6 +583,7 @@ pub(crate) fn rendered_html(file: &ChangedFile) -> String {
     let mut code_open = code_open(span);
     // Template expand JS reads/bumps the current span via this attribute.
     code_open.insert_str(code_open.len() - 1, &format!(" data-row-span=\"{span}\""));
+    let additions_open = additions_code_open(span);
     let (mut old_gutter, mut old_content, mut new_gutter, mut new_content) =
         (String::new(), String::new(), String::new(), String::new());
     let (mut last_old, mut last_new) = (0u32, 0u32);
@@ -647,9 +658,10 @@ pub(crate) fn rendered_html(file: &ChangedFile) -> String {
     }
     format!(
         "{PRE_OPEN}{code_open}<div data-gutter=\"\" style=\"grid-row: span {span}\">{old_gutter}</div>\
-         <div data-content=\"\" style=\"grid-row: span {span}\">{old_content}</div>\
-         <div data-gutter=\"\" style=\"grid-row: span {span}\">{new_gutter}</div>\
+         <div data-content=\"\" style=\"grid-row: span {span}\">{old_content}</div></code>\
+         {additions_open}<div data-gutter=\"\" style=\"grid-row: span {span}\">{new_gutter}</div>\
          <div data-content=\"\" style=\"grid-row: span {span}\">{new_content}</div></code></pre>",
         code_open = code_open,
+        additions_open = additions_open,
     )
 }
