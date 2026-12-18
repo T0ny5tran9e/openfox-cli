@@ -35,11 +35,15 @@ plugin, or extension API.
    base ref/sha and a head ref/sha). If the caller gave explicit SHAs, preserve them exactly
    in `base_sha` and `head_sha`. Otherwise `base_sha`/`head_sha` are the full SHAs the
    scope refs resolve to (`git rev-parse <ref>`; for `auto`/`work` scope, `base_sha` is the
-   merge-base of the detected base vs HEAD and `head_sha` is HEAD).
+   merge-base of the detected base vs HEAD and `head_sha` is HEAD). Batch
+   independent probes in parallel in a single round and combine identity lookups
+   in ONE bash call, e.g. `git rev-parse <base> <head> && git merge-base <base> <head> && date -u +%FT%TZ`
+   (for auto/work the base is the merge-base; when downstream prep is in use,
+   likewise combine it in the same call) — sequential single-purpose rounds
+   multiply wall-clock latency.
 2. List the changed files with per-file status and addition/deletion counts; these become
    the `files` array. Every changed file in the diff must appear exactly once.
-3. Read the unified diff for those files, plus enough surrounding context in each changed
-   file to judge correctness. Note each hunk's identity — `{file_path, old_start}`, where
+3. Read the unified diff for those files, plus only the surrounding context needed for findings in each changed file (base-version reads follow the evidence-economy bound in Write findings: one targeted read per finding/region via `git show <base>:<path>`). Note each hunk's identity — `{file_path, old_start}`, where
    `old_start` is the number after `@@ -` in the hunk header (`0` for an added file) — and
    its line ranges on both sides, so findings and key-change refs anchor accurately. Do
    not invent hunks.
@@ -64,11 +68,13 @@ plugin, or extension API.
   chapter's `hunk_refs` (`{"file_path", "old_start"}`). Ignored files and zero-hunk files
   (binary, pure rename/move) go in `file_paths` only, with no `hunk_refs` entries — the
   store synthesizes their Other-changes refs (`chapter-other-changes` is a reserved id;
-  never author it).
+  never author it). Added files DO have hunks (oldStart 0) and renamed-with-hunks files keep their real prep oldStart; both must be referenced
+  like any other hunk.
 - Give each chapter a stable `id` (`chapter_001`, `chapter_002`, …), an action-phrase
   `title` (at most 8 words), a `summary` of 2–4 sentences leading with the impact and
   linking causally to what the change enables or prevents — Bad: "Adds X, updates Y, and
-  documents Z." (changelog list); Good: impact-first causal sentence (a fenced mermaid block after
+  documents Z." (changelog list); Good: impact-first causal sentence; support/Other chapters follow the same rule:
+  lead with what the support change enables or prevents, not a list of files touched (a fenced mermaid block after
   the prose only when the chapter spans components in data/control flow — e.g. new
   endpoint wiring through middleware to a database, state machine gaining transitions,
   event pipeline connecting producers to consumers; `graph TD`/`graph LR` for data flow,
@@ -185,7 +191,12 @@ problem) = finding; pattern-match without a shown failure = question; no quotabl
 line = drop. ✓ new code throws on input the old silently coerced → `warning` finding
 quoting the throw line, stating old-vs-new (+ question only if intent genuinely
 open); ✗ question-only "should this throw?" with no finding when the throw line is
-quotable. Pure judgment calls with no defect are key changes only, not
+quotable. Evidence economy: the diff (prep dual columns when present) already
+gives addition-side content and line numbers; do not re-read added files to
+confirm them. Read base (old-side) files only when a finding needs old-side
+behavior the diff does not show (e.g. what the old code did with invalid input),
+one targeted read per finding/region, batched in parallel when several are needed — read the BASE version via `git show <base>:<path>` (the on-disk file is the head version).
+Pure judgment calls with no defect are key changes only, not
 findings. Do not file findings for style.
 
 ## 🧾 Emit canonical OpenFox Review JSON
@@ -267,7 +278,7 @@ Downstream `openfox show` applies the same `checked_clear` floor described above
 `openfox serve` startup prints `chapters:` and `api chapters:` URL lines — verify
 against the printed chapters URL; background servers from some shells are killed on
 shell exit, so confirm persistence (curl succeeds) before concluding, using
-setsid/nohup or tmux when needed.
+setsid/nohup or tmux when needed. If you started a server to verify, stop the exact server you started (capture its PID at launch (`$!` under setsid/nohup) or discover it by port in a later call, then kill that PID/process group — setsid-launched servers survive shell exit and naive kills) and confirm the port no longer answers (curl fails) before reporting it stopped.
 
 Do not add fields, rename fields, or change types to "improve" the shape. Do not copy
 identity values from caller context. Stamp the local zeroed defaults:
@@ -285,7 +296,7 @@ Re-read your draft against this checklist and fix every failure before output:
   severity sets (not all-`info` when any chapter risk is `medium`/`high`); a diagram
   is included for multi-component flows or its omission is deliberate; every
   non-ignored hunk appears in exactly one chapter's `hunk_refs`
-  (ignored/zero-hunk files: `file_paths` only), and
+  (ignored/zero-hunk files: `file_paths` only), every added file's hunks appear in hunk_refs with oldStart 0 and every renamed-with-hunks file's hunks carry their actual prep oldStart (added files have hunks; only binary/pure-rename zero-hunk and ignored files are file_paths-only), and
   every key-change `line_ref` falls inside a hunk of its own chapter on its named side.
 - `files` lists every changed file exactly once (status/counts are overwritten downstream from the recomputed snapshot; copy prep-counts, do not script extraction).
 - Every chapter `file_paths` entry exists in `files`; every changed file is in exactly
