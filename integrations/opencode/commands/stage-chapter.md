@@ -97,14 +97,22 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    report — do not fall back to authoring blind. Run these prerequisite probes
    (`which openfox`, `openfox prep --help`, `openfox show --help`,
    `git rev-parse --is-inside-work-tree`) in parallel in a single round —
-   sequential single-purpose rounds multiply wall-clock latency. If the project has a launcher at `.tools/bin/openfox`, prefix every `openfox` invocation in this workflow with `PATH="$PWD/.tools/bin:$PATH"` (or invoke the launcher directly) so the project-pinned binary is used, not a global install.
+   sequential single-purpose rounds multiply wall-clock latency. If the project has a launcher at `.tools/bin/openfox`, prefix every `openfox` invocation in this workflow with `PATH="$PWD/.tools/bin:$PATH"` (or invoke the launcher directly) so the project-pinned binary is used, not a global install. Fail loud instead of falling through: if a `.tools/bin/` directory exists but the launcher is missing, stop and report — a PATH prefix pointing at a missing directory silently resolves to a global binary with a different contract. After prefixing, verify `command -v openfox` prints the `.tools/bin/openfox` path, and name the resolved binary path in your final report.
 1. **Run `openfox prep` and read its artifact.** From the project root run
    `openfox prep --scope <scope>` (committed: `--scope committed --base REF --head REF`;
    omit scope for auto — a dirty tree reviews the whole worktree including untracked
    files, a clean tree the committed branch diff). It prints only the artifact path;
    read that file (chunk large artifacts with offset/limit). The artifact's dual-number
    columns (`old new |content`) are your only line-number source: copy `line_refs`
-   numbers from them, never count lines yourself, and do not invent hunks. Record the
+   numbers from them, never count lines yourself, and do not invent hunks. Worked
+   example — multi-hunk anchoring (the most common first-pass failure): prep shows, in
+   the same file, `10 12 |+const x = 1;` in an early hunk and, in a later hunk, context
+   `  24 | const a;` then `  25 |+const y = 2;`. A question anchored on the `const y`
+   line uses `{"side": "additions", "start_line": 25, "end_line": 25}` — the absolute
+   number printed in the right column. `start_line: 2` (its position inside the hunk)
+   is WRONG: `show` drops refs outside the chapter's hunks, and hunk-relative counts
+   almost always fall outside. Deletions read the left (old) column the same way.
+   Never count positions within a hunk; always copy the printed column number. Record the
    exact scope arguments — step 6 repeats them verbatim — and **do not modify the
    working tree between prep and show** (`show` recomputes the diff independently and
    rejects drift). `base_sha`/`head_sha` for the JSON are the full SHAs those refs
@@ -156,7 +164,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    `"high"` — the consequence if a reviewer missed a problem in this chapter, not a guess
    that the code is buggy); `risk_reasons` (short plain-English strings); `finding_ids`.
    Chapters have no `diagram` field: a diagram belongs only in `summary.prologue.diagram`
-   or as a fenced mermaid block inside a chapter `summary`. Prefer `graph TD` for linear chains in the prologue (it fits the narrow side panel vertically); reserve `graph LR` for genuinely wide topologies.
+   or as a fenced mermaid block inside a chapter `summary`. Prefer `graph TD` for linear chains in the prologue (it fits the narrow side panel vertically); reserve `graph LR` for genuinely wide topologies. Connectivity check (prologue and fenced chapter diagrams alike): before submitting, list every node id and confirm each appears in at least one edge; delete or connect any orphan — it renders as a stray floating box.
    Risk rubric: score the chapter, not the whole change; highest applicable category
    wins. Do not use file count or lines changed as the main signal. Medium includes
    localized production behavior; internal API/service changes with a small caller set;
@@ -181,10 +189,13 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    (vague, verifiable by reading) / "The function now handles errors." (changelog item,
    not a question) / "Make sure the tests pass." (CI catches this) / "Does the
    docs adequately document X?" (docs-adequacy: verifiable by reading the docs,
-   not a judgment call). A question must
-   rest on evidence in the diff and name a real decision (default, threshold,
-   compatibility); do not ask about external-system semantics the diff cannot
-   evidence — verify from code or drop the question. One decision, one question:
+   not a judgment call). Never ask about the review or fixture process itself —
+   e.g. "Should the fixture documentation be updated alongside feature code, or are
+   these files out of scope?" names no product decision, and inventing it to satisfy
+   the floor is exactly the fabrication banned above; report degradation instead.
+   A question must rest on evidence in the diff and name a real decision (default,
+   threshold, compatibility); do not ask about external-system semantics the diff
+   cannot evidence — verify from code or drop the question. One decision, one question:
    if the same default/decision spans chapters, ask once in the chapter that
    owns the decision (where the default is set) and cross-reference it in the
    other chapter's summary instead of re-asking. A declarative

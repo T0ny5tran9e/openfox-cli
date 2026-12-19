@@ -100,7 +100,7 @@ fn review() -> Review {
                         r#type: FocusAreaType::TestingGap,
                         severity: FocusAreaSeverity::Info,
                         title: "Coverage note".to_owned(),
-                        description: "Info-level areas stay out of Review Focus.".to_owned(),
+                        description: "Info-level areas stay in Review Focus.".to_owned(),
                         locations: vec!["src/main.rs".to_owned()],
                     },
                 ],

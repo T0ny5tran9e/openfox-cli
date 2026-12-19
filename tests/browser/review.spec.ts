@@ -127,11 +127,17 @@ test("loads as one offline file with chapters, findings, and diff", async ({
   await expect(prologue.locator(".kc-mini li").first()).toContainText(
     "Guarded transitions",
   );
-  await expect(prologue.locator(".focus-list li")).toHaveCount(1);
-  await expect(prologue.locator(".focus-list li")).toContainText(
+  await expect(prologue.locator(".focus-list li")).toHaveCount(2);
+  await expect(prologue.locator(".focus-list li").first()).toContainText(
     "State transition guard",
   );
-  await expect(prologue.locator(".focus-list .floc")).toHaveText("model.rs");
+  await expect(prologue.locator(".focus-list li").last()).toBeVisible();
+  await expect(prologue.locator(".focus-list li").last()).toContainText(
+    "Coverage note",
+  );
+  await expect(prologue.locator(".focus-list .floc").first()).toHaveText(
+    "model.rs",
+  );
 
   await expect(page.locator(".chlist .chrow")).toHaveCount(2);
   await expect(page.locator(".chlist .chrow").first()).toContainText(

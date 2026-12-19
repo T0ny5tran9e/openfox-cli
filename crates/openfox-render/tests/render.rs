@@ -74,8 +74,8 @@ fn fixture() -> Review {
                     FocusArea {
                         r#type: FocusAreaType::TestingGap,
                         severity: FocusAreaSeverity::Info,
-                        title: "Info-only area should be hidden".to_owned(),
-                        description: "Not worth a focus entry".to_owned(),
+                        title: "Info area shown as point of interest".to_owned(),
+                        description: "Info-level areas stay in review focus".to_owned(),
                         locations: vec!["src/lib.rs".to_owned()],
                     },
                 ],

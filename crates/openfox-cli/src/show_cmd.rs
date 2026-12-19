@@ -330,10 +330,41 @@ fn coverage_error(snapshot: &DiffSnapshot, chapters: &[Chapter]) -> Option<Strin
     Some(msg)
 }
 
+/// One dropped line ref, named for the `show` outcome payloads only
+/// (never stored, never part of `review_json`/`line_refs_json`).
+struct DroppedRefDetail {
+    chapter_id: String,
+    key_change: String,
+    file_path: String,
+    side: &'static str,
+    start_line: u64,
+    end_line: u64,
+    reason: &'static str,
+    valid_ranges: Vec<String>,
+}
+
+impl DroppedRefDetail {
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "chapter_id": self.chapter_id,
+            "key_change": self.key_change,
+            "file_path": self.file_path,
+            "side": self.side,
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+            "reason": self.reason,
+            "valid_ranges": self.valid_ranges,
+        })
+    }
+}
+
 /// Drop key changes whose line refs do not fully lie inside a hunk span of
 /// their own chapter (Stage sanitize-by-drop). Returns (dropped_refs,
-/// dropped_key_changes).
-fn sanitize_key_changes(snapshot: &DiffSnapshot, chapters: &mut [Chapter]) -> (usize, usize) {
+/// dropped_key_changes, dropped_ref_details).
+fn sanitize_key_changes(
+    snapshot: &DiffSnapshot,
+    chapters: &mut [Chapter],
+) -> (usize, usize, Vec<DroppedRefDetail>) {
     let by_path: BTreeMap<&str, &ChangedFile> = snapshot
         .files
         .iter()
@@ -341,6 +372,7 @@ fn sanitize_key_changes(snapshot: &DiffSnapshot, chapters: &mut [Chapter]) -> (u
         .collect();
     let mut dropped_refs = 0_usize;
     let mut dropped_kcs = 0_usize;
+    let mut dropped_details: Vec<DroppedRefDetail> = Vec::new();
     for chapter in chapters.iter_mut() {
         // Spans: (file, old_lo, old_hi, new_lo, new_hi) with inclusive ends.
         let mut spans: Vec<(&str, i64, i64, i64, i64)> = Vec::new();
@@ -379,6 +411,44 @@ fn sanitize_key_changes(snapshot: &DiffSnapshot, chapters: &mut [Chapter]) -> (u
                     refs.push(line_ref.clone());
                 } else {
                     dropped_refs += 1;
+                    let reason = if start < 1 || end < start {
+                        "invalid_range"
+                    } else if !inside {
+                        "out_of_hunk"
+                    } else {
+                        "duplicate"
+                    };
+                    let mut valid: BTreeSet<(i64, i64)> = BTreeSet::new();
+                    for (path, o_lo, o_hi, n_lo, n_hi) in &spans {
+                        if *path != line_ref.file_path {
+                            continue;
+                        }
+                        let (lo, hi) = match line_ref.side {
+                            LineRefSide::Additions => (*n_lo, *n_hi),
+                            LineRefSide::Deletions => (*o_lo, *o_hi),
+                        };
+                        if hi >= lo {
+                            valid.insert((lo, hi));
+                        }
+                    }
+                    dropped_details.push(DroppedRefDetail {
+                        chapter_id: chapter.id.clone(),
+                        // Sanitize runs before unescape_review; unescape the
+                        // copy so JSON text matches the stored content form.
+                        key_change: unescape_literal_newlines(&kc.content),
+                        file_path: line_ref.file_path.clone(),
+                        side: match line_ref.side {
+                            LineRefSide::Additions => "additions",
+                            LineRefSide::Deletions => "deletions",
+                        },
+                        start_line: line_ref.start_line,
+                        end_line: line_ref.end_line,
+                        reason,
+                        valid_ranges: valid
+                            .into_iter()
+                            .map(|(lo, hi)| format!("{lo}-{hi}"))
+                            .collect(),
+                    });
                 }
             }
             if refs.is_empty() {
@@ -392,7 +462,7 @@ fn sanitize_key_changes(snapshot: &DiffSnapshot, chapters: &mut [Chapter]) -> (u
         }
         chapter.key_changes = kept;
     }
-    (dropped_refs, dropped_kcs)
+    (dropped_refs, dropped_kcs, dropped_details)
 }
 
 /// Canonical Stage-camelCase JSON for line refs (external-id hash input).
@@ -664,7 +734,8 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
         return Err(CliError::SchemaClass(message));
     }
 
-    let (dropped_refs, dropped_kcs) = sanitize_key_changes(snapshot, &mut review.chapters);
+    let (dropped_refs, dropped_kcs, dropped_details) =
+        sanitize_key_changes(snapshot, &mut review.chapters);
     unescape_review(&mut review);
     let synthetic = synthetic_other(snapshot);
     let has_synthetic = synthetic.is_some();
@@ -836,14 +907,34 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
     let export_display = export_path
         .as_ref()
         .map_or_else(|| "none".to_owned(), |p| p.display().to_string());
+    debug_assert_eq!(dropped_details.len(), dropped_refs);
+    let dropped_ref_details: Vec<serde_json::Value> = dropped_details
+        .iter()
+        .map(DroppedRefDetail::to_json)
+        .collect();
+    let mut dropped_suffix = String::new();
+    for detail in &dropped_details {
+        dropped_suffix.push_str(&format!(
+            "\ndropped_ref chapter={} file={} side={} {}-{} reason={} valid={}",
+            detail.chapter_id,
+            detail.file_path,
+            detail.side,
+            detail.start_line,
+            detail.end_line,
+            detail.reason,
+            detail.valid_ranges.join(",")
+        ));
+    }
     if is_degraded(&review.quality) {
+        let mut human = format!(
+            "show {key} chapters={} dropped_refs={} dropped_key_changes={} export={export_display}",
+            review.chapters.len(),
+            dropped_refs,
+            dropped_kcs
+        );
+        human.push_str(&dropped_suffix);
         return Ok(CmdOutcome {
-            human: format!(
-                "show {key} chapters={} dropped_refs={} dropped_key_changes={} export={export_display}",
-                review.chapters.len(),
-                dropped_refs,
-                dropped_kcs
-            ),
+            human,
             json: serde_json::json!({
                 "status": "degraded", "code": 6, "error": "degraded_quality",
                 "message": "review quality degraded",
@@ -852,6 +943,7 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
                 "chapters": review.chapters.len(),
                 "dropped_refs": dropped_refs,
                 "dropped_key_changes": dropped_kcs,
+                "dropped_ref_details": dropped_ref_details,
                 "synthetic_other": has_synthetic,
                 "export": export_path.as_ref().map(|p| p.display().to_string()),
                 "store": db_path.display().to_string(),
@@ -860,20 +952,23 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
             exit_code: 6,
         });
     }
+    let mut human = format!(
+        "show {key} chapters={} dropped_refs={} dropped_key_changes={} synthetic_other={} export={export_display}",
+        review.chapters.len(),
+        dropped_refs,
+        dropped_kcs,
+        has_synthetic
+    );
+    human.push_str(&dropped_suffix);
     Ok(CmdOutcome {
-        human: format!(
-            "show {key} chapters={} dropped_refs={} dropped_key_changes={} synthetic_other={} export={export_display}",
-            review.chapters.len(),
-            dropped_refs,
-            dropped_kcs,
-            has_synthetic
-        ),
+        human,
         json: serde_json::json!({
             "status": "ok", "code": 0, "error": "success",
             "scope_key": key,
             "chapters": review.chapters.len(),
             "dropped_refs": dropped_refs,
             "dropped_key_changes": dropped_kcs,
+            "dropped_ref_details": dropped_ref_details,
             "synthetic_other": has_synthetic,
             "export": export_path.as_ref().map(|p| p.display().to_string()),
             "store": db_path.display().to_string(),
