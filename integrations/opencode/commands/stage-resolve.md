@@ -99,7 +99,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    report — do not fall back to authoring blind. Run these prerequisite probes
    (`which openfox`, `openfox prep --help`, `openfox show --help`,
    `git rev-parse --is-inside-work-tree`) in parallel in a single round —
-   sequential single-purpose rounds multiply wall-clock latency.
+   sequential single-purpose rounds multiply wall-clock latency. If the project has a launcher at `.tools/bin/openfox`, prefix every `openfox` invocation in this workflow with `PATH="$PWD/.tools/bin:$PATH"` (or invoke the launcher directly) so the project-pinned binary is used, not a global install.
 1. **Run `openfox prep` and read its artifact.** From the project root run
    `openfox prep --scope <scope>` (committed: `--scope committed --base REF --head REF`;
    omit scope for auto — a dirty tree reviews the whole worktree including untracked
@@ -114,7 +114,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    lookups in ONE bash call, e.g.
    `openfox prep --scope <scope> && git rev-parse <base> <head> && git merge-base <base> <head> && date -u +%FT%TZ`
    (adapt refs to the resolved scope; for auto/work the base is the merge-base).
-   Attach findings to no binary files.
+   Attach findings to no binary files. Before grouping, enumerate every hunk header mechanically (`grep "^=== File:" <artifact>`) and build the hunk_refs list from that enumeration — copy each `(file_path, old_start)` tuple verbatim; never retype an oldStart value from memory (a single misread tuple fails coverage at `show`); skip headers with no following hunks (binary/zero-hunk files keep the file_paths-only rule below).
 2. **Group hunks into chapters by causal relationship.** Chapters tell one story arc:
    foundation first, core changes next, integration last; changes that enable later changes
    belong with them. Tests stay with the implementation they cover; a move/refactor (code
@@ -128,7 +128,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    utility/formatting/config files whose hunks carry no feature behavior go to the
    authored support chapter with their `hunk_refs`, while utility code implementing part
    of a feature stays with that feature's chapter; never duplicate a file or hunk across
-   chapters. The files array lists
+   chapters. Files in the same module family implementing one concern — e.g. two sorting modules, or a schema and the enum it introduces — stay in ONE chapter unless a reviewer would decide them separately. The files array lists
    every changed file exactly once (counts are machine-owned at `show`; copy the prep header counts), and every file belongs to exactly one chapter's
    `file_paths`; every non-ignored hunk appears in exactly one chapter's `hunk_refs`
    (`{"file_path", "old_start"}`). Ignored files (the artifact's IGNORED FILES section)
@@ -137,7 +137,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    their hunks fails coverage as Extra. Added files DO have hunks (oldStart 0) and
    renamed-with-hunks files keep their real prep oldStart; both must be
    referenced like any other hunk. Each chapter carries: `id`; `title` (action phrase,
-   at most 8 words); `summary` (2–4 sentences leading with the impact and linking causally
+   at most 8 words — words, not characters, no character cap); `summary` (2–4 sentences leading with the impact and linking causally
    to what the change enables or prevents; a fenced mermaid block after the prose only
    when the chapter spans components in data/control flow — examples: new endpoint wiring
    through middleware to a database; state machine gaining transitions; event pipeline
@@ -155,7 +155,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    `"high"` — the consequence if a reviewer missed a problem in this chapter, not a guess
    that the code is buggy); `risk_reasons` (short plain-English strings); `finding_ids`.
    Chapters have no `diagram` field: a diagram belongs only in `summary.prologue.diagram`
-   or as a fenced mermaid block inside a chapter `summary`.
+   or as a fenced mermaid block inside a chapter `summary`. Prefer `graph TD` for linear chains in the prologue (it fits the narrow side panel vertically); reserve `graph LR` for genuinely wide topologies.
    Risk rubric: score the chapter, not the whole change; highest applicable category
    wins. Do not use file count or lines changed as the main signal. Medium includes
    localized production behavior; internal API/service changes with a small caller set;
@@ -230,7 +230,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
 4. **Write findings.** For each concrete defect still present in the current diff, record
    severity (critical, warning, or info), title, body, file_path, start_line and end_line
    inside a real diff hunk, side (RIGHT for head lines, LEFT for base-only lines),
-   confidence from 0 to 1, and evidence quoting the actual code or diff lines. Evidence is
+   confidence from 0 to 1, and evidence quoting the actual code or diff lines. Anchor confidence to evidence class: 0.9-1.0 only when you reproduced or executed a check of the failure; 0.7-0.85 when quoted-and-traced from the diff alone; below 0.7 is pattern-match without a shown failure — make it a key-change question, not a finding. At most one finding per review may be ≥0.95 unless each was reproduced (uniform 1.0 carries no information). Evidence is
    rendered as code under the finding, so quote verbatim — do not paraphrase evidence you
    did not read. A behavior break (new code throws where the old silently coerced, a
    default silently changes what users see) is a `warning`/`info` finding with quoted
@@ -245,7 +245,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    content and line numbers; do not re-read added files to confirm them. Read
    base (old-side) files only when a finding needs old-side behavior the
    artifact does not show (e.g. what the old code did with invalid input),
-   one targeted read per finding/region, batched in parallel when several are needed — read the BASE version via `git show <base>:<path>` (the on-disk file is the head version). Pure
+   one targeted read per finding/region, batched in parallel when several are needed — read the BASE version via `git show <base>:<path>` (the on-disk file is the head version). Budget: at most one batched base read per finding that needs old-side behavior (at most 4 files total unless findings justify more); never read base versions of docs, gitignore, or lockfiles — their diff hunks already show everything. Pure
    judgment calls with no defect are key changes only, not findings. Do not file findings
    for style. Do not re-report defects the current diff has genuinely fixed.
 5. **Validate before writing (pre-write self-check).** Confirm the files array lists every
@@ -260,7 +260,7 @@ defaults above, and every substantive chapter carries at least one linked findin
 least one key-change question (`checked_clear` is note-only, `null` in the skeleton, and
 does NOT satisfy the floor), every behavior break carries a finding with quoted
 evidence (not question-only), and no decision is asked twice across chapters
-(one question per decision, in the chapter that owns it). Fix any failure before writing the file.
+(one question per decision, in the chapter that owns it). Apply only constraints stated in this workflow and enforced by `show` — titles are capped at 8 words (no character cap); do not invent stricter limits or extra validators. If a self-check you devised conflicts with this workflow, this workflow wins. Fix any failure before writing the file.
 6. **Write the agent-output JSON and hand it to `openfox show`.** Write exactly one
    canonical JSON object with schema_version "2" and the fields review_id, repository,
    pull_request, base_sha, head_sha, generated_at, summary, chapters, files, findings, and
@@ -271,7 +271,7 @@ evidence (not question-only), and no decision is asked twice across chapters
    satisfy the floor — see step 2). Write it to
    `.openfox/agent-output.json` in the project (create `.openfox/` if needed). Do not emit
    the JSON to chat, and never use the chapter id `chapter-other-changes` (reserved:
-   `show` synthesizes that chapter). Then, from the project root, run
+   `show` synthesizes that chapter). Before the first `show`, run a local parse-and-shape gate and fix locally (at most two repair rounds, feeding yourself the exact error): quietly load the file and assert `chapters`, `files`, `findings`, `quality` are top-level keys (never nested inside `summary`) — e.g. `python3 -c "import json; d=json.load(open('.openfox/agent-output.json')); assert all(k in d for k in ('chapters','files','findings','quality')), sorted(d)"` (no output on success; parse errors surface here, before any side effect). If no python3 is available, use the equivalent `node -e` load+assert; if no parser is available, say so and proceed to `show`. `show` remains the semantic validator; this gate only catches malformed/nested JSON before the side-effecting call. Then, from the project root, run
    `openfox show .openfox/agent-output.json --scope <the exact step-1 scope arguments>`.
    `show` recomputes the diff independently and hard-fails with exit 4 (nothing stored,
    any prior export untouched) listing Missing/Extra/Duplicate hunks unless every
