@@ -1,0 +1,12 @@
+[package]
+name = "fox-feedback"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fox-schema = { path = "../fox-schema" }
+serde_json = "1"
+thiserror = "2"

@@ -1,0 +1,170 @@
+name: review
+
+# Unprivileged review generation (spec §12.1/§12.2 trust split).
+# This workflow runs on pull_request and workflow_dispatch events
+# with read-only permissions and no deployment secrets. The
+# pull_request leg executes ONLY base-SHA code; the workflow_dispatch
+# leg executes the write-access dispatcher-selected ref
+# (github.ref_name). On both legs the PR head is fetched as git
+# objects (data) and never checked out or executed. The trusted deploy workflow consumes the uploaded
+# artifact as data only. Fork PRs receive no repository secrets, so
+# the provider-secret gate below turns them into a skipped marker
+# artifact instead of a review; a maintainer reruns generation via
+# workflow_dispatch (pr_number input) from the base context.
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to review (maintainer rerun; diff fetched as data)"
+        required: true
+        type: string
+
+concurrency:
+  group: openfox-review-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      OPENFOX_LLM_PROVIDER: ${{ vars.OPENFOX_LLM_PROVIDER }}
+      OPENFOX_LLM_MODEL: ${{ vars.OPENFOX_LLM_MODEL }}
+      OPENFOX_LLM_API_KEY_ENV: ${{ vars.OPENFOX_LLM_API_KEY_ENV || 'OPENAI_API_KEY' }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Resolve PR context (values treated as data)
+        id: pr
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO_ID: ${{ github.event.repository.id }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          mkdir -p artifact
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            case "$INPUT_PR_NUMBER" in
+              ''|*[!0-9]*) echo "::error::pr_number input must be a positive integer"; exit 1;;
+            esac
+            pr_json=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${INPUT_PR_NUMBER}")
+            pr_number="$INPUT_PR_NUMBER"
+            base_sha=$(printf '%s' "$pr_json" | jq -r .base.sha)
+            head_sha=$(printf '%s' "$pr_json" | jq -r .head.sha)
+          else
+            pr_number="$EVENT_PR_NUMBER"
+            base_sha="$EVENT_BASE_SHA"
+            head_sha="$EVENT_HEAD_SHA"
+          fi
+          printf '%s\n' "$pr_number" > artifact/pr_number.txt
+          printf '%s\n' "$head_sha" > artifact/head_sha.txt
+          {
+            echo "pr_number=$pr_number"
+            echo "base_sha=$base_sha"
+            echo "head_sha=$head_sha"
+            echo "repository_id=$REPO_ID"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Provider-secret gate (fork PRs receive no secrets)
+        id: gate
+        run: |
+          set -eu
+          key_env_name="${OPENFOX_LLM_API_KEY_ENV:-OPENAI_API_KEY}"
+          key_value="${!key_env_name:-}"
+          if [ -z "$key_value" ]; then
+            printf 'skipped-fork-no-secret\n' > artifact/skipped-fork-no-secret
+            echo "outcome=skipped" >> "$GITHUB_OUTPUT"
+            echo "skipped: provider secret env ${key_env_name} is absent (fork PR policy); no review generated"
+          else
+            echo "outcome=ready" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out trusted base code (pull_request)
+        if: steps.gate.outputs.outcome == 'ready' && github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out trusted code (workflow_dispatch)
+        if: steps.gate.outputs.outcome == 'ready' && github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch PR head objects as data (never checked out)
+        if: steps.gate.outputs.outcome == 'ready'
+        env:
+          STEP_PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          STEP_HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            fetch --no-tags origin "refs/pull/${STEP_PR_NUMBER}/head"
+          fetched=$(git rev-parse 'FETCH_HEAD^{commit}')
+          if [ "$fetched" != "$STEP_HEAD_SHA" ]; then
+            echo "::error::fetched head ${fetched} != expected ${STEP_HEAD_SHA}"
+            exit 1
+          fi
+
+      - name: Build openfox from trusted code
+        if: steps.gate.outputs.outcome == 'ready'
+        run: cargo build --release -p fox-cli --locked
+
+      - name: Generate review IR (base..head objects; head never checked out)
+        if: steps.gate.outputs.outcome == 'ready'
+        env:
+          STEP_PR_NUMBER: ${{ steps.pr.outputs.pr_number }}
+          STEP_BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          STEP_HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          STEP_REPO_ID: ${{ steps.pr.outputs.repository_id }}
+        run: |
+          set -eu
+          owner="${GITHUB_REPOSITORY%%/*}"
+          repo_name="${GITHUB_REPOSITORY#*/}"
+          target/release/openfox review \
+            --repo . \
+            --base "$STEP_BASE_SHA" \
+            --head "$STEP_HEAD_SHA" \
+            --output artifact/review.json \
+            --repository-owner "$owner" \
+            --repository-name "$repo_name" \
+            --repository-id "$STEP_REPO_ID" \
+            --pr-number "$STEP_PR_NUMBER" \
+            --pr-url "https://github.com/${GITHUB_REPOSITORY}/pull/${STEP_PR_NUMBER}" \
+            --provider "${OPENFOX_LLM_PROVIDER:-}" \
+            --model "${OPENFOX_LLM_MODEL:-}"
+
+      - name: Validate IR and render HTML
+        if: steps.gate.outputs.outcome == 'ready'
+        run: |
+          set -eu
+          python3 -m json.tool artifact/review.json > /dev/null
+          target/release/openfox render \
+            --input artifact/review.json \
+            --output artifact/review.html
+
+      - name: Upload review artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: openfox-review
+          path: artifact/
+          if-no-files-found: error
+          overwrite: true

@@ -1,0 +1,3 @@
+# Clippy configuration for OpenFox.
+# MSRV mirrors rust-toolchain.toml and ci.yml so lints never suggest newer features (D2).
+msrv = "1.89.0"

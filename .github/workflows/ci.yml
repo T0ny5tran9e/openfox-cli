@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# D2: the MSRV and the CI image are pinned here and in rust-toolchain.toml.
+# Keep MSRV / RUST_IMAGE in sync with rust-toolchain.toml (channel = "1.89").
+env:
+  MSRV: "1.89.0"
+  RUST_IMAGE: "rust:1.89"
+  # Node tooling is not used by this scaffold; when a Node job is added it must
+  # use this pinned pnpm version (packageManager in package.json) - never npm.
+  PNPM_VERSION: "pnpm@12.29.0"
+  # Pinned gitleaks release used by the secret-scan job (deterministic image tag).
+  GITLEAKS_VERSION: "v8.28.0"
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    container: rust:1.89
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: cargo fmt --all -- --check
+
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    container: rust:1.89
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: cargo check --workspace --all-targets --locked
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    container: rust:1.89
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    container: rust:1.89
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: cargo test --workspace --locked
+
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    container: rust:1.89
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install audit tooling deterministically
+        run: cargo install --locked cargo-audit cargo-deny
+      - name: Advisory audit
+        run: cargo audit
+      - name: License, ban and source policy
+        run: cargo deny check
+
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-latest
+    # Pinned image tag - no ad-hoc download script.
+    container: zricethezav/gitleaks:v8.28.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Secret scan (gitleaks v8.28.0)
+        run: gitleaks detect --source . --no-git --redact

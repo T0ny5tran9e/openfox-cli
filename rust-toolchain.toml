@@ -1,0 +1,6 @@
+# D2: MSRV = max(edition-2024 minimum 1.85, rustc of the selected CI image rust:1.89)
+# = max(1.85, 1.89.0) = 1.89.0. Keep this channel in sync with ci.yml (MSRV / RUST_IMAGE).
+[toolchain]
+channel = "1.89"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

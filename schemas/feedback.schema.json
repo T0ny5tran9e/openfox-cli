@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Feedback",
+  "description": "A structured feedback document submitted against a specific review generation.",
+  "type": "object",
+  "required": [
+    "feedback",
+    "head_sha",
+    "pull_request_number",
+    "repository_id",
+    "review_id",
+    "schema_version"
+  ],
+  "properties": {
+    "feedback": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/FeedbackEntry"
+      }
+    },
+    "head_sha": {
+      "type": "string"
+    },
+    "pull_request_number": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0.0
+    },
+    "repository_id": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0.0
+    },
+    "review_id": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "FeedbackEntry": {
+      "description": "One structured annotation. Feedback is untrusted input and is never interpreted as HTML or JavaScript.",
+      "type": "object",
+      "required": [
+        "body",
+        "created_at",
+        "id",
+        "kind",
+        "target"
+      ],
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/FeedbackKind"
+        },
+        "target": {
+          "$ref": "#/definitions/Target"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FeedbackKind": {
+      "description": "Closed set of feedback kinds supported in Cycle 1 (spec §8.3).",
+      "type": "string",
+      "enum": [
+        "general_comment",
+        "finding_comment",
+        "text_annotation",
+        "element_annotation",
+        "request_clarification",
+        "dismiss_finding"
+      ]
+    },
+    "Target": {
+      "description": "The location a feedback entry attaches to.",
+      "type": "object",
+      "required": [
+        "end_line",
+        "file_path",
+        "start_line"
+      ],
+      "properties": {
+        "end_line": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "file_path": {
+          "type": "string"
+        },
+        "finding_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start_line": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

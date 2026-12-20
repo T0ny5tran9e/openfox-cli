@@ -1,0 +1,20 @@
+{
+  "name": "openfox-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "openfox-cli project tooling (pnpm only - never npm)",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "ra": "rust-anything",
+    "ra:doctor": "rust-anything doctor",
+    "ra:analyze": "rust-anything analyze .",
+    "ra:mcp": "rust-anything mcp"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0",
+    "rust-anything": "^5.3.1"
+  }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "fox-render"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+fox-diff = { path = "../fox-diff" }
+fox-schema = { path = "../fox-schema" }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"

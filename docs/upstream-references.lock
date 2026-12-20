@@ -1,0 +1,101 @@
+# upstream-references.lock
+#
+# Immutable pins for every upstream repository audited before any OpenFox code
+# copies or reimplements behavior from it. Resolved 2026-12-14 via the GitHub
+# API (gh authenticated), each pin cross-checked by a `git clone --depth 1`
+# whose HEAD matched the recorded SHA. Do not edit a SHA by hand: re-resolve
+# and regenerate this file instead.
+#
+# Format contract (asserted by scripts/check-provenance.sh):
+#   - every [repo "URL"] header is followed by a `commit_sha =` line matching
+#     ^[0-9a-f]{40}$
+#   - every repo block contains an `inspected_paths:` section with >=1 path line
+
+[meta]
+generated_at = 2026-12-14T14:26:57Z
+resolver = gh cli 2.107.0 (authenticated, T0ny5tran9e) + git clone --depth 1 cross-check
+platform = linux
+
+# spec is materialized in Todo 3; this placeholder is consumed then.
+[spec]
+path = docs/spec.md
+sha256 = 6a5316d15afb2d249bbdab51e811314463e2372e23847ae81829c11362f4cfd7
+
+[repo "openfox"]
+default_branch = main
+commit_sha = 59b977bbd369006555dddc6b85797ba5f4bb698b
+resolved_at = 2026-12-14T14:26:57Z
+resolution_method = gh api repos/OpenFox/openfox/commits/HEAD (branch main); confirmed by git clone --depth 1 HEAD
+inspected_paths:
+  LICENSE | MIT License | Copyright (c) 2026 Stage
+  package.json | "license": "MIT"
+  packages/cli/package.json | "license": "MIT"
+  packages/types/package.json | no license field; covered by root MIT LICENSE
+  packages/web/package.json | no license field; covered by root MIT LICENSE
+  assets/stage-mark.svg | no separate license marker; covered by root MIT LICENSE
+  assets/screenshot.png | no separate license marker; covered by root MIT LICENSE
+  packages/web/public/favicon-16.png | no separate license marker; covered by root MIT LICENSE
+  packages/web/public/favicon-32.png | no separate license marker; covered by root MIT LICENSE
+  packages/web/public/favicon.ico | no separate license marker; covered by root MIT LICENSE
+  packages/web/src/lib/format-chapter-markdown.ts | root MIT LICENSE
+  packages/web/src/lib/format-prologue-markdown.ts | root MIT LICENSE
+  packages/web/src/lib/parse-diff.ts | root MIT LICENSE
+  packages/web/src/lib/diff-typography.ts | root MIT LICENSE
+  packages/web/src/lib/diff-types.ts | root MIT LICENSE
+  packages/web/src/lib/file-tree.ts | root MIT LICENSE
+  packages/web/src/lib/filter-files-for-chapter.ts | root MIT LICENSE
+  packages/web/src/lib/keyboard-shortcuts.ts | root MIT LICENSE
+  packages/web/src/lib/mermaid-renderer.ts | root MIT LICENSE (mermaid itself is MIT)
+  packages/web/src/lib/github-image-proxy.ts | root MIT LICENSE
+  packages/web/src/lib/comment-drafts.ts | root MIT LICENSE
+  packages/web/src/lib/comment-draft-store.tsx | root MIT LICENSE
+  packages/web/src/lib/comment-counts.ts | root MIT LICENSE
+  (nested license scan, depth<=3) | no LICENSE/COPYING/NOTICE files other than root
+  (bundled font scan, depth<=5) | no .woff/.woff2/.ttf/.otf files present
+
+[repo "openfox"]
+default_branch = main
+commit_sha = 952b80866d6076773667e1b2ff2abe22eb79fd97
+resolved_at = 2026-12-14T14:26:57Z
+resolution_method = gh api repos/openfox/openfox/commits/HEAD (branch main); confirmed by git clone --depth 1 HEAD
+inspected_paths:
+  LICENSE | MIT License | Copyright (c) 2026 Kun Chen
+  package.json | "license": "MIT"
+  OpenFox-editor-marketing/package.json | no license field; covered by root MIT LICENSE
+  THIRD-PARTY-NOTICES.md | MIT project notice; declares dist/-vendored third parties (see gaps below)
+  src/export-bundle.js | root MIT LICENSE
+  src/html-transform.js | root MIT LICENSE
+  src/artifact-sdk.js | root MIT LICENSE
+  src/artifact-revisions.js | root MIT LICENSE
+  src/session-store.js | root MIT LICENSE
+  src/chat-messages.js | root MIT LICENSE
+  src/layout-warnings.js | root MIT LICENSE
+  src/share-password.js | root MIT LICENSE
+  src/tailscale.js | root MIT LICENSE
+  OpenFox-editor-marketing/renders/OpenFox-editor-marketing.gif | no separate license marker; covered by root MIT LICENSE
+  OpenFox-editor-marketing/renders/OpenFox-editor-marketing.mp4 | no separate license marker; covered by root MIT LICENSE
+  task-evidence/excalidraw-label-clipping/*.png | no separate license marker; covered by root MIT LICENSE (UI screenshots)
+  task-evidence/mermaid-theme/*.png | no separate license marker; covered by root MIT LICENSE (UI screenshots)
+  (nested license scan, depth<=3) | no LICENSE/COPYING/NOTICE files other than root and THIRD-PARTY-NOTICES.md
+  (bundled font scan, depth<=5) | no .woff/.woff2/.ttf/.otf files present in the repository (fonts exist only in built dist/, not in this source tree)
+
+[repo "openfox"]
+default_branch = main
+commit_sha = 24e24dc5d14ed74bdb1b4caa92bb2c78655c202f
+resolved_at = 2026-12-14T14:26:57Z
+resolution_method = gh api repos/openfox/openfox/commits/HEAD (branch main); confirmed by git clone --depth 1 HEAD
+inspected_paths:
+  LICENSE | MIT License | Copyright (c) 2026 Kun Chen
+  packages/openfox-sdk-js/LICENSE | MIT License | Copyright (c) 2026 openfox
+  packages/openfox-sdk-js/package.json | "license": "MIT"
+  package.json | no license field; covered by root MIT LICENSE
+  bench-browser/package.json | no license field; covered by root MIT LICENSE
+  bench-github/package.json | no license field; covered by root MIT LICENSE
+  catalog.yaml | root MIT LICENSE
+  principles.yaml | root MIT LICENSE
+  docs/openfox-splash.png | no separate license marker; covered by root MIT LICENSE
+  bench-browser/social/race-hf.mp4 | no separate license marker; covered by root MIT LICENSE
+  bench-browser/published-results/**/agent_output.txt | captured third-party web text (benchmark outputs) — see notices: blocked-do-not-copy
+  bench-github/published-results/** | captured third-party benchmark outputs — see notices: blocked-do-not-copy
+  (nested license scan, depth<=3) | root LICENSE plus packages/openfox-sdk-js/LICENSE only
+  (bundled font scan, depth<=5) | no .woff/.woff2/.ttf/.otf files present

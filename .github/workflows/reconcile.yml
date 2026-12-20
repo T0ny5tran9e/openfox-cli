@@ -1,0 +1,178 @@
+name: reconcile
+
+# Scheduled reconciliation (spec §12.1 reconcile.yml, §2.1 step 13).
+# Retries failed cleanups, tears down deployments of closed PRs,
+# and expires deployments past the retention horizon. Retention
+# policy source: repository variables OPENFOX_RECONCILE_RETENTION_DAYS
+# (default 30) and OPENFOX_RECONCILE_MAX (default 20 candidates per
+# run, oldest first; the next scheduled run continues the sweep).
+# Only records owned by this repository are ever selected, and each
+# teardown re-verifies ownership in `openfox deploy teardown`;
+# unrelated or unknown deployments are never touched. One attempt
+# per candidate per run; failures are reported (job fails) and the
+# next scheduled run retries them.
+
+on:
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: read
+    env:
+      SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      OPENFOX_RECONCILE_RETENTION_DAYS: ${{ vars.OPENFOX_RECONCILE_RETENTION_DAYS || '30' }}
+      OPENFOX_RECONCILE_MAX: ${{ vars.OPENFOX_RECONCILE_MAX || '20' }}
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Check out trusted default-branch code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Resolve repository identity (values treated as data)
+        id: ctx
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          repo_json=$(gh api "repos/${GITHUB_REPOSITORY}")
+          {
+            echo "repository_id=$(printf '%s' "$repo_json" | jq -r .id)"
+            echo "default_branch=$(printf '%s' "$repo_json" | jq -r .default_branch)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Select eligible deployments from default-branch registry
+        id: select
+        env:
+          STEP_REPO_ID: ${{ steps.ctx.outputs.repository_id }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import json, os, subprocess
+          from datetime import datetime, timezone
+
+          def positive_int(name, default):
+              try:
+                  value = int(os.environ.get(name, ""))
+                  return value if value > 0 else default
+              except ValueError:
+                  return default
+
+          retention_days = positive_int("OPENFOX_RECONCILE_RETENTION_DAYS", 30)
+          max_records = positive_int("OPENFOX_RECONCILE_MAX", 20)
+          path = ".openfox/registry.json"
+          records = []
+          if os.path.isfile(path):
+              with open(path, encoding="utf-8") as f:
+                  records = json.load(f)
+          else:
+              print(f"no registry at {path}; nothing to reconcile")
+          repo_id = int(os.environ["STEP_REPO_ID"])
+          now = datetime.now(timezone.utc)
+          pr_states = {}
+
+          def pr_state(number):
+              if number not in pr_states:
+                  try:
+                      out = subprocess.run(
+                          ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{number}", "--jq", ".state"],
+                          capture_output=True, text=True, timeout=30, check=True,
+                      )
+                      pr_states[number] = out.stdout.strip()
+                  except Exception:
+                      pr_states[number] = None
+              return pr_states[number]
+
+          def parse_ts(value):
+              try:
+                  return datetime.fromisoformat(value.replace("Z", "+00:00"))
+              except Exception:
+                  return None
+
+          eligible = []
+          for r in records:
+              if r.get("status") == "cleaned":
+                  continue
+              if r.get("repository_id") != repo_id:
+                  continue
+              reasons = []
+              stamp = parse_ts(r.get("updated_at", "")) or parse_ts(r.get("created_at", ""))
+              if stamp is not None and (now - stamp).days > retention_days:
+                  reasons.append("retention-expired")
+              if r.get("status") == "failed":
+                  reasons.append("retry-failed")
+              state = pr_state(r.get("pr_number"))
+              if state == "closed":
+                  reasons.append("pr-closed")
+              elif state is None and not reasons:
+                  print(f"skipping {r.get('deployment_id')}: PR {r.get('pr_number')} state unknown; not touching")
+                  continue
+              if not reasons:
+                  continue
+              eligible.append((r.get("updated_at", ""), r, ",".join(reasons)))
+          eligible.sort(key=lambda item: item[0])
+          selected = eligible[:max_records]
+          with open("reconcile-candidates.txt", "w", encoding="utf-8") as f:
+              for _, r, reasons in selected:
+                  f.write(f"{r['deployment_id']} {r['domain']} {r['pr_number']} {reasons}\n")
+                  print(f"candidate {r['deployment_id']} PR {r['pr_number']} ({','.join([reasons])})")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"count={len(selected)}\n")
+              f.write(f"over_cap={len(eligible) - len(selected)}\n")
+          print(f"{len(selected)} candidate(s); {len(eligible) - len(selected)} deferred over cap {max_records}")
+          PY
+
+      - name: Install pinned Surge CLI via pnpm
+        id: surge
+        if: steps.select.outputs.count != '0'
+        run: |
+          set -eu
+          if ! pnpm --version > /dev/null 2>&1; then
+            corepack enable
+            corepack prepare pnpm@12.29.0 --activate
+          fi
+          surge_dir="${RUNNER_TEMP}/surge-tools"
+          mkdir -p "$surge_dir"
+          pnpm --dir "$surge_dir" add surge@0.59.0
+          surge_exe="$surge_dir/node_modules/.bin/surge"
+          "$surge_exe" --version
+          echo "exe=$surge_exe" >> "$GITHUB_OUTPUT"
+
+      - name: Build openfox from trusted code
+        if: steps.select.outputs.count != '0'
+        run: cargo build --release -p fox-cli --locked
+
+      - name: Tear down eligible deployments and mark registry cleaned
+        if: steps.select.outputs.count != '0'
+        env:
+          STEP_REPO_ID: ${{ steps.ctx.outputs.repository_id }}
+          STEP_DEFAULT_BRANCH: ${{ steps.ctx.outputs.default_branch }}
+          SURGE_EXE: ${{ steps.surge.outputs.exe }}
+        run: |
+          set -eu
+          fail=0
+          while read -r deployment_id domain pr_number reasons; do
+            [ -n "$deployment_id" ] || continue
+            echo "tearing down PR ${pr_number} deployment ${deployment_id} (${domain}) [${reasons}]"
+            if ! target/release/openfox deploy teardown \
+              --repo "$GITHUB_REPOSITORY" \
+              --pr "$pr_number" \
+              --deployment-id "$deployment_id" \
+              --domain "$domain" \
+              --repository-id "$STEP_REPO_ID" \
+              --registry-branch "$STEP_DEFAULT_BRANCH" \
+              --surge-executable "$SURGE_EXE"; then
+              echo "::error::teardown failed for deployment ${deployment_id}; next reconcile run retries"
+              fail=1
+            fi
+          done < reconcile-candidates.txt
+          exit "$fail"
