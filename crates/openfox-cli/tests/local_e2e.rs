@@ -245,6 +245,31 @@ fn dummy_project_local_review_end_to_end() {
         .unwrap_or_else(|e| panic!("review.json readable: {e}\n{}", show(&o)));
     let review: serde_json::Value = serde_json::from_str(&text)
         .unwrap_or_else(|e| panic!("review.json parses: {e}\n{text}\n{}", show(&o)));
+    // (a2) chapters also writes the diff.json sidecar next to review.json.
+    let diff_sidecar = repo.join(".openfox/diff.json");
+    let sidecar_text = fs::read_to_string(&diff_sidecar)
+        .unwrap_or_else(|e| panic!("diff.json sidecar readable: {e}\n{}", show(&o)));
+    let sidecar: serde_json::Value = serde_json::from_str(&sidecar_text).unwrap_or_else(|e| {
+        panic!(
+            "diff.json sidecar parses: {e}\n{sidecar_text}\n{}",
+            show(&o)
+        )
+    });
+    assert_eq!(
+        sidecar["base_sha"], review["base_sha"],
+        "sidecar base matches IR"
+    );
+    assert_eq!(
+        sidecar["head_sha"], review["head_sha"],
+        "sidecar head matches IR"
+    );
+    assert!(
+        !sidecar["files"]
+            .as_array()
+            .expect("sidecar files array")
+            .is_empty(),
+        "sidecar carries the diff inventory:\n{sidecar_text}"
+    );
     let chapter_ids = ids(&review, "chapters", "id");
     for want in ["chapter_auth", "chapter_billing", "chapter_config"] {
         assert!(
@@ -492,6 +517,13 @@ fn dummy_project_local_review_end_to_end() {
         .unwrap_or_else(|e| panic!("html exists: {e}\n{}", show(&o)))
         .len();
     assert!(len > 0, "html non-empty, len={len}\n{}", show(&o));
+    let html_text =
+        fs::read_to_string(&html).unwrap_or_else(|e| panic!("html readable: {e}\n{}", show(&o)));
+    assert!(
+        html_text.contains("id=\"diff-data\""),
+        "render embeds the sibling diff.json sidecar:\n{}",
+        show(&o)
+    );
 
     // Unknown chapter id must fail with exit 2 and mention the id.
     let o = openfox(

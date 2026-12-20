@@ -1,21 +1,34 @@
 //! Typed diff model: the inventory and hunk/line shapes consumed by
 //! finding validation (spec §8.1) and rendering (Todo 15).
+//!
+//! Every type derives `Serialize`/`Deserialize`: the snapshot is persisted
+//! as the `diff.json` sidecar next to the review output (a regenerable
+//! cache, never required — see `openfox-cli`) and re-read by `render`.
+
+use serde::{Deserialize, Serialize};
 
 /// Change status of one file between base and head, from
-/// `git diff --name-status` status letters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// `git diff --name-status` status letters. Serialized values match
+/// [`FileStatus::as_str`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FileStatus {
     /// `A`: added in head.
+    #[serde(rename = "added")]
     Added,
     /// `M`: modified.
+    #[serde(rename = "modified")]
     Modified,
     /// `D`: deleted in head.
+    #[serde(rename = "deleted")]
     Deleted,
     /// `R`: renamed (with `--find-renames`).
+    #[serde(rename = "renamed")]
     Renamed,
     /// `C`: copied (with `--find-copies`).
+    #[serde(rename = "copied")]
     Copied,
     /// `T`: type changed (e.g. file to symlink).
+    #[serde(rename = "typechange")]
     TypeChanged,
 }
 
@@ -50,7 +63,8 @@ impl FileStatus {
 }
 
 /// Kind of one line inside a hunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LineKind {
     /// ` ` prefix: present on both sides.
     Context,
@@ -61,7 +75,7 @@ pub enum LineKind {
 }
 
 /// One line of a hunk, with its line number on each side it belongs to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffLine {
     /// Context, addition, or deletion.
     pub kind: LineKind,
@@ -80,7 +94,7 @@ pub struct DiffLine {
 ///
 /// Starts follow Git's convention: when a count is 0, the start is the line
 /// number *before* the affected range (`0` for the start of the file).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hunk {
     /// First base line of the hunk (or the line before, when `old_count == 0`).
     pub old_start: u32,
@@ -123,7 +137,7 @@ fn line_in_range(line: u32, start: u32, count: u32) -> bool {
 /// `path`, `status`, `additions`, and `deletions` map losslessly onto
 /// `openfox_schema::FileEntry`; `binary` files always carry `0/0` counts and no
 /// hunks (Git reports `-`/`-` in numstat for them).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangedFile {
     /// Repository-relative path in head (for deletions: the base path).
     pub path: String,
@@ -140,12 +154,20 @@ pub struct ChangedFile {
     pub binary: bool,
     /// Text hunks; empty for binary files and mode-only changes.
     pub hunks: Vec<Hunk>,
+    /// True when [`crate::acquire`] marked this file ignored by the
+    /// default-ignore patterns layered with the repo-root `.openfoxignore`
+    /// (see `ignore_filter`). Ignored files stay in the snapshot —
+    /// validation coverage includes them; the marker only lets the
+    /// prompt/render treat them as inventory-only. Absent in older
+    /// sidecars, where it defaults to `false`.
+    #[serde(default)]
+    pub ignored: bool,
 }
 
 /// Result of a successful acquisition: both refs resolved to full SHAs plus
 /// the changed-file inventory. An empty diff yields `files == []` with
 /// `base_sha == head_sha` — an explicit, definitive empty state (spec §10).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffSnapshot {
     /// Full commit SHA the base ref resolved to.
     pub base_sha: String,

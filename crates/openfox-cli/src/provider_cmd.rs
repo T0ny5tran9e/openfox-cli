@@ -73,6 +73,7 @@ pub(crate) async fn run_provider_list(repo: &Path) -> Result<CmdOutcome, CliErro
     Ok(CmdOutcome {
         human: lines.join("\n"),
         json: json.to_string(),
+        exit_code: 0,
     })
 }
 
@@ -120,6 +121,7 @@ pub(crate) async fn run_provider_check(name: &str, repo: &Path) -> Result<CmdOut
         return Ok(CmdOutcome {
             human: format!("direct: {detail}"),
             json: json.to_string(),
+            exit_code: 0,
         });
     }
     let probe = probe_known(kind).await;
@@ -133,6 +135,7 @@ pub(crate) async fn run_provider_check(name: &str, repo: &Path) -> Result<CmdOut
             Ok(CmdOutcome {
                 human: format!("{}: {detail}", kind.label()),
                 json: json.to_string(),
+                exit_code: 0,
             })
         }
         Probe::Absent => Err(CliError::Provider(format!(
@@ -204,5 +207,6 @@ pub(crate) async fn run_doctor(repo: &Path) -> Result<CmdOutcome, CliError> {
     Ok(CmdOutcome {
         human: lines.join("\n"),
         json: json.to_string(),
+        exit_code: 0,
     })
 }

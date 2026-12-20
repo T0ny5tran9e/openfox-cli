@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 openfox-diff = { path = "../openfox-diff" }
 openfox-schema = { path = "../openfox-schema" }
 serde_json = "1"

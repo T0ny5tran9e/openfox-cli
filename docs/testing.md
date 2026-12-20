@@ -8,12 +8,12 @@ This document lists the checks that prove OpenFox v1 behaves as specified in `do
 cargo test --workspace
 ```
 
-- `openfox-schema` tests pin the Review IR and feedback shapes, deny unknown fields, reject unknown schema versions, and accept the local identity defaults (repository owner empty, name `local`, ID `0`; pull request number `0`, URL empty).
-- `openfox-diff` tests cover base and head resolution, the `-z` inventory format, patch parsing, and empty-diff handling against temporary Git repositories created inside the test.
+- `openfox-schema` tests pin the Review IR v2 and feedback shapes, deny unknown fields, reject unknown schema versions, migrate v1 documents (prologue string to `outcome`, validated chapter `risk`), default absent v2 fields, exercise the v2 fixture fields, and accept the local identity defaults (repository owner empty, name `local`, ID `0`; pull request number `0`, URL empty).
+- `openfox-diff` tests cover base and head resolution, the `-z` inventory format, patch parsing, empty-diff handling against temporary Git repositories created inside the test, default-ignore plus `.openfoxignore` marking (negation re-includes, anchored and parent patterns), and snapshot serde round-trip with legacy sidecars defaulting `ignored` to false.
 - `openfox-core` tests pin stable ID determinism: the same input yields the same ID across runs and machines.
 - `openfox-feedback` tests cover schema validation and stale rejection by generation and by head SHA.
-- `openfox-render` tests cover escaping of untrusted text, refusal of credential-shaped input, and single-file output with no external references.
-- `openfox-review` tests cover empty-diff short-circuit (no agent call), chapter coverage against the snapshot, and post-validation identity mismatches as schema errors.
+- `openfox-render` tests cover escaping of untrusted text, refusal of credential-shaped input, single-file output with no external references, guided prologue and chapter rendering, hidden empty chrome, header minimalism with degraded marking, embedded diff rendering, and the Markdown XSS corpus.
+- `openfox-review` tests cover empty-diff short-circuit (no agent call), chapter coverage against the snapshot, post-validation identity mismatches as schema errors, dangling `hunk_refs` as hard failures, and quality-tier degradation (substantive chapter without content, empty review, unreferenced hunks) with the pipeline overwriting model-supplied `quality`.
 
 ## 🤖 Agent adapter tests
 
@@ -34,18 +34,36 @@ CLI tests run the built `openfox` binary against temporary projects and assert s
 
 - `openfox chapters --opencode ./project` and `openfox chapters --agent opencode --project ./p` both produce a plan with stable IDs covering every changed file.
 - `openfox chapter --id x` generates the named chapter. An unknown ID exits non-zero and writes nothing.
-- `openfox review` writes `.openfox/review.json` by default with the local identity defaults, and refuses invalid agent output with exit `4`.
+- `openfox review` prints the validated IR JSON to stdout by default (no file, no sidecar) and, with `--output <path>`, writes the IR file plus a sibling `diff.json`, with the local identity defaults in both modes; it refuses invalid agent output with exit `4`.
 - `openfox diff --project ./p --base <ref> --head <ref> --json` emits exactly one JSON object and makes no agent call, proven by running it with no agent on `PATH`.
-- `openfox render --input .openfox/review.json --output .openfox/review.html` writes one HTML file containing no external references. Credential-shaped input exits `9` and writes nothing.
+- `openfox render --input .openfox/review.json --output .openfox/review.html` writes one HTML file containing no external references. Credential-shaped input exits `9` and writes nothing. `review` with file output writes the sibling `diff.json` sidecar, `render` resolution prefers `--diff` over the sibling over `--project` re-acquisition, and a degraded-quality render exits `6` after writing in both human and `--json` modes.
 - `openfox feedback inspect` lists targets without modifying files. `openfox feedback validate` exits `8` on stale generation or head SHA, `4` on schema failure, and `0` on a current, well-formed file.
 - `openfox doctor` exits `0` with tools present and reports missing tools as findings when they are absent. It creates and modifies no files.
 - Global `--json` on every command yields exactly one JSON object on stdout, with diagnostics confined to stderr.
+
+## 🧭 Guided-review refinement coverage
+
+Test files for the guided-review refinement exist in the tree and passed at the final gate: cargo workspace 184 passed and the Playwright browser suite 36/36 (2026-12-15). No live-model run is claimed here beyond the recorded live run in `docs/acceptance-checklist.md`.
+
+| Area | Test file | Coverage |
+|---|---|---|
+| Schema v2 and migration | `crates/openfox-schema/tests/ir.rs` | `fixture_exercises_v2_fields`, `v1_migrates_to_v2_preserving_prologue_and_risk`, `v1_unknown_risk_fails_closed`, `v2_unknown_enum_values_fail_closed`, `v2_new_fields_default_when_absent`, `unknown_schema_version_fails_closed` |
+| Quality tier and hunk refs | `crates/openfox-review/tests/review.rs` | `qa_failure_dangling_hunk_ref_file_is_rejected_without_ir`, `qa_failure_dangling_hunk_ref_old_start_is_rejected_without_ir`, `qa_degraded_substantive_chapter_without_content_warns_but_emits_ir`, `qa_degraded_empty_review_and_unreferenced_hunks_warn`, prompt skeleton carrying v2 `quality` full |
+| Guided render and Markdown | `crates/openfox-render/tests/render.rs` | `prologue_sections_render_guided_content`, `chapter_risk_checklist_grouped_files_and_checked_clear_render`, `header_omits_zero_and_empty_rows_and_marks_degraded_quality`, `empty_chrome_is_hidden_and_skip_link_still_resolves`, `markdown_writer_blocks_xss_corpus_and_renders_safe_constructs`, `render_with_diff_embeds_diff_block_generation_and_file_sections`, `malicious_diff_text_cannot_break_out_of_data_block`, viewed-state controls and `localStorage` probe in the shell test |
+| Ignore filtering | `crates/openfox-diff/tests/diff.rs` | `default_patterns_mark_lockfiles_ignored_but_keep_them_in_snapshot`, `openfoxignore_negation_reincludes_a_default_pattern`, `openfoxignore_anchored_and_parent_directory_patterns_match`, `snapshot_serde_round_trips_and_legacy_files_default_ignored_false` |
+| Sidecar and render resolution | `crates/openfox-cli/tests/cli.rs`, `crates/openfox-cli/tests/local_e2e.rs` | `review_with_output_writes_sibling_diff_sidecar`, `render_embeds_sibling_diff_sidecar`, `render_diff_flag_wins_over_stale_sibling_and_stale_sibling_falls_through`, `render_project_flag_reacquires_diff_by_ir_shas`, `render_degraded_quality_exits_six_after_writing_in_both_modes` |
+
+The prompt inventory-only branch for ignored files is wired via `is_inventory_only` reading the snapshot `ignored` marker (see the `.openfoxignore` filtering section in `docs/spec.md`); the marking tests above prove snapshot marking, and prompt omission follows from the same marker.
+
+The `filter-files` merger behind ignore marking carries its own rust-anything evidence (recorded in ADR-0011 in `docs/decisions.md`): bridge, then record of 862 cases, then diff at 862 of 862, then gate pass on the scaffold unit, merged into `openfox-diff` with the scaffold deleted.
+
+Deferred, with tests deliberately not claimed: repair-prompt loop (none ships), syntax highlighting (no dependency), and pre-rendered Mermaid SVG (source-only `<pre>` rendering is what the XSS corpus and guided render tests cover).
 
 ## 🌐 Browser tests
 
 Renderer output is exercised in headless Chromium, Firefox, and WebKit through the Playwright suite pinned in the project tooling.
 
-> NOT RUN as of 2026-12-15 - below describes intended assertions from the earlier hosted cycle.
+> PASS as of 2026-12-15: the Playwright browser suite passed 36/36 (12 tests x chromium, firefox, and webkit), including guided-review selectors, viewed-state interaction, and the zero-external-requests offline check on the refined render in `tests/browser/review.spec.ts`.
 
 - The rendered file loads from a local path with network access blocked at the browser level, and the test asserts zero outbound requests.
 - Chapter navigation, finding display, and feedback export controls respond to scripted interaction.
@@ -75,7 +93,7 @@ Manual smoke path for a first run, using a throwaway local repository:
 openfox doctor
 openfox diff --project ./demo --base main --head HEAD --json
 openfox chapters --agent opencode --project ./demo
-openfox review --project ./demo --base main --head HEAD
+openfox review --project ./demo --base main --head HEAD --output .openfox/review.json
 openfox render --input .openfox/review.json --output .openfox/review.html
 openfox feedback validate --input .openfox/feedback.json --json
 ```

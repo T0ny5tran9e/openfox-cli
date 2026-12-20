@@ -31,8 +31,13 @@
 //! (no diff block, no generation row — never fabricated).
 //!
 //! Export safety (spec §11.4/§11.5): every IR-derived string is HTML-escaped
-//! as text or attribute content; IR strings are never used as `href`/`src`
-//! values. The embedded JSON has `<`, `>`, and `&` unicode-escaped so no
+//! as text or attribute content; IR strings are never emitted verbatim as
+//! `href`/`src` values. Emitted `href`s are server-generated internal
+//! anchors (`#chapter-…`, `#file-…`, `#hunk-…`) or Markdown link
+//! destinations that passed the `safe_href` allowlist in `markdown.rs`
+//! (fragment, schemeless relative reference, or `http`/`https`/`mailto`
+//! with controls stripped); a destination outside the allowlist drops
+//! the `href` entirely. The embedded JSON has `<`, `>`, and `&` unicode-escaped so no
 //! payload can break out of the data block. The CSP meta is hash-only
 //! (`default-src 'none'` plus `sha256-` hashes over the exact emitted style
 //! and script bytes); it contains no `'unsafe-inline'`. The executable
@@ -48,18 +53,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openfox_diff::DiffSnapshot;
-use openfox_schema::{Finding, Review};
+use openfox_schema::{Finding, QualityStatus, Review};
 use thiserror::Error;
 
 mod chrome;
 mod credentials;
 mod diff_html;
 mod escaping;
+mod markdown;
 mod sections;
 
 use credentials::credential_pattern;
 use escaping::{escape_html, neutralize_json, sha256_base64};
-use sections::{finding_html, push_files, push_header, push_summary};
+use sections::{finding_html, push_chapter, push_files, push_header, push_summary};
 
 const CSS: &str = include_str!("../assets/review.css");
 const SCRIPT: &str = include_str!("../assets/review.js");
@@ -123,10 +129,14 @@ pub fn render_with_diff(
 
     let mut out =
         String::with_capacity(json.len() + CSS.len() + SCRIPT.len() + FEEDBACK_SCRIPT.len() + 4096);
-    out.push_str(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
-    );
+    let quality = match review.quality.status {
+        QualityStatus::Full => "full",
+        QualityStatus::Degraded => "degraded",
+    };
+    out.push_str(&format!(
+        "<!doctype html>\n<html lang=\"en\" data-quality=\"{quality}\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+    ));
     out.push_str(&format!(
         "<meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n"
     ));
@@ -136,10 +146,10 @@ pub fn render_with_diff(
     ));
     out.push_str(&format!("<style>{CSS}</style>\n</head>\n<body>\n"));
 
-    chrome::push_skip_link(&mut out);
+    chrome::push_skip_link(&mut out, review);
     push_header(&mut out, review, generation);
     out.push_str("<div class=\"review-layout\">\n");
-    chrome::push_nav(&mut out, review);
+    chrome::push_nav(&mut out, review, has_diff);
     out.push_str("<main class=\"review-main\" id=\"review-main\">\n");
     push_summary(&mut out, review);
     push_files(&mut out, review);
@@ -151,42 +161,13 @@ pub fn render_with_diff(
         .iter()
         .map(|finding| (finding.id.as_str(), finding))
         .collect();
-    let mut referenced: BTreeSet<&str> = BTreeSet::new();
-    for chapter in &review.chapters {
-        out.push_str(&format!(
-            "<section class=\"chapter\" id=\"chapter-{}\">\n",
-            escape_html(&chapter.id)
-        ));
-        out.push_str(&format!(
-            "<h2 class=\"chapter-title\">{}</h2>\n",
-            escape_html(&chapter.title)
-        ));
-        out.push_str(&format!(
-            "<p class=\"chapter-summary\">{}</p>\n",
-            escape_html(&chapter.summary)
-        ));
-        out.push_str(&format!(
-            "<p class=\"chapter-risk\">Risk: {}</p>\n",
-            escape_html(&chapter.risk)
-        ));
-        if !chapter.file_paths.is_empty() {
-            let paths: Vec<String> = chapter
-                .file_paths
-                .iter()
-                .map(|path| escape_html(path))
-                .collect();
-            out.push_str(&format!(
-                "<p class=\"chapter-files\">{}</p>\n",
-                paths.join(", ")
-            ));
-        }
-        for finding_id in &chapter.finding_ids {
-            referenced.insert(finding_id.as_str());
-            if let Some(finding) = by_id.get(finding_id.as_str()) {
-                out.push_str(&finding_html(finding, has_diff));
-            }
-        }
-        out.push_str("</section>\n");
+    let referenced: BTreeSet<&str> = review
+        .chapters
+        .iter()
+        .flat_map(|chapter| chapter.finding_ids.iter().map(String::as_str))
+        .collect();
+    for (index, chapter) in review.chapters.iter().enumerate() {
+        push_chapter(&mut out, review, chapter, index, &by_id, has_diff, diff);
     }
 
     let orphans: Vec<&Finding> = review

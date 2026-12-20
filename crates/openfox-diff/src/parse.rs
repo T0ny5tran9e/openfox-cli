@@ -189,6 +189,7 @@ pub(crate) fn build_inventory(
             additions,
             deletions,
             binary,
+            ignored: false,
             hunks: if binary {
                 Vec::new()
             } else {

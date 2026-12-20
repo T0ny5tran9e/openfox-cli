@@ -5,8 +5,10 @@
 
 use openfox_schema::review::stable_finding_id;
 use openfox_schema::{
-    Chapter, DiffSide, Feedback, FileEntry, Finding, PullRequest, Repository, Review, Severity,
-    Summary,
+    Chapter, Complexity, ComplexityLevel, DiffSide, Feedback, FileEntry, Finding, FocusArea,
+    FocusAreaSeverity, FocusAreaType, HunkRef, KeyChange, LineRef, LineRefSide, Prologue,
+    PrologueKeyChange, PullRequest, QualityReport, QualityStatus, Repository, Review, RiskLevel,
+    Severity, Summary,
 };
 use schemars::schema_for;
 
@@ -42,7 +44,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         generated_at: "2026-01-01T00:00:00Z".to_owned(),
         summary: Summary {
             title: "Review summary".to_owned(),
-            prologue: "What changed and why".to_owned(),
+            prologue: Prologue {
+                motivation: Some("The model layer could represent invalid states.".to_owned()),
+                root_cause: Some("Validation was scattered across call sites.".to_owned()),
+                outcome: Some("What changed and why".to_owned()),
+                diagram: Some("flowchart LR\n    main --> model".to_owned()),
+                key_changes: vec![PrologueKeyChange {
+                    summary: "Centralized model validation".to_owned(),
+                    description: "The new model type rejects invalid states at construction."
+                        .to_owned(),
+                }],
+                focus_areas: vec![FocusArea {
+                    r#type: FocusAreaType::Security,
+                    severity: FocusAreaSeverity::High,
+                    title: "Unchecked raw construction".to_owned(),
+                    description: "Call sites that bypass the validating constructor.".to_owned(),
+                    locations: vec!["src/model.rs".to_owned()],
+                }],
+                complexity: Some(Complexity {
+                    level: ComplexityLevel::Medium,
+                    reasoning: "Two files changed with one new invariant.".to_owned(),
+                }),
+            },
             risk_context: "Areas requiring attention".to_owned(),
         },
         chapters: vec![Chapter {
@@ -50,8 +73,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             title: "Data model changes".to_owned(),
             summary: "Introduces the new model".to_owned(),
             file_paths: vec!["src/model.rs".to_owned(), "src/main.rs".to_owned()],
-            risk: "medium".to_owned(),
+            hunk_refs: vec![
+                HunkRef {
+                    file_path: "src/model.rs".to_owned(),
+                    old_start: 18,
+                },
+                HunkRef {
+                    file_path: "src/main.rs".to_owned(),
+                    old_start: 1,
+                },
+            ],
+            key_changes: vec![KeyChange {
+                content: "Does the new constructor reject every invalid state?".to_owned(),
+                line_refs: vec![
+                    LineRef {
+                        file_path: "src/model.rs".to_owned(),
+                        side: LineRefSide::Additions,
+                        start_line: 20,
+                        end_line: 24,
+                    },
+                    LineRef {
+                        file_path: "src/main.rs".to_owned(),
+                        side: LineRefSide::Deletions,
+                        start_line: 5,
+                        end_line: 5,
+                    },
+                ],
+            }],
+            risk: Some(RiskLevel::Medium),
+            risk_reasons: vec!["Invalid states reached production paths.".to_owned()],
             finding_ids: vec![finding_one.clone(), finding_two.clone()],
+            checked_clear: Some(
+                "The remaining hunks in this chapter were checked and are clear.".to_owned(),
+            ),
         }],
         files: vec![
             FileEntry {
@@ -93,6 +147,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 evidence: vec!["Removed guard in the old revision".to_owned()],
             },
         ],
+        quality: QualityReport {
+            status: QualityStatus::Full,
+            warnings: Vec::new(),
+        },
     };
 
     review.validate()?;

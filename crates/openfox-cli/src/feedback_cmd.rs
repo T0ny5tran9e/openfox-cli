@@ -124,6 +124,7 @@ pub(crate) async fn run_feedback_validate(
             "next_generation": checked.next_generation,
         })
         .to_string(),
+        exit_code: 0,
     })
 }
 
@@ -158,5 +159,6 @@ pub(crate) async fn run_feedback_inspect(args: &FeedbackCheckArgs) -> Result<Cmd
             "files": by_file.iter().map(|(p, c)| serde_json::json!({"file_path": p, "entries": c})).collect::<Vec<_>>(),
         })
         .to_string(),
+        exit_code: 0,
     })
 }

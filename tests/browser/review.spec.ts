@@ -96,9 +96,119 @@ test("loads as one offline file with chapters, findings, and diff", async ({
     "new_code();",
   );
 
+  await expect(page.locator("html")).toHaveAttribute("data-quality", "full");
+  const prologue = page.locator("#summary.prologue-section");
+  await expect(prologue).toBeVisible();
+  await expect(prologue.locator(".prologue-why h3")).toHaveText(
+    "Why this change?",
+  );
+  await expect(prologue.locator(".prologue-motivation")).toContainText(
+    "single entry point for state transitions",
+  );
+  await expect(prologue.locator(".prologue-root-cause")).toContainText(
+    "bypassing validation",
+  );
+  await expect(prologue.locator(".prologue-what h3")).toHaveText(
+    "What it does",
+  );
+  await expect(prologue.locator(".prologue-outcome")).toContainText(
+    "What changed and why",
+  );
+  await expect(prologue.locator(".prologue-key-changes h3")).toHaveText(
+    "Key Changes",
+  );
+  await expect(prologue.locator(".prologue-key-change")).toHaveCount(2);
+  await expect(prologue.locator(".prologue-key-change-summary").first()).toHaveText(
+    "Guarded transitions",
+  );
+  await expect(prologue.locator(".review-focus h3")).toHaveText(
+    "Review Focus",
+  );
+  await expect(prologue.locator(".focus-area")).toHaveCount(1);
+  await expect(prologue.locator(".focus-area.severity-critical")).toContainText(
+    "State transition guard",
+  );
+  await expect(prologue.locator(".focus-location")).toHaveText("model.rs");
+  await expect(prologue.locator(".mermaid-source")).toContainText(
+    "flowchart LR",
+  );
+  await expect(prologue.locator(".complexity-pill.complexity-medium")).toContainText(
+    "medium",
+  );
+
+  const chapter1 = page.locator("#chapter-chapter_1");
+  await expect(chapter1.locator(".risk-pill.risk-medium")).toHaveText(
+    "Risk: Medium",
+  );
+  await expect(chapter1.locator(".risk-pill")).toHaveAttribute(
+    "data-risk",
+    "medium",
+  );
+  await expect(chapter1.locator(".risk-reasons li")).toHaveCount(2);
+  await expect(chapter1.locator(".risk-reasons")).toContainText(
+    "core state model",
+  );
+  await expect(
+    page.locator("#chapter-chapter_2 .risk-pill.risk-low"),
+  ).toHaveText("Risk: Low");
+  await expect(
+    page.locator("#chapter-chapter_2 .risk-reasons li"),
+  ).toHaveCount(1);
+  await expect(chapter1.locator(".what-to-review h3")).toHaveText(
+    "What to Review",
+  );
+  await expect(chapter1.locator("a.key-change-link")).toHaveAttribute(
+    "href",
+    "#hunk-src-model-rs-1",
+  );
+  await expect(chapter1.locator("a.key-change-link")).toContainText(
+    "Did the guard reject invalid transitions?",
+  );
+  await expect(chapter1.locator(".checked-clear")).toContainText(
+    "Checked clear:",
+  );
+  const chapter2Files = page.locator(
+    "#chapter-chapter_2 .files-tree .file-group",
+  );
+  await expect(chapter2Files).toHaveCount(1);
+  await expect(chapter2Files.locator(".file-dir-label")).toHaveText("src");
+  await expect(chapter2Files.locator(".file-basename")).toHaveCount(2);
+  await expect(page.locator("#files .file-entry")).toHaveCount(3);
+
+  const diffData: unknown = await page.evaluate(() => {
+    const block = document.querySelector("#diff-data");
+    return block === null
+      ? null
+      : (JSON.parse(block.textContent ?? "{}") as { files?: unknown[] }).files
+          ?.length;
+  });
+  expect(diffData).toBe(3);
+  await expect(page.locator("body")).not.toContainText(
+    "No diff data embedded",
+  );
+
   // Explicit zero-network assertion (spec 18.4 offline artifact).
   expect(externalRequests).toEqual([]);
   expect(consoleErrors).toEqual([]);
+});
+
+test("What-to-Review checklist link jumps to its hunk", async ({ page }) => {
+  await openFixture(page);
+  const link = page.locator(
+    '#chapter-chapter_1 a.key-change-link[href="#hunk-src-model-rs-1"]',
+  );
+  await link.click();
+  expect(new URL(page.url()).hash).toBe("#hunk-src-model-rs-1");
+  await expect(page.locator("#hunk-src-model-rs-1")).toBeVisible();
+  await expect(page.locator("#hunk-src-model-rs-1 .diff-hunk-header")).toContainText(
+    "@@ -1,3 +1,3 @@",
+  );
+
+  const box = page.locator(
+    '#chapter-chapter_1 .keychange-viewed-checkbox[data-viewed-id="keychange:chapter_1:0"]',
+  );
+  await box.check();
+  await expect(box).toBeChecked();
 });
 
 test("chapter navigation jumps to the chapter section", async ({ page }) => {
@@ -320,5 +430,106 @@ test("feedback note captures, bans markup, and exports JSON", async ({
   await expect(page.locator("#feedback-unsubmitted-banner")).toBeHidden();
   await expect(page.locator("#feedback-list .feedback-submitted")).toHaveCount(
     1,
+  );
+});
+
+test("viewed state persists across reload, reset clears it, and next-unreviewed focuses first unchecked", async ({
+  page,
+}) => {
+  await openFixture(page);
+  const chapterBox = page.locator('[data-viewed-id="chapter:chapter_1"]');
+  const fileBox = page.locator(
+    '#chapter-chapter_1 [data-viewed-id="file:src/model.rs"]',
+  );
+  await chapterBox.check();
+  await fileBox.check();
+  await expect(page.locator("#review-progress")).toHaveText(
+    "1/2 chapters \u00b7 1/3 files",
+  );
+
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-review-ready",
+    "true",
+  );
+  await expect(chapterBox).toBeChecked();
+  await expect(fileBox).toBeChecked();
+  await expect(page.locator("#review-progress")).toHaveText(
+    "1/2 chapters \u00b7 1/3 files",
+  );
+
+  await page.locator("#reset-viewed").click();
+  await expect(chapterBox).not.toBeChecked();
+  await expect(fileBox).not.toBeChecked();
+  await expect(page.locator("#review-progress")).toHaveText(
+    "0/2 chapters \u00b7 0/3 files",
+  );
+
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-review-ready",
+    "true",
+  );
+  await expect(chapterBox).not.toBeChecked();
+  await expect(fileBox).not.toBeChecked();
+
+  await page.locator("#next-unreviewed").click();
+  await expect(chapterBox).toBeFocused();
+});
+
+test("crafted hash fingerprint beats seeded localStorage", async ({ page }) => {
+  await openFixture(page);
+  const crafted: string = await page.evaluate(() => {
+    const boxes = Array.from(document.querySelectorAll("[data-viewed-id]"));
+    const bytes: number[] = [0];
+    boxes.forEach((box, index) => {
+      if (box.getAttribute("data-viewed-id") === "file:src/lib.rs") {
+        const slot = Math.floor(index / 8);
+        while (bytes.length <= slot) {
+          bytes.push(0);
+        }
+        bytes[slot] = (bytes[slot] ?? 0) | (1 << (index % 8));
+      }
+    });
+    let binary = "";
+    bytes.forEach((byte) => {
+      binary += String.fromCharCode(byte);
+    });
+    const encoded = btoa(binary)
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    const review = Reflect.get(window, "__openfoxReview") as {
+      review_id?: string;
+    };
+    const prefix = String(review?.review_id ?? "").slice(0, 8);
+    return prefix + "." + encoded;
+  });
+  await page.addInitScript(() => {
+    if (!window.location.hash.includes("s=")) {
+      return;
+    }
+    try {
+      window.localStorage.setItem(
+        "openfox.v2.review_browser1",
+        JSON.stringify(["chapter:chapter_2"]),
+      );
+    } catch {
+      // Storage tier unavailable on this file origin; hash must still win.
+    }
+  });
+  await page.goto(fixtureUrl + "?viewed=hash#s=" + crafted);
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-review-ready",
+    "true",
+  );
+  await expect(
+    page.locator('[data-viewed-id="file:src/lib.rs"]'),
+  ).toBeChecked();
+  await expect(
+    page.locator('[data-viewed-id="chapter:chapter_2"]'),
+  ).not.toBeChecked();
+  await expect(page.locator("#review-progress")).toHaveText(
+    "0/2 chapters \u00b7 1/3 files",
   );
 });

@@ -47,6 +47,18 @@
     "pull_request": {
       "$ref": "#/definitions/PullRequest"
     },
+    "quality": {
+      "description": "Quality-tier outcome. Absent in v1 documents and in minimal v2 documents; defaults to a full report with no warnings.",
+      "default": {
+        "status": "full",
+        "warnings": []
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/QualityReport"
+        }
+      ]
+    },
     "repository": {
       "$ref": "#/definitions/Repository"
     },
@@ -69,11 +81,17 @@
         "file_paths",
         "finding_ids",
         "id",
-        "risk",
         "summary",
         "title"
       ],
       "properties": {
+        "checked_clear": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "file_paths": {
           "type": "array",
           "items": {
@@ -86,11 +104,40 @@
             "type": "string"
           }
         },
+        "hunk_refs": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/HunkRef"
+          }
+        },
         "id": {
           "type": "string"
         },
+        "key_changes": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/KeyChange"
+          }
+        },
         "risk": {
-          "type": "string"
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RiskLevel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "risk_reasons": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "summary": {
           "type": "string"
@@ -100,6 +147,33 @@
         }
       },
       "additionalProperties": false
+    },
+    "Complexity": {
+      "description": "Model-authored complexity assessment of the whole change.",
+      "type": "object",
+      "required": [
+        "level",
+        "reasoning"
+      ],
+      "properties": {
+        "level": {
+          "$ref": "#/definitions/ComplexityLevel"
+        },
+        "reasoning": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ComplexityLevel": {
+      "description": "How complex the reviewed change is.",
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "very-high"
+      ]
     },
     "DiffSide": {
       "description": "The diff side a finding attaches to.",
@@ -195,6 +269,215 @@
       },
       "additionalProperties": false
     },
+    "FocusArea": {
+      "description": "A place where reviewers should concentrate attention.",
+      "type": "object",
+      "required": [
+        "description",
+        "severity",
+        "title",
+        "type"
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "locations": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "severity": {
+          "$ref": "#/definitions/FocusAreaSeverity"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/definitions/FocusAreaType"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FocusAreaSeverity": {
+      "description": "How much attention a focus area demands.",
+      "type": "string",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "info"
+      ]
+    },
+    "FocusAreaType": {
+      "description": "The kind of attention a focus area calls for.",
+      "type": "string",
+      "enum": [
+        "security",
+        "breaking-change",
+        "high-complexity",
+        "data-integrity",
+        "new-pattern",
+        "architecture",
+        "performance",
+        "testing-gap"
+      ]
+    },
+    "HunkRef": {
+      "description": "A reference to one diff hunk, machine-validated against the diff snapshot by the review pipeline: `old_start` is the hunk's starting line in the prior revision (0 for an added or renamed file).",
+      "type": "object",
+      "required": [
+        "file_path",
+        "old_start"
+      ],
+      "properties": {
+        "file_path": {
+          "type": "string"
+        },
+        "old_start": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "KeyChange": {
+      "description": "One key change in a chapter, phrased as something for the reviewer to judge, with the lines that carry it.",
+      "type": "object",
+      "required": [
+        "content"
+      ],
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "line_refs": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LineRef"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "LineRef": {
+      "description": "A line range within one file that a key change attaches to.",
+      "type": "object",
+      "required": [
+        "end_line",
+        "file_path",
+        "side",
+        "start_line"
+      ],
+      "properties": {
+        "end_line": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "file_path": {
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/definitions/LineRefSide"
+        },
+        "start_line": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "LineRefSide": {
+      "description": "The side of the diff a [`LineRef`] range refers to.",
+      "type": "string",
+      "enum": [
+        "additions",
+        "deletions"
+      ]
+    },
+    "Prologue": {
+      "description": "Structured prologue: why the change was made, what it does, the key changes, where reviewers should focus, and how complex the change is.",
+      "type": "object",
+      "properties": {
+        "complexity": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Complexity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "diagram": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "focus_areas": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FocusArea"
+          }
+        },
+        "key_changes": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PrologueKeyChange"
+          }
+        },
+        "motivation": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root_cause": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "PrologueKeyChange": {
+      "description": "One headline change called out in the prologue.",
+      "type": "object",
+      "required": [
+        "description",
+        "summary"
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "PullRequest": {
       "description": "Pull-request identity. This is contextual data, not the repository identity.",
       "type": "object",
@@ -213,6 +496,34 @@
         }
       },
       "additionalProperties": false
+    },
+    "QualityReport": {
+      "description": "Quality-tier outcome of a review: `full` when every quality floor was satisfied, `degraded` when the review is usable but warnings were emitted.",
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "$ref": "#/definitions/QualityStatus"
+        },
+        "warnings": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "QualityStatus": {
+      "description": "Whether a review satisfied every quality floor (`full`) or only the hard tier, with warnings (`degraded`).",
+      "type": "string",
+      "enum": [
+        "full",
+        "degraded"
+      ]
     },
     "Repository": {
       "description": "Repository identity. `id` is immutable for the lifetime of a repository and is the authoritative identity; the PR number alone is not sufficient.",
@@ -237,6 +548,15 @@
       },
       "additionalProperties": false
     },
+    "RiskLevel": {
+      "description": "Consequence-if-missed risk of a chapter.",
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
     "Severity": {
       "description": "Closed severity set. The spec illustrates `warning`; the remaining variants are the minimal closed set needed to classify review findings.",
       "type": "string",
@@ -256,7 +576,7 @@
       ],
       "properties": {
         "prologue": {
-          "type": "string"
+          "$ref": "#/definitions/Prologue"
         },
         "risk_context": {
           "type": "string"

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use openfox_diff::{DiffError, FileStatus, LineKind, acquire, resolve_ref};
+use openfox_diff::{DiffError, DiffSnapshot, FileStatus, LineKind, acquire, resolve_ref};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -384,4 +384,202 @@ fn no_newline_and_mode_only_changes_are_represented() {
     assert_eq!((script.additions, script.deletions), (0, 0));
     assert!(!script.binary);
     assert!(script.hunks.is_empty());
+}
+
+fn ignored_of<'a>(snapshot: &'a DiffSnapshot, path: &str) -> (bool, &'a openfox_diff::ChangedFile) {
+    let file = snapshot
+        .files
+        .iter()
+        .find(|f| f.path == path)
+        .unwrap_or_else(|| panic!("{path} in inventory"));
+    (file.ignored, file)
+}
+
+/// Repo whose head adds `added` paths over a one-file base; the
+/// working-tree `.openfoxignore` (when given) is written after the
+/// head commit — `acquire` reads it from the repo root on disk.
+fn ignore_fixture(
+    name: &str,
+    added: &[&str],
+    openfoxignore: Option<&str>,
+) -> (TestRepo, DiffSnapshot) {
+    let repo = TestRepo::new(name);
+    repo.write("src/app.rs", b"fn main() {}\n");
+    repo.commit_all("base");
+    repo.branch("feature/review-example");
+    for path in added {
+        repo.write(path, b"content\n");
+    }
+    repo.commit_all("head");
+    if let Some(text) = openfoxignore {
+        repo.write(".openfoxignore", text.as_bytes());
+    }
+    let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
+    (repo, snapshot)
+}
+
+#[test]
+fn default_patterns_mark_lockfiles_ignored_but_keep_them_in_snapshot() {
+    let (_repo, snapshot) = ignore_fixture(
+        "ignore-defaults",
+        &[
+            "package-lock.json",
+            "packages/Cargo.lock",
+            "logo.svg",
+            "src/other.rs",
+        ],
+        None,
+    );
+    assert_eq!(
+        snapshot.files.len(),
+        4,
+        "ignored files are marked, not dropped"
+    );
+    assert!(ignored_of(&snapshot, "package-lock.json").0);
+    assert!(ignored_of(&snapshot, "packages/Cargo.lock").0);
+    assert!(ignored_of(&snapshot, "logo.svg").0);
+    assert!(!ignored_of(&snapshot, "src/other.rs").0);
+}
+
+#[test]
+fn openfoxignore_negation_reincludes_a_default_pattern() {
+    let (_repo, snapshot) = ignore_fixture(
+        "ignore-negation",
+        &["package-lock.json", "yarn.lock"],
+        Some("!package-lock.json\n"),
+    );
+    assert!(
+        !ignored_of(&snapshot, "package-lock.json").0,
+        "negation re-includes the default-ignored lockfile"
+    );
+    assert!(
+        ignored_of(&snapshot, "yarn.lock").0,
+        "non-negated defaults stay ignored"
+    );
+}
+
+#[test]
+fn openfoxignore_anchored_and_parent_directory_patterns_match() {
+    let (_repo, snapshot) = ignore_fixture(
+        "ignore-anchored",
+        &["generated.txt", "sub/generated.txt", "build/out.js"],
+        Some("/generated.txt\nbuild/\n"),
+    );
+    assert!(ignored_of(&snapshot, "generated.txt").0, "anchored at root");
+    assert!(
+        !ignored_of(&snapshot, "sub/generated.txt").0,
+        "anchored pattern does not match nested paths"
+    );
+    assert!(
+        ignored_of(&snapshot, "build/out.js").0,
+        "ignored parent directory ignores its contents"
+    );
+}
+
+#[test]
+fn bang_and_caret_classes_are_positive_sets() {
+    let (_repo, snapshot) = ignore_fixture(
+        "ignore-bang-class",
+        &["a.txt", "b.txt", "!.txt"],
+        Some("[!a].txt\n"),
+    );
+    assert!(ignored_of(&snapshot, "a.txt").0, "[!a] contains a");
+    assert!(ignored_of(&snapshot, "!.txt").0, "[!a] contains !");
+    assert!(!ignored_of(&snapshot, "b.txt").0, "[!a] excludes b");
+
+    let (_repo, snapshot) = ignore_fixture(
+        "ignore-caret-class",
+        &["a.txt", "b.txt", "^.txt"],
+        Some("[^a].txt\n"),
+    );
+    assert!(ignored_of(&snapshot, "a.txt").0, "[^a] contains a");
+    assert!(ignored_of(&snapshot, "^.txt").0, "[^a] contains ^");
+    assert!(!ignored_of(&snapshot, "b.txt").0, "[^a] excludes b");
+}
+
+#[test]
+fn dot_slash_pattern_never_matches() {
+    let (_repo, snapshot) = ignore_fixture(
+        "ignore-dot-slash",
+        &["generated.txt", "other.txt"],
+        Some("./generated.txt\n"),
+    );
+    assert!(
+        !ignored_of(&snapshot, "generated.txt").0,
+        "./x patterns never match a repo-relative path"
+    );
+    assert!(!ignored_of(&snapshot, "other.txt").0);
+}
+
+#[test]
+fn star_log_pattern_matches_case_insensitively() {
+    let (_repo, snapshot) = ignore_fixture(
+        "ignore-star-log",
+        &["lower.log", "UPPER.LOG", "keep.txt"],
+        Some("*.LOG\n"),
+    );
+    assert!(
+        ignored_of(&snapshot, "lower.log").0,
+        "*.LOG matches lower.log"
+    );
+    assert!(
+        ignored_of(&snapshot, "UPPER.LOG").0,
+        "*.LOG matches UPPER.LOG"
+    );
+    assert!(!ignored_of(&snapshot, "keep.txt").0);
+}
+
+#[test]
+fn invalid_bracket_pattern_is_skipped_not_an_error() {
+    let (_repo, snapshot) = ignore_fixture(
+        "ignore-invalid-class",
+        &["x.log", "keep.txt"],
+        Some("[invalid\n*.log\n"),
+    );
+    assert!(
+        ignored_of(&snapshot, "x.log").0,
+        "patterns after the invalid one still apply"
+    );
+    assert!(!ignored_of(&snapshot, "keep.txt").0);
+}
+
+#[test]
+fn escaped_bracket_bang_is_literal() {
+    let (_repo, snapshot) = ignore_fixture(
+        "ignore-escaped-bang",
+        &["[!a].txt", "[a].txt", "a.txt"],
+        Some("\\[!a].txt\n"),
+    );
+    assert!(
+        ignored_of(&snapshot, "[!a].txt").0,
+        "\\[!a].txt matches the literal filename"
+    );
+    assert!(
+        !ignored_of(&snapshot, "[a].txt").0,
+        "escaped class does not become a character class"
+    );
+    assert!(!ignored_of(&snapshot, "a.txt").0);
+}
+
+#[test]
+fn snapshot_serde_round_trips_and_legacy_files_default_ignored_false() {
+    let (_repo, base_sha, head_sha) = three_file_fixture();
+    let snapshot = acquire(_repo.path(), "main", "feature/review-example").expect("acquire");
+    let text = serde_json::to_string(&snapshot).expect("serialize snapshot");
+    let back: DiffSnapshot = serde_json::from_str(&text).expect("deserialize snapshot");
+    assert_eq!(back, snapshot);
+    assert_eq!(
+        (back.base_sha.as_str(), back.head_sha.as_str()),
+        (base_sha.as_str(), head_sha.as_str())
+    );
+
+    // Legacy sidecars written before the `ignored` field existed must
+    // still parse, with every file defaulting to not-ignored.
+    let mut value: serde_json::Value = serde_json::from_str(&text).expect("parse value");
+    for file in value["files"].as_array_mut().expect("files array") {
+        file.as_object_mut().expect("file object").remove("ignored");
+    }
+    let legacy: DiffSnapshot = serde_json::from_value(value).expect("legacy snapshot parses");
+    assert!(legacy.files.iter().all(|f| !f.ignored));
+    assert_eq!(legacy, snapshot);
 }

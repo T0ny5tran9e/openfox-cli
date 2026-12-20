@@ -15,6 +15,15 @@
   --color-add: #e4f0e4;
   --color-delete: #f8e8e4;
   --color-highlight: #fdf0c4;
+  --color-risk-low: #24507a;
+  --color-risk-medium: #8a5a00;
+  --color-risk-high: #9b2226;
+  --color-amber-bg: #fdf3e0;
+  --color-amber-line: #d9a441;
+  --color-amber-ink: #6b4e00;
+  --color-mermaid-bg: #1c2333;
+  --color-mermaid-ink: #f6f4ef;
+  --color-checked-clear: #e4f0e4;
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
@@ -170,6 +179,56 @@ section h2 { font-size: 1.35rem; margin-top: var(--space-8); overflow-wrap: anyw
 .diff-delete { background: var(--color-delete); }
 .diff-line.is-highlighted { background: var(--color-highlight); }
 .diff-line.is-highlighted .diff-content { font-weight: 700; }
+
+/* Guided review: prologue, risk pills, checklist, grouped files */
+.review-counts { color: var(--color-muted); font-family: var(--font-mono); font-size: 0.9rem; }
+.quality-badge { display: inline-block; border: 1px solid var(--color-warning); color: var(--color-warning); border-radius: var(--radius); padding: var(--space-1) var(--space-3); font-weight: 600; }
+.quality-warnings { color: var(--color-warning); }
+.prologue-key-change-description, .muted { color: var(--color-muted); }
+.focus-area { margin-bottom: var(--space-2); overflow-wrap: anywhere; }
+.focus-severity { font-weight: 700; text-transform: uppercase; font-size: 0.85rem; }
+.focus-severity-glyph.severity-critical, .severity-critical.focus-severity { color: var(--color-critical); }
+.focus-severity-glyph.severity-high, .severity-high.focus-severity { color: var(--color-accent); }
+.focus-severity-glyph.severity-medium, .severity-medium.focus-severity { color: var(--color-warning); }
+.focus-location { font-family: var(--font-mono); color: var(--color-muted); }
+.complexity-pill { display: inline-block; border: 1px solid var(--color-line); border-radius: 999px; padding: var(--space-1) var(--space-3); background: var(--color-surface); }
+.complexity-pill.complexity-low { border-color: var(--color-risk-low); color: var(--color-risk-low); }
+.complexity-pill.complexity-medium { border-color: var(--color-risk-medium); color: var(--color-risk-medium); }
+.complexity-pill.complexity-high { border-color: var(--color-risk-high); color: var(--color-risk-high); }
+.complexity-pill.complexity-very-high { border-color: var(--color-critical); color: var(--color-critical); }
+.complexity-level { font-weight: 700; text-transform: uppercase; font-size: 0.85rem; }
+.mermaid-source { background: var(--color-mermaid-bg); color: var(--color-mermaid-ink); font-family: var(--font-mono); font-size: 0.9rem; padding: var(--space-4); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; }
+.markdown-body p { margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
+.markdown-body ul, .markdown-body ol { margin: 0 0 var(--space-3); padding-left: var(--space-6); }
+.markdown-body li { overflow-wrap: anywhere; }
+.markdown-body code { font-family: var(--font-mono); font-size: 0.9em; overflow-wrap: anywhere; }
+.markdown-body pre { background: var(--color-surface); border: 1px solid var(--color-line); border-radius: var(--radius); padding: var(--space-4); white-space: pre-wrap; overflow-wrap: anywhere; }
+.markdown-body table { border-collapse: collapse; margin-bottom: var(--space-4); }
+.markdown-body th, .markdown-body td { border: 1px solid var(--color-line); padding: var(--space-2) var(--space-3); text-align: left; }
+.chapter-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-3) var(--space-4); }
+.chapter-index { font-family: var(--font-mono); font-weight: 700; color: var(--color-accent); border: 1px solid var(--color-line); border-radius: var(--radius); padding: 0 var(--space-2); background: var(--color-surface); }
+.chapter-title { margin: 0; }
+.viewed-control { display: inline-flex; align-items: center; gap: var(--space-2); cursor: pointer; min-height: 2.75rem; }
+.viewed-checkbox { width: 1.25rem; height: 1.25rem; margin: 0; flex: none; cursor: pointer; }
+.risk-pill { display: inline-block; border-radius: 999px; padding: var(--space-1) var(--space-3); font-weight: 700; color: var(--color-surface); background: var(--color-muted); }
+.risk-pill.risk-low { background: var(--color-risk-low); }
+.risk-pill.risk-medium { background: var(--color-risk-medium); }
+.risk-pill.risk-high { background: var(--color-risk-high); }
+.risk-reasons { color: var(--color-muted); }
+.what-to-review { background: var(--color-amber-bg); border: 1px solid var(--color-amber-line); color: var(--color-amber-ink); border-radius: var(--radius); padding: var(--space-4); margin: var(--space-4) 0; }
+.what-to-review h3 { margin-top: 0; }
+.what-to-review-list { list-style: none; margin: 0; padding: 0; }
+.what-to-review-list li { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-2); overflow-wrap: anywhere; }
+.what-to-review-list a { color: var(--color-amber-ink); overflow-wrap: anywhere; }
+.files-tree, .file-group-list { list-style: none; margin: 0; padding: 0; }
+.file-group { margin-bottom: var(--space-3); }
+.file-dir-label, .directory-label { font-family: var(--font-mono); font-weight: 700; color: var(--color-muted); overflow-wrap: anywhere; }
+.file-group-list .file-entry { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) 0 var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-line); font-family: var(--font-mono); font-size: 0.9rem; }
+.file-basename { overflow-wrap: anywhere; min-width: 0; }
+.checked-clear { background: var(--color-checked-clear); border: 1px solid var(--color-line); border-radius: var(--radius); padding: var(--space-3) var(--space-4); overflow-wrap: anywhere; }
+.review-progress { font-weight: 700; font-family: var(--font-mono); font-size: 0.9rem; }
+.review-progress-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.next-unreviewed, .reset-viewed { font: inherit; cursor: pointer; min-height: 2.75rem; background: var(--color-surface); color: var(--color-ink); border: 1px solid var(--color-line); border-radius: var(--radius); padding: var(--space-2) var(--space-4); }
 
 @media (min-width: 64rem) {
   .review-layout {

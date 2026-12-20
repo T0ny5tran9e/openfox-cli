@@ -99,6 +99,7 @@ function buildDiffViewer(diff) {
     } else {
       file.hunks.forEach(function (hunk) {
         var wrap = el("div", "diff-hunk");
+        wrap.id = "hunk-" + slug + "-" + hunk.old_start;
         wrap.setAttribute("data-old-start", String(hunk.old_start));
         wrap.setAttribute("data-new-start", String(hunk.new_start));
         var header =
@@ -440,4 +441,269 @@ document.addEventListener("DOMContentLoaded", function () {
     });
   }
   applyFilters();
+});
+
+// Guided-review progress (N7): viewed checkboxes for chapters, files,
+// and key changes. Restore precedence: URL-hash bitset
+// (#s=<short review-id prefix>.<base64url> over the DOM-ordered viewed
+// elements; a fingerprint mismatch ignores the hash), then best-effort
+// namespaced localStorage (probe-written first). State is flushed on
+// every change and again on pagehide, unless reset armed the guard.
+// No per-report data is interpolated into this script; the review id
+// comes from #review-data.
+document.addEventListener("DOMContentLoaded", function () {
+  var boxes = Array.prototype.slice.call(
+    document.querySelectorAll("[data-viewed-id]")
+  );
+  var progress = document.getElementById("review-progress");
+  var nextButton = document.getElementById("next-unreviewed");
+  var resetButton = document.getElementById("reset-viewed");
+  var reviewData = parseDataBlock("review-data");
+  var reviewId =
+    reviewData && reviewData.review_id ? String(reviewData.review_id) : "";
+  var storageKey = reviewId ? "openfox.v2." + reviewId : "";
+  var storageReady = false;
+  var viewedReset = false;
+  if (storageKey) {
+    try {
+      window.localStorage.setItem(storageKey + ".probe", "1");
+      window.localStorage.removeItem(storageKey + ".probe");
+      storageReady = true;
+    } catch {
+      storageReady = false;
+    }
+  }
+
+  function encodeBitset() {
+    var bytes = [];
+    var i;
+    for (i = 0; i < Math.ceil(boxes.length / 8); i += 1) {
+      bytes.push(0);
+    }
+    boxes.forEach(function (box, index) {
+      if (box.checked) {
+        var slot = Math.floor(index / 8);
+        bytes[slot] = bytes[slot] | (1 << (index % 8));
+      }
+    });
+    var binary = "";
+    bytes.forEach(function (byte) {
+      binary += String.fromCharCode(byte);
+    });
+    return window
+      .btoa(binary)
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  }
+
+  function decodeBitset(value) {
+    try {
+      var normalized = String(value).replace(/-/g, "+").replace(/_/g, "/");
+      while (normalized.length % 4 !== 0) {
+        normalized += "=";
+      }
+      var binary = window.atob(normalized);
+      var bytes = [];
+      for (var i = 0; i < binary.length; i += 1) {
+        bytes.push(binary.charCodeAt(i));
+      }
+      return bytes;
+    } catch {
+      return null;
+    }
+  }
+
+  function fingerprint() {
+    return reviewId ? reviewId.slice(0, 8) : "";
+  }
+
+  function encodeHashValue() {
+    return fingerprint() + "." + encodeBitset();
+  }
+
+  function decodeHashValue(value) {
+    if (!value) {
+      return null;
+    }
+    var dot = value.indexOf(".");
+    if (dot < 0 || value.slice(0, dot) !== fingerprint()) {
+      return null;
+    }
+    return decodeBitset(value.slice(dot + 1));
+  }
+
+  function hashBitsetValue() {
+    var hash = window.location.hash || "";
+    var match = hash.match(/(?:^#|&)s=([^&]*)/);
+    return match ? match[1] : null;
+  }
+
+  function flushedHash() {
+    var value = encodeHashValue();
+    var raw = (window.location.hash || "").replace(/^#/, "");
+    if (!raw) {
+      return "#s=" + value;
+    }
+    var kept = raw.split("&").filter(function (part) {
+      return part && part.indexOf("s=") !== 0;
+    });
+    return kept.length ? "#" + kept.join("&") + "&s=" + value : "#s=" + value;
+  }
+
+  function applyBits(bytes) {
+    boxes.forEach(function (box, index) {
+      var byte = bytes[Math.floor(index / 8)] || 0;
+      box.checked = Boolean(byte & (1 << (index % 8)));
+    });
+  }
+
+  function applyIds(ids) {
+    var set = {};
+    ids.forEach(function (id) {
+      set[String(id)] = true;
+    });
+    boxes.forEach(function (box) {
+      box.checked = Boolean(set[box.getAttribute("data-viewed-id")]);
+    });
+  }
+
+  function checkedIds() {
+    var ids = [];
+    var seen = {};
+    boxes.forEach(function (box) {
+      var id = box.getAttribute("data-viewed-id");
+      if (box.checked && id && !seen[id]) {
+        seen[id] = true;
+        ids.push(id);
+      }
+    });
+    return ids;
+  }
+
+  function updateProgress() {
+    var chaptersChecked = 0;
+    var chaptersTotal = 0;
+    var filesChecked = 0;
+    var filesTotal = 0;
+    var seen = {};
+    boxes.forEach(function (box) {
+      var id = box.getAttribute("data-viewed-id");
+      if (!id || seen[id]) {
+        return;
+      }
+      seen[id] = true;
+      var kind = box.getAttribute("data-viewed-kind");
+      if (kind === "chapter") {
+        chaptersTotal += 1;
+        if (box.checked) {
+          chaptersChecked += 1;
+        }
+      } else if (kind === "file") {
+        filesTotal += 1;
+        if (box.checked) {
+          filesChecked += 1;
+        }
+      }
+    });
+    if (progress) {
+      progress.textContent =
+        chaptersChecked + "/" + chaptersTotal + " chapters \u00b7 " +
+        filesChecked + "/" + filesTotal + " files";
+    }
+  }
+
+  function flush() {
+    if (viewedReset) {
+      return;
+    }
+    if (storageReady && storageKey) {
+      try {
+        window.localStorage.setItem(storageKey, JSON.stringify(checkedIds()));
+      } catch {
+      }
+    }
+    try {
+      window.history.replaceState(null, "", flushedHash());
+    } catch {
+      // Some file:// contexts reject replaceState; storage still updated.
+    }
+    updateProgress();
+  }
+
+  var restored = false;
+  var hashValue = hashBitsetValue();
+  if (hashValue !== null) {
+    var decoded = decodeHashValue(hashValue);
+    if (decoded) {
+      applyBits(decoded);
+      restored = true;
+    }
+  }
+  if (!restored && storageReady && storageKey) {
+    try {
+      var raw = window.localStorage.getItem(storageKey);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          applyIds(parsed);
+          restored = true;
+        }
+      }
+    } catch {
+    }
+  }
+  updateProgress();
+
+  boxes.forEach(function (box) {
+    box.addEventListener("change", function (event) {
+      var source = event.currentTarget;
+      var id = source.getAttribute("data-viewed-id");
+      if (id) {
+        boxes.forEach(function (other) {
+          if (other.getAttribute("data-viewed-id") === id) {
+            other.checked = source.checked;
+          }
+        });
+      }
+      viewedReset = false;
+      flush();
+    });
+  });
+  if (nextButton) {
+    nextButton.addEventListener("click", function () {
+      for (var i = 0; i < boxes.length; i += 1) {
+        if (!boxes[i].checked) {
+          if (typeof boxes[i].focus === "function") {
+            boxes[i].focus();
+          }
+          break;
+        }
+      }
+    });
+  }
+  if (resetButton) {
+    resetButton.addEventListener("click", function () {
+      viewedReset = true;
+      boxes.forEach(function (box) {
+        box.checked = false;
+      });
+      if (storageKey) {
+        try {
+          window.localStorage.removeItem(storageKey);
+        } catch {
+        }
+      }
+      try {
+        window.history.replaceState(
+          null,
+          "",
+          window.location.href.split("#")[0]
+        );
+      } catch {
+      }
+      updateProgress();
+    });
+  }
+  window.addEventListener("pagehide", flush);
 });

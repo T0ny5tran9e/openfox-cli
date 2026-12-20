@@ -68,11 +68,13 @@ openfox review --project ./p --base main --head HEAD --feedback .openfox/feedbac
 | `--agent <name>` | --agent also accepts claude-code, pi, and direct from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode |
 | `--model <provider/model>` | Optional model, forwarded to OpenCode only when given |
 | `--feedback <path>` | Previously validated feedback file, folded into the prompt as data |
-| `--output <path>` | Review IR destination. Defaults to `.openfox/review.json` |
+| `--output <path>` | Review IR destination. Without it, `review` prints the IR to stdout and writes no file and no sidecar |
 
 - The written document carries the local identity defaults from `docs/spec.md` Section 5: empty repository owner, name `local`, repository ID `0`, pull request number `0`, empty pull request URL.
 - Invalid agent output fails validation (exit `4`) and writes no successful review.
 - An empty diff produces a deterministic empty review and makes no agent call.
+- When the review is written to a file, the diff snapshot is also written to `diff.json` next to that file (a regenerable cache, see the `render` section). stdout-only review output writes no sidecar. A sidecar write failure is exit `5`. By contrast, `chapters` and `chapter` default to `.openfox/review.json` plus the sibling `diff.json`.
+- A degraded-quality review exits `6` after its outputs are written. With file output, `--json` carries the standard outcome keys plus the full `quality` report with `"error": "degraded_quality"`; stdout `review` with `--json` emits the IR itself as the single JSON object (no outcome keys) and still exits `6`.
 
 ## 🧾 `openfox diff`
 
@@ -90,8 +92,8 @@ openfox diff --project ./p --base main --head HEAD
 | `--head <ref>` | Head Git ref |
 | `--json` | Emit the inventory and patch data as one JSON object |
 
-- With `--json`, stdout is one JSON object with the changed file inventory (path, status, additions, deletions) and the patch data.
-- Without `--json`, the same information prints as human-readable text.
+- With `--json`, stdout is one JSON object with `base_sha`, `head_sha`, and a `files` list. Each file object carries `path`, `previous_path`, `status`, `additions`, `deletions`, `binary`, and `ignored`. The `ignored` boolean marks files matched by the default-ignore patterns layered under the repo-root `.openfoxignore` (see `docs/spec.md`).
+- Without `--json`, the same information prints as human-readable text, with ` (ignored)` appended to an ignored file line and ` (binary)` to a binary file line.
 - A bad ref or a non-Git project is a Git failure (exit `5`).
 
 ## 🎨 `openfox render`
@@ -100,16 +102,22 @@ Renders a validated review document to one offline HTML file.
 
 ```bash
 openfox render --input .openfox/review.json --output .openfox/review.html
+openfox render --input .openfox/review.json --output .openfox/review.html --diff .openfox/diff.json
+openfox render --input .openfox/review.json --output .openfox/review.html --project ./p
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--input <path>` | Review IR JSON to render. Required |
 | `--output <path>` | HTML destination. Required |
+| `--diff <path>` | Explicit diff snapshot JSON (a `diff.json` sidecar) to embed. Takes precedence over the sibling sidecar and `--project`. Read, parse, or SHA mismatch failures are exit `5` |
+| `--project <path>` | Repository worktree to re-acquire the diff from, by the review base and head SHAs, when no diff file resolves. Alias: `--repo` |
 
 - The output file is self-contained: CSS, JavaScript, and assets are inlined, and the page makes no network calls.
 - Credential-shaped input is refused before any bytes are written (exit `9`).
 - Rendering an invalid document fails validation (exit `4`) and writes nothing.
+- Diff resolution order is `--diff`, then a sibling `diff.json` next to `--input` whose base and head SHAs match the review, then `--project` re-acquisition by the review SHAs, then no diff. A corrupt, stale, or mismatched sibling sidecar falls through silently, a failed `--project` re-acquisition falls through to a no-diff render, and only an explicit `--diff` failure is an error (exit `5`). The resolved diff, when any, is embedded in the HTML and is the source of truth; the sidecar is only a cache.
+- A degraded-quality review (`quality.status` of `degraded`) still writes the HTML file, then exits `6` with a warning on stderr in human mode. In `--json` mode the single outcome object carries the standard outcome keys plus the full `quality` report, with `"error": "degraded_quality"`.
 
 ## 💬 `openfox feedback inspect`
 
@@ -166,8 +174,11 @@ openfox doctor --json
 | `2` | Argument or configuration error |
 | `4` | Schema validation failure |
 | `5` | Git or diff failure |
+| `6` | Degraded quality: outputs are written, and the review carries `quality.status` of `degraded` with warnings |
 | `8` | Stale feedback: wrong generation or head SHA |
 | `9` | Security refusal, such as credential-shaped render input |
+
+Exit `6` is reported after outputs are written, so a degraded `review`, `chapters`, or `render` run still produces its files (stdout `review` produces the IR on stdout instead of a file). For file-output `review`/`chapters` and degraded `render`, `--json` carries the full `quality` report alongside the standard status, code, error (`degraded_quality`), and message keys; stdout `review` with `--json` instead emits the IR itself as the single JSON object, with no outcome keys, and still exits `6`.
 
 There are no deployment or hosted API exit codes in v1, because those features are out of scope. See `docs/spec.md` Section 3.
 

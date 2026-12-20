@@ -3,7 +3,7 @@
 OpenFox is a local-first Rust tool for chapter-based code review. It turns a local Git diff into a validated review document and renders it as one self-contained offline HTML file. Files and processes stay local (model inference goes to your configured provider unless local model); it writes local files and exits. There is no hosted service, no pull request automation, and no database.
 
 > **Status: v1-beta (not done).** Live-model full chapters run recorded PASS on attempt 5 (single flash model, dummy project; 4 earlier attempts failed differently - see acceptance ledger in `docs/acceptance-checklist.md`).
-> Mode A in-session execution unverified; browser suite + online scans NOT RUN.
+> Guided-review refinement (Review IR v2, quality tiers, embedded diff viewer) landed with cargo and browser suites green (2026-12-15). Mode A in-session execution unverified; online scans NOT RUN; live-model guided run not yet re-verified.
 
 OpenFox is licensed under Apache-2.0[^apache-2].
 
@@ -32,7 +32,7 @@ openfox chapters --agent opencode --project ./p
 Run a full review, then render it:
 
 ```bash
-openfox review --project ./p --base main --head HEAD
+openfox review --project ./p --base main --head HEAD --output .openfox/review.json
 openfox render --input .openfox/review.json --output .openfox/review.html
 ```
 
@@ -57,9 +57,9 @@ Mode A is unverified in-session; command instructs self-check + render-parse, no
 | `openfox chapters --opencode ./project` | Plan chapters for a diff with OpenCode |
 | `openfox chapters --agent opencode --project ./p` | Same plan, spelled out in full |
 | `openfox chapter --id x` | Generate one chapter by its stable ID |
-| `openfox review` | Diff to validated Review IR JSON, `.openfox/review.json` by default |
+| `openfox review` | Diff to validated Review IR JSON on stdout, or to `--output <path>` plus a sibling `diff.json` |
 | `openfox diff --project --base --head --json` | Print the diff inventory as JSON, no agent call |
-| `openfox render --input .openfox/review.json --output .openfox/review.html` | Render one offline HTML file |
+| `openfox render --input .openfox/review.json --output .openfox/review.html` | Render one offline HTML file, embedding the diff when resolvable via `--diff`, a sibling `diff.json`, or `--project` |
 | `openfox feedback inspect` | Show what a feedback file targets |
 | `openfox feedback validate` | Check schema, generation, and head SHA |
 | `openfox doctor` | Report local readiness, install nothing |

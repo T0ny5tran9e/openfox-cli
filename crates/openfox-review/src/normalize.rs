@@ -5,13 +5,14 @@
 //! Review IR; [`validate_against_snapshot`] proves it is the review
 //! for *this* diff: exact SHAs and caller-supplied identity,
 //! chapters covering every changed file, and every finding pinned
-//! to a real file and real hunk lines for its side. Any failure is
-//! a `SchemaClass` rejection and no IR is emitted.
+//! to a real file and real hunk lines for its side. Hard-tier
+//! failures are `SchemaClass` rejections with no IR emitted; the
+//! quality tier only downgrades `review.quality` to `degraded`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use openfox_diff::DiffSnapshot;
-use openfox_schema::{DiffSide, Review};
+use openfox_diff::{DiffSnapshot, FileStatus};
+use openfox_schema::{DiffSide, LineRefSide, QualityReport, QualityStatus, Review};
 
 use crate::error::ReviewError;
 
@@ -49,8 +50,14 @@ fn require_non_empty(field: &str, value: &str) -> Result<(), ReviewError> {
 /// caller-supplied `expected` identity. The caller must already
 /// have run `Review::parse` (schema class); this layer adds the
 /// diff-side and identity checks the schema cannot express.
+///
+/// Two tiers (plan D2): the hard tier (identity, inventory, chapter
+/// file coverage, dangling `hunk_refs`, finding locations) fails
+/// closed with `SchemaClass` and no IR is emitted. The quality tier
+/// never fails: it overwrites the model-supplied `review.quality`
+/// with the computed outcome (`full`, or `degraded` + warnings).
 pub fn validate_against_snapshot(
-    review: &Review,
+    review: &mut Review,
     snapshot: &DiffSnapshot,
     expected: &ExpectedIdentity<'_>,
 ) -> Result<(), ReviewError> {
@@ -97,13 +104,132 @@ pub fn validate_against_snapshot(
     }
 
     require_non_empty("summary.title", &review.summary.title)?;
-    require_non_empty("summary.prologue", &review.summary.prologue)?;
+    require_non_empty(
+        "summary.prologue.outcome",
+        review.summary.prologue.outcome.as_deref().unwrap_or(""),
+    )?;
     require_non_empty("summary.risk_context", &review.summary.risk_context)?;
 
     validate_files_inventory(review, snapshot)?;
     let by_path = snapshot_files_by_path(snapshot);
     validate_chapters(review, snapshot, &by_path)?;
-    validate_findings(review, &by_path)
+    validate_findings(review, &by_path)?;
+    review.quality = compute_quality(review, snapshot, &by_path);
+    Ok(())
+}
+
+/// Whether a key change counts toward the D1 floor: non-blank content
+/// and at least one `line_ref` resolving into a real snapshot hunk for
+/// its side (the same containment rule findings are validated with).
+fn key_change_counts(
+    key_change: &openfox_schema::KeyChange,
+    by_path: &BTreeMap<&str, &openfox_diff::ChangedFile>,
+) -> bool {
+    if key_change.content.trim().is_empty() {
+        return false;
+    }
+    key_change.line_refs.iter().any(|line_ref| {
+        let Some(file) = by_path.get(line_ref.file_path.as_str()) else {
+            return false;
+        };
+        let in_side = |line: u64| -> bool {
+            let Ok(line) = u32::try_from(line) else {
+                return false;
+            };
+            match line_ref.side {
+                LineRefSide::Additions => file.hunks.iter().any(|hunk| hunk.contains_new(line)),
+                LineRefSide::Deletions => file.hunks.iter().any(|hunk| hunk.contains_old(line)),
+            }
+        };
+        in_side(line_ref.start_line) && in_side(line_ref.end_line)
+    })
+}
+
+/// Quality tier (plan D1/D12): compute `full`/`degraded` + warnings.
+/// Never fails; the pipeline overwrites any model-supplied quality.
+fn compute_quality(
+    review: &Review,
+    snapshot: &DiffSnapshot,
+    by_path: &BTreeMap<&str, &openfox_diff::ChangedFile>,
+) -> QualityReport {
+    let mut warnings: Vec<String> = Vec::new();
+    for chapter in &review.chapters {
+        let mut churn: u64 = 0;
+        let mut file_count: u64 = 0;
+        let mut seen_paths: BTreeSet<&str> = BTreeSet::new();
+        for path in &chapter.file_paths {
+            if !seen_paths.insert(path.as_str()) {
+                continue;
+            }
+            if let Some(file) = by_path.get(path.as_str())
+                && !file.ignored
+            {
+                churn += u64::from(file.additions) + u64::from(file.deletions);
+                file_count += 1;
+            }
+        }
+        let substantive = churn >= 20 || file_count >= 3;
+        let has_finding = !chapter.finding_ids.is_empty();
+        let has_key_change = chapter
+            .key_changes
+            .iter()
+            .any(|key_change| key_change_counts(key_change, by_path));
+        let has_checked_clear = chapter
+            .checked_clear
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty());
+        if substantive && !has_finding && !has_key_change && !has_checked_clear {
+            warnings.push(format!(
+                "chapter {:?} is substantive ({} lines changed across {} files) but has no \
+                 linked findings, key changes, or checked_clear attestation",
+                chapter.id, churn, file_count
+            ));
+        }
+    }
+    if review.findings.is_empty()
+        && review.chapters.iter().all(|chapter| {
+            !chapter
+                .key_changes
+                .iter()
+                .any(|key_change| key_change_counts(key_change, by_path))
+        })
+    {
+        warnings.push("review has no findings and no chapter key changes".to_owned());
+    }
+    let referenced: BTreeSet<(&str, u64)> = review
+        .chapters
+        .iter()
+        .flat_map(|chapter| {
+            chapter
+                .hunk_refs
+                .iter()
+                .map(|hunk_ref| (hunk_ref.file_path.as_str(), hunk_ref.old_start))
+        })
+        .collect();
+    let mut unreferenced: usize = 0;
+    for file in &snapshot.files {
+        if file.ignored {
+            continue;
+        }
+        for hunk in &file.hunks {
+            if !referenced.contains(&(file.path.as_str(), u64::from(hunk.old_start))) {
+                unreferenced += 1;
+            }
+        }
+    }
+    if unreferenced > 0 {
+        warnings.push(format!(
+            "{unreferenced} hunk(s) are not referenced by any chapter hunk_refs"
+        ));
+    }
+    if warnings.is_empty() {
+        QualityReport::default()
+    } else {
+        QualityReport {
+            status: QualityStatus::Degraded,
+            warnings,
+        }
+    }
 }
 
 fn snapshot_files_by_path(snapshot: &DiffSnapshot) -> BTreeMap<&str, &openfox_diff::ChangedFile> {
@@ -177,6 +303,42 @@ fn validate_chapters(
                 )));
             }
             covered.insert(path.as_str());
+        }
+        for hunk_ref in &chapter.hunk_refs {
+            if !chapter
+                .file_paths
+                .iter()
+                .any(|path| path == &hunk_ref.file_path)
+            {
+                return Err(reject(format!(
+                    "chapter {:?} has dangling hunk_ref for file {:?} not in the chapter's file_paths",
+                    chapter.id, hunk_ref.file_path
+                )));
+            }
+            let file = by_path.get(hunk_ref.file_path.as_str()).ok_or_else(|| {
+                reject(format!(
+                    "chapter {:?} has dangling hunk_ref for file {:?} absent from the diff",
+                    chapter.id, hunk_ref.file_path
+                ))
+            })?;
+            let has_hunk = file
+                .hunks
+                .iter()
+                .any(|hunk| u64::from(hunk.old_start) == hunk_ref.old_start);
+            let zero_allowed =
+                has_hunk || matches!(file.status, FileStatus::Added | FileStatus::Renamed);
+            let matches_hunk = if hunk_ref.old_start == 0 {
+                zero_allowed
+            } else {
+                has_hunk
+            };
+            if !matches_hunk {
+                return Err(reject(format!(
+                    "chapter {:?} has dangling hunk_ref for {:?} old_start {} matching no hunk \
+                     in the diff",
+                    chapter.id, hunk_ref.file_path, hunk_ref.old_start
+                )));
+            }
         }
         for finding_id in &chapter.finding_ids {
             if !finding_ids.contains(finding_id.as_str()) {

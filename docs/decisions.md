@@ -107,4 +107,49 @@ The older hosted Cycle 1 register (D1 through D15) is superseded for v1 wherever
   - `doctor` reports missing tools as findings. It installs nothing and repairs nothing.
   - Config typos fail closed through deny-unknown-fields validation instead of being ignored.
 
+## 🧱 ADR-0009: Schema v2 additive migration
+
+- **Status:** Accepted
+- **Context:** v1 carried the prologue as one string and chapter `risk` as free-form text, with no room for a structured prologue, hunk references, reviewer questions, or a quality outcome. Existing v1 documents, fixtures, and validators still need to parse. Renaming fields would break them, and accepting unknown versions silently would hide real incompatibilities.
+- **Decision:** `schema_version` `"2"` is the only version this build writes. The reader accepts `"2"` natively and `"1"` through migration in `Review::parse`, and rejects any other major version. Migration maps the v1 prologue string onto `prologue.outcome` (never onto `motivation`, `root_cause`, or `diagram`, which v1 never asserted), maps each v1 chapter `risk` string onto the closed `low`/`medium`/`high` enum with unknown values as schema errors, and defaults every new field to empty (`hunk_refs`, `key_changes`, `risk_reasons`, `checked_clear`, prologue lists). `quality` instead becomes `degraded` with the warning "migrated from schema v1; quality not assessed", because migration does not assess v1 quality rather than claim full. New v2 fields use `#[serde(default)]` and unknown fields stay denied. The feedback IR shape is untouched.
+- **Consequences:**
+  - A v1 `review.json` still parses and re-emits as v2, so old local state survives the upgrade without a rewrite.
+  - Only two keys change meaning, both migration covered: `summary.prologue` (string to object) and chapter `risk` values (validated, same key). Everything else is additive.
+  - The JSON Schema at `schemas/review-ir.schema.json` is regenerated from the v2 types, and the canonical fixture moves to v2 while v1 JSON becomes a migration fixture.
+  - An unknown major version fails closed (exit `4` class), never as a best-effort parse.
+
+## 🚦 ADR-0010: Two-tier validation, no repair loop this pass
+
+- **Status:** Accepted
+- **Context:** A single pass or fail tier forces a choice between rejecting usable reviews that miss a soft floor and accepting reviews whose identity, coverage, or locations are wrong. A repair-prompt loop (re-asking the model to fix a rejected document) would soften that choice, but it adds a second model round, new failure modes, and loop-termination questions this pass does not need.
+- **Decision:** Validation splits into two tiers. The hard tier (identity, schema, file inventory, chapter file coverage, dangling `hunk_refs`, finding locations) fails closed with exit `4` and no artifact. The quality tier never rejects: it overwrites the model-supplied `quality` with the computed outcome, emitting degraded IR (`quality.status` of `degraded` plus warnings) and exiting `6` after outputs are written when a substantive chapter (at least 20 changed lines or at least 3 files) lacks a finding, a key-change question, and a `checked_clear` attestation, when the review has neither findings nor key changes, or when hunks go unreferenced. The prompt discloses the floor before generation, and no repair-prompt loop follows a rejection or a degradation in this pass.
+- **Consequences:**
+  - Reviewers can trust that any written review passed every hard check, and can see at a glance (badge, warnings, exit `6`) when it only passed.
+  - The pipeline, not the model, owns `quality`. The skeleton emits full with no warnings and post-validation overwrites it, so a model cannot grade its own work.
+  - Repair prompting is deferred, honestly. Hard failures are final for that run, and quality shortfalls are reported for a human or a later run to address. Revisiting this needs its own record.
+  - Exit `6` is a success-path code with outputs written, distinct from every failure code.
+
+## 💾 ADR-0011: Diff embedded in HTML, sidecar proves only a cache
+
+- **Status:** Accepted
+- **Context:** The rendered HTML shipped an unpopulated diff viewer because `render` never received the snapshot. Persisting the diff by embedding it only would force re-acquisition on every render, while requiring a sidecar file would make a regenerable artifact load-bearing and break renders from a lone `review.json`.
+- **Decision:** The diff embedded in the HTML through `render_with_diff` is the source of truth. `review` and `chapters` write a `diff.json` sidecar next to the review file they write (write failure is exit `5`, not best-effort), and `render` resolves it in the order: explicit `--diff`, then a sibling `diff.json` of `--input` whose SHAs match the review, then `--project` re-acquisition by the review base and head SHAs, then no diff. Only the explicit `--diff` path fails hard (read, parse, or SHA mismatch, exit `5`); the sibling cache and `--project` fall through silently. The same snapshot fix carries `.openfoxignore` marking: 38 stage defaults layered under the repo-root file mark `ignored: true` without dropping files from the snapshot.
+- **Consequences:**
+  - Deleting `diff.json` loses nothing permanent. The next `render` falls back to `--project` or a no-diff render, and the next `review` run regenerates the sidecar.
+  - A stale or corrupt sibling sidecar can only fall through, never poison a render, because SHA matching gates its use. An operator-named `--diff` file gets the stricter treatment it asks for.
+  - The HTML stays a single self-contained offline file. No server, no fetch, and no second artifact is required to view the diff.
+  - Evidence for the ignore merger: the stage `filter-files` unit went through the rust-anything loop over the real openfox source (`packages/cli/src/filter-files.ts`, end-state scaffold) with bridge, then record of 862 generated cases, then diff at 862 of 862, then gate pass. The filtered logic merged into `openfox-diff` as the layered default-ignore plus `.openfoxignore` marking described above, and the scaffold crate under `rust/` was deleted after the merge. The crate is gone, so the merge, not the scaffold, is what anyone maintains.
+
+## ✍️ ADR-0012: Generation-time Markdown, Mermaid as source
+
+- **Status:** Accepted
+- **Context:** Prose fields reached the page as flat escaped text, so chapter summaries could not use even inline code or lists, and a Mermaid diagram had nowhere safe to go. Letting the model emit raw HTML would open an injection hole in a file whose whole point is inert offline display, and adding a JavaScript diagram runtime or a syntax-highlighting engine would break the no-network, single-file contract.
+- **Decision:** Prose fields (prologue prose, `risk_context`, chapter summaries, finding bodies) render at generation time through an escape-first writer built on `pulldown-cmark` 0.13.6 (`default-features = false`)[^pulldown-cmark]. Raw HTML becomes visible escaped text, links must pass the `safe_href` allowlist (fragment, relative, `http`, `https`, `mailto`) or lose their `href`, and images render as alt text only. Titles, ids, paths, and URLs never enter the writer and stay on plain escaping. Fenced `mermaid` blocks and the prologue `diagram` field render as styled `<pre>` source. This pass ships no Markdown JavaScript, no pre-rendered Mermaid SVG, and no syntax-highlighting dependency.
+- **Consequences:**
+  - Model prose gains safe structure (paragraphs, lists, inline code, emphasis, tables) with no new trust in model output: the worst case is visible text, never markup injection.
+  - Mermaid stays readable source a reviewer can copy into a renderer of their choice, at the honest cost of no drawn diagram until a later pass. Pre-rendered SVG and syntax highlighting (for example syntect) remain deferred, not silently approximated.
+  - The output file stays fully offline with no diagram runtime to load, version, or secure.
+  - A future SVG or highlighting pass needs its own record covering the asset, license, and offline implications.
+
 [^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+[^pulldown-cmark]: [pulldown-cmark on GitHub](https://github.com/raphlinus/pulldown-cmark)

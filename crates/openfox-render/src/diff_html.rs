@@ -165,8 +165,9 @@ fn push_diff_file(out: &mut String, file: &ChangedFile) {
     } else {
         for hunk in &file.hunks {
             out.push_str(&format!(
-                "<div class=\"diff-hunk\" data-old-start=\"{}\" data-new-start=\"{}\">\
+                "<div class=\"diff-hunk\" id=\"hunk-{slug}-{}\" data-old-start=\"{}\" data-new-start=\"{}\">\
                  <p class=\"diff-hunk-header\">@@ -{},{} +{},{} @@</p>\n",
+                hunk.old_start,
                 hunk.old_start,
                 hunk.new_start,
                 hunk.old_start,

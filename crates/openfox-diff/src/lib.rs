@@ -16,6 +16,7 @@
 
 pub mod error;
 pub mod git;
+mod ignore_filter;
 pub mod model;
 pub mod parse;
 pub mod patch;
@@ -29,7 +30,10 @@ pub use text_diff::diff_texts;
 use std::path::Path;
 
 /// Resolve `base_ref` and `head_ref` in `repo` to full commit SHAs, then
-/// acquire the changed-file inventory between them.
+/// acquire the changed-file inventory between them. Each file is marked
+/// `ignored` when the default-ignore patterns layered with the
+/// repo-root `.openfoxignore` match it; ignored files remain in the
+/// snapshot (marked, never dropped).
 ///
 /// # Errors
 /// - [`DiffError::InvalidRef`] for empty/`-`-leading/whitespace refs.
@@ -42,11 +46,15 @@ use std::path::Path;
 pub fn acquire(repo: &Path, base_ref: &str, head_ref: &str) -> Result<DiffSnapshot, DiffError> {
     let base_sha = resolve_ref(repo, base_ref)?;
     let head_sha = resolve_ref(repo, head_ref)?;
-    let files = parse::build_inventory(
+    let mut files = parse::build_inventory(
         &git::name_status(repo, &base_sha, &head_sha)?,
         &git::numstat(repo, &base_sha, &head_sha)?,
         &git::patch(repo, &base_sha, &head_sha)?,
     )?;
+    let matcher = ignore_filter::build_matcher(repo)?;
+    for file in &mut files {
+        file.ignored = ignore_filter::is_ignored(&matcher, &file.path);
+    }
     Ok(DiffSnapshot {
         base_sha,
         head_sha,

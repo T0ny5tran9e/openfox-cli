@@ -456,7 +456,7 @@ fn review_empty_diff_with_fake_opencode_on_path() {
     .expect("binary runs");
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
     let ir = json_outcome(&output);
-    assert_eq!(ir["schema_version"], "1");
+    assert_eq!(ir["schema_version"], "2");
     assert_eq!(
         ir["summary"]["title"], "No changes",
         "empty diff is the deterministic empty review"
@@ -493,4 +493,361 @@ fn feedback_validate_without_json_keeps_stdout_empty() {
     assert_eq!(code(&output), 4);
     assert_eq!(stdout(&output), "", "no --json means no stdout output");
     assert_no_panic(&output);
+}
+
+// ---------------------------------------------------------------------
+// N5: diff.json sidecar written by review; render diff resolution
+// (--diff > sibling diff.json > --project re-acquisition > none) and
+// degraded-quality exit 6 after outputs are written.
+// ---------------------------------------------------------------------
+
+fn fixture_base_head() -> (String, String) {
+    let text = fs::read_to_string(valid_review_fixture()).expect("fixture readable");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("fixture parses");
+    (
+        value["base_sha"].as_str().expect("base_sha").to_owned(),
+        value["head_sha"].as_str().expect("head_sha").to_owned(),
+    )
+}
+
+/// Write the valid-review fixture into `dir/review.json` with the given
+/// base/head SHAs and quality status; returns the input path.
+fn write_review(dir: &std::path::Path, base: &str, head: &str, quality: Option<&str>) -> PathBuf {
+    let text = fs::read_to_string(valid_review_fixture()).expect("fixture readable");
+    let mut value: serde_json::Value = serde_json::from_str(&text).expect("fixture parses");
+    value["base_sha"] = serde_json::Value::from(base);
+    value["head_sha"] = serde_json::Value::from(head);
+    if let Some(status) = quality {
+        value["quality"] = serde_json::json!({
+            "status": status,
+            "warnings": ["fixture warning"],
+        });
+    }
+    let path = dir.join("review.json");
+    fs::write(
+        &path,
+        serde_json::to_string(&value).expect("review serializes"),
+    )
+    .expect("review written");
+    path
+}
+
+fn write_diff_sidecar(path: &std::path::Path, base: &str, head: &str, token: &str) {
+    let value = serde_json::json!({
+        "base_sha": base,
+        "head_sha": head,
+        "files": [{
+            "path": "src/lib.rs", "previous_path": null, "status": "modified",
+            "additions": 1, "deletions": 0, "binary": false, "ignored": false,
+            "hunks": [{
+                "old_start": 1, "old_count": 1, "new_start": 1, "new_count": 1,
+                "lines": [{"kind": "add", "content": token,
+                           "old_line": null, "new_line": 1, "no_newline_at_eof": false}],
+            }],
+        }],
+    });
+    fs::write(
+        path,
+        serde_json::to_string(&value).expect("sidecar serializes"),
+    )
+    .expect("sidecar written");
+}
+
+#[test]
+fn render_embeds_sibling_diff_sidecar() {
+    let dir = temp_dir("render-sidecar");
+    let (base, head) = fixture_base_head();
+    let input = write_review(&dir, &base, &head, None);
+    write_diff_sidecar(&dir.join("diff.json"), &base, &head, "SIDECAR_TOKEN_LINE");
+    let rendered = dir.join("out.html");
+
+    let output = run(&[
+        "render",
+        "--input",
+        input.to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+        "--json",
+    ]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let html = fs::read_to_string(&rendered).expect("rendered file exists");
+    assert!(html.contains("SIDECAR_TOKEN_LINE"), "sibling diff embedded");
+    assert!(html.contains("id=\"diff-data\""), "diff data block present");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn render_diff_flag_wins_over_stale_sibling_and_stale_sibling_falls_through() {
+    let dir = temp_dir("render-diff-flag");
+    let (base, head) = fixture_base_head();
+    let input = write_review(&dir, &base, &head, None);
+    // Stale sibling: SHAs do not match the IR, so it must not embed.
+    write_diff_sidecar(
+        &dir.join("diff.json"),
+        "stale-base",
+        "stale-head",
+        "STALE_TOKEN_LINE",
+    );
+    let explicit = dir.join("explicit-diff.json");
+    write_diff_sidecar(&explicit, &base, &head, "EXPLICIT_TOKEN_LINE");
+    let rendered = dir.join("out.html");
+
+    let output = run(&[
+        "render",
+        "--input",
+        input.to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+        "--diff",
+        explicit.to_str().expect("utf8 path"),
+    ]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let html = fs::read_to_string(&rendered).expect("rendered file exists");
+    assert!(
+        html.contains("EXPLICIT_TOKEN_LINE"),
+        "explicit --diff embedded"
+    );
+    assert!(!html.contains("STALE_TOKEN_LINE"), "stale sibling ignored");
+
+    // Without --diff the stale sibling falls through to no-diff render.
+    let output = run(&[
+        "render",
+        "--input",
+        input.to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+    ]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let html = fs::read_to_string(&rendered).expect("rendered file exists");
+    assert!(
+        !html.contains("STALE_TOKEN_LINE"),
+        "stale sibling not embedded"
+    );
+    assert!(
+        html.contains("No diff data embedded"),
+        "no-diff render still works"
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn render_project_flag_reacquires_diff_by_ir_shas() {
+    if !Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    let repo = temp_dir("render-project-repo");
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("a.txt"), "one\n").expect("write base file");
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.name=OpenFox Test",
+        "-c",
+        "user.email=openfox-test@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "base",
+    ]);
+    let base = git(&["rev-parse", "HEAD"]);
+    fs::write(repo.join("a.txt"), "one\nPROJECT_TOKEN_LINE\n").expect("write head file");
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.name=OpenFox Test",
+        "-c",
+        "user.email=openfox-test@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "head",
+    ]);
+    let head = git(&["rev-parse", "HEAD"]);
+
+    let dir = temp_dir("render-project");
+    let input = write_review(&dir, &base, &head, None);
+    let rendered = dir.join("out.html");
+    let output = run(&[
+        "render",
+        "--input",
+        input.to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+        "--project",
+        repo.to_str().expect("utf8 path"),
+    ]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let html = fs::read_to_string(&rendered).expect("rendered file exists");
+    assert!(
+        html.contains("PROJECT_TOKEN_LINE"),
+        "diff re-acquired from --project by IR SHAs"
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn render_degraded_quality_exits_six_after_writing_in_both_modes() {
+    let dir = temp_dir("render-degraded");
+    let (base, head) = fixture_base_head();
+    let input = write_review(&dir, &base, &head, Some("degraded"));
+    let rendered = dir.join("out.html");
+
+    // Human mode: exit 6, warning on stderr, HTML still written.
+    let output = run(&[
+        "render",
+        "--input",
+        input.to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+    ]);
+    assert_eq!(code(&output), 6, "stderr: {}", stderr(&output));
+    assert!(rendered.exists(), "degraded render still writes HTML");
+    assert!(
+        stderr(&output).contains("degraded"),
+        "stderr names the degraded outcome: {}",
+        stderr(&output)
+    );
+    assert_no_panic(&output);
+
+    // --json mode: exit 6 with the quality report in the single
+    // stdout JSON object.
+    let output = run(&[
+        "render",
+        "--input",
+        input.to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+        "--json",
+    ]);
+    assert_eq!(code(&output), 6, "stderr: {}", stderr(&output));
+    let outcome = json_outcome(&output);
+    assert_eq!(outcome["code"], 6);
+    assert_eq!(outcome["status"], "degraded");
+    assert_eq!(outcome["quality"]["status"], "degraded");
+    assert_eq!(outcome["quality"]["warnings"][0], "fixture warning");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn review_with_output_writes_sibling_diff_sidecar() {
+    // Empty diff (HEAD..HEAD) never invokes the provider, so a fake
+    // opencode only needs to satisfy the provider probe at build time.
+    if !Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = temp_dir("review-sidecar-repo");
+    let run_git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    run_git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.join("a.txt"), "hello\n").expect("write fixture");
+    run_git(&["add", "-A"]);
+    run_git(&[
+        "-c",
+        "user.name=OpenFox Test",
+        "-c",
+        "user.email=openfox-test@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "base",
+    ]);
+    let head_sha = run_git(&["rev-parse", "HEAD"]);
+
+    let fake_dir = temp_dir("review-sidecar-fake");
+    let exe = fake_dir.join("opencode");
+    fs::write(
+        &exe,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo \"1.99.0-fake\"; exit 0; fi\n\
+         if [ \"$1\" = \"run\" ] && [ \"$2\" = \"--help\" ]; then echo \"--format format: default or json\"; exit 0; fi\n\
+         cat >/dev/null\n",
+    )
+    .expect("write fake opencode");
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).expect("chmod fake");
+    let home = temp_dir("review-sidecar-home");
+    let path_env = format!(
+        "{}:{}",
+        fake_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let review_path = repo.join(".openfox").join("review.json");
+
+    let output = clean_command(
+        &[
+            "review",
+            "--repo",
+            repo.to_str().expect("utf8 path"),
+            "--base",
+            "HEAD",
+            "--head",
+            "HEAD",
+            "--output",
+            review_path.to_str().expect("utf8 path"),
+            "--json",
+        ],
+        &repo,
+        &home,
+    )
+    .env("PATH", &path_env)
+    .env("OPENFOX_LLM_PROVIDER", "opencode")
+    .env("OPENFOX_LLM_MODEL", "provider/model")
+    .output()
+    .expect("binary runs");
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert!(review_path.exists(), "review output written");
+    let sidecar = repo.join(".openfox").join("diff.json");
+    let sidecar_text = fs::read_to_string(&sidecar).expect("diff.json sidecar written");
+    let snapshot: serde_json::Value = serde_json::from_str(&sidecar_text).expect("sidecar parses");
+    assert_eq!(snapshot["base_sha"], head_sha);
+    assert_eq!(snapshot["head_sha"], head_sha);
+    assert_eq!(
+        snapshot["files"],
+        serde_json::json!([]),
+        "empty diff sidecar carries an empty inventory"
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&repo);
+    let _ = fs::remove_dir_all(&fake_dir);
+    let _ = fs::remove_dir_all(&home);
 }
