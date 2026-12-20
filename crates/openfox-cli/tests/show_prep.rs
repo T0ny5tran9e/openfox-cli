@@ -383,6 +383,84 @@ fn show_degrades_when_substantive_chapter_only_checked_clear() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn show_overwrites_authored_file_counts_from_snapshot() {
+    let (dir, base, head) = make_repo();
+    let input = dir.join("agent.json");
+    let authored = agent_output(
+        &base,
+        &head,
+        r##"[{ "file_path": "file.rs", "old_start": 1 }]"##,
+        "",
+    )
+    .replace("\"additions\": 1", "\"additions\": 999");
+    fs::write(&input, authored).expect("agent output");
+    let out = run(&[
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let html = fs::read_to_string(dir.join(".openfox").join("review.html")).expect("export html");
+    let start = html.find("id=\"run-data\"").expect("run-data block");
+    let end = html[start..].find("</script>").expect("run-data end") + start;
+    let data: serde_json::Value =
+        serde_json::from_str(html[start..end].trim_start_matches(|c| c != '{'))
+            .expect("run-data json");
+    let file_rs = data["files"]
+        .as_array()
+        .expect("files array")
+        .iter()
+        .find(|f| f["path"] == "file.rs")
+        .expect("file.rs entry");
+    assert_eq!(file_rs["additions"], 1, "snapshot additions win: {file_rs}");
+    assert_eq!(file_rs["deletions"], 1, "snapshot deletions win: {file_rs}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_finding_on_real_file_omitted_from_authored_files_passes() {
+    let (dir, base, head) = make_repo();
+    let input = dir.join("agent.json");
+    let mut value: serde_json::Value = serde_json::from_str(&agent_output(
+        &base,
+        &head,
+        r##"[{ "file_path": "file.rs", "old_start": 1 }]"##,
+        "",
+    ))
+    .expect("agent output json");
+    value["files"] = serde_json::json!([]);
+    value["findings"] = serde_json::json!([{
+        "id": "finding_unlisted",
+        "severity": "warning",
+        "title": "Changed line needs review",
+        "body": "The changed line is under-reviewed.",
+        "file_path": "file.rs",
+        "start_line": 2,
+        "end_line": 2,
+        "side": "RIGHT",
+        "confidence": 0.9,
+        "evidence": ["CHANGED"]
+    }]);
+    value["chapters"][0]["finding_ids"] = serde_json::json!(["finding_unlisted"]);
+    fs::write(&input, value.to_string()).expect("agent output");
+    let out = run(&[
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(code(&out), 0, "stdout={} stderr={}", stdout(&out), stderr(&out));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 fn spawn_serve(dir: &Path) -> Child {
     Command::new(env!("CARGO_BIN_EXE_openfox"))
         .args([

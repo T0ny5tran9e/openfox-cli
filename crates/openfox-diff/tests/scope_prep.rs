@@ -168,7 +168,7 @@ fn committed_pair_resolves_merge_base_and_pins_dual_number_block() {
     );
     assert!(prep.contains("change eleven twelve"), "prep: {prep}");
     let expected_block = concat!(
-        "=== File: nums.txt (modified) | filePath: \"nums.txt\", oldStart: 8 ===\n",
+        "=== File: nums.txt (modified) +2/-2 | filePath: \"nums.txt\", oldStart: 8 ===\n",
         "=== Hunk @8: @@ -8,5 +8,5 @@ ===\n",
         " 8  8 | eight\n",
         " 9  9 | nine\n",

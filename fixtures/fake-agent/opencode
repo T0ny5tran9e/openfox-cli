@@ -55,6 +55,7 @@ ignored_paths = set()
 cur_path, cur_new = None, None
 in_ignored_section = False
 counts = {}
+header_counted = set()
 for line in prompt.splitlines():
     if line.startswith("=== IGNORED FILES ==="):
         in_ignored_section = True
@@ -70,11 +71,15 @@ for line in prompt.splitlines():
                           "additions": 0, "deletions": 0})
             hunk_old_starts.setdefault(path, [])
         continue
-    m = re.match(r'=== File: (.+) \((\S+)\) \| filePath: "(.+)", oldStart: (\d+) ===', line)
+    m = re.match(r'=== File: (.+) \((\S+)\)(?: \+(\d+)/-(\d+))? \| filePath: "(.+)", oldStart: (\d+) ===', line)
     if m:
-        cur_path = m.group(3)
+        cur_path = m.group(5)
         cur_new = None
-        counts[cur_path] = [0, 0]
+        if m.group(3) is not None:
+            counts[cur_path] = [int(m.group(3)), int(m.group(4))]
+            header_counted.add(cur_path)
+        else:
+            counts[cur_path] = [0, 0]
         files.append({
             "path": cur_path, "status": m.group(2),
             "additions": 0, "deletions": 0,
@@ -92,10 +97,11 @@ for line in prompt.splitlines():
     d = re.match(r"\s*(\d+)?\s+(\d+)?\s*\|([+\- ])", line)
     if d and cur_path:
         prefix = d.group(3)
-        if prefix == "+":
-            counts[cur_path][0] += 1
-        elif prefix == "-":
-            counts[cur_path][1] += 1
+        if cur_path not in header_counted:
+            if prefix == "+":
+                counts[cur_path][0] += 1
+            elif prefix == "-":
+                counts[cur_path][1] += 1
         if prefix in (" ", "+") and d.group(2):
             first_right.setdefault(cur_path, int(d.group(2)))
         continue

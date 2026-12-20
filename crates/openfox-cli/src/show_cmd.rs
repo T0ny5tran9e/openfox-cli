@@ -472,6 +472,63 @@ fn synthetic_other(snapshot: &DiffSnapshot) -> Option<Chapter> {
     })
 }
 
+/// Post-sanitize quality-floor warnings, mirroring `compute_quality` in
+/// `crates/openfox-review/src/normalize.rs` (keep the substantive
+/// definition and satisfied condition in sync): a chapter is substantive
+/// when its distinct non-ignored files total >= 20 changed lines or >= 3
+/// files, and it is satisfied by a linked finding or a surviving
+/// (post-sanitize) key change. `checked_clear` earns no floor credit.
+/// The synthetic Other chapter (`RESERVED_OTHER_ID`) is exempt by id.
+/// When no per-chapter warning fires but the review has no findings and
+/// no key changes anywhere, the normalize global warning is reused.
+fn floor_warnings(review: &Review, snapshot: &DiffSnapshot) -> Vec<String> {
+    let by_path: BTreeMap<&str, &ChangedFile> = snapshot
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f))
+        .collect();
+    let mut warnings: Vec<String> = Vec::new();
+    for chapter in &review.chapters {
+        if chapter.id == RESERVED_OTHER_ID {
+            continue;
+        }
+        let mut churn: u64 = 0;
+        let mut file_count: u64 = 0;
+        let mut seen_paths: BTreeSet<&str> = BTreeSet::new();
+        for path in &chapter.file_paths {
+            if !seen_paths.insert(path.as_str()) {
+                continue;
+            }
+            if let Some(file) = by_path.get(path.as_str())
+                && !file.ignored
+            {
+                churn += u64::from(file.additions) + u64::from(file.deletions);
+                file_count += 1;
+            }
+        }
+        let substantive = churn >= 20 || file_count >= 3;
+        let satisfied = !chapter.finding_ids.is_empty() || !chapter.key_changes.is_empty();
+        if substantive && !satisfied {
+            warnings.push(format!(
+                "chapter {:?} is substantive ({} lines changed across {} files) but has no \
+                 linked findings or key changes",
+                chapter.id, churn, file_count
+            ));
+        }
+    }
+    if warnings.is_empty()
+        && review.findings.is_empty()
+        && review
+            .chapters
+            .iter()
+            .filter(|chapter| chapter.id != RESERVED_OTHER_ID)
+            .all(|chapter| chapter.key_changes.is_empty())
+    {
+        warnings.push("review has no findings and no chapter key changes".to_owned());
+    }
+    warnings
+}
+
 pub(crate) fn run_prep(args: &PrepArgs) -> Result<CmdOutcome, CliError> {
     if let Some(instr) = &args.instructions
         && instr.chars().count() > 1000
@@ -541,13 +598,17 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
         path: args.chapters.clone(),
         reason: e.to_string(),
     })?;
-    let mut review = Review::parse(&text)?;
-    if review.chapters.iter().any(|c| c.id == RESERVED_OTHER_ID) {
-        return Err(CliError::SchemaClass(format!(
-            "chapter id {RESERVED_OTHER_ID:?} is reserved for the synthetic Other-changes chapter"
-        )));
-    }
-
+    // Inventory is machine-owned (Stage parity): inject the recomputed
+    // snapshot inventory into the raw document BEFORE parse, so parse-time
+    // validation (finding file membership) runs against the real snapshot
+    // files, not the authored list. Authored counts/status are advisory.
+    let peeked_shas = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| {
+            let base = v.get("base_sha")?.as_str()?.to_owned();
+            let head = v.get("head_sha")?.as_str()?.to_owned();
+            Some((base, head))
+        });
     let scope = match args.scope.as_deref() {
         Some(_) => resolve_scope(
             &args.repo,
@@ -556,15 +617,48 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
             args.head.as_deref(),
         )
         .map_err(git_err)?,
-        None => resolve_scope(
-            &args.repo,
-            ScopeKindArg::Committed,
-            Some(&review.base_sha.clone()),
-            Some(&review.head_sha.clone()),
-        )
-        .map_err(git_err)?,
+        None => match peeked_shas {
+            Some((base, head)) => resolve_scope(
+                &args.repo,
+                ScopeKindArg::Committed,
+                Some(&base),
+                Some(&head),
+            )
+            .map_err(git_err)?,
+            None => {
+                let _ = Review::parse(&text)?;
+                return Err(CliError::SchemaClass(
+                    "could not read base_sha/head_sha from chapters file".to_owned(),
+                ));
+            }
+        },
     };
     let snapshot = &scope.snapshot;
+    let text = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(mut value) => {
+            value["files"] = serde_json::json!(
+                snapshot
+                    .files
+                    .iter()
+                    .map(|f| serde_json::json!({
+                        "path": f.path,
+                        "status": f.status.as_str(),
+                        "additions": u64::from(f.additions),
+                        "deletions": u64::from(f.deletions),
+                    }))
+                    .collect::<Vec<_>>()
+            );
+            serde_json::to_string(&value)
+                .map_err(|e| CliError::General(format!("serialize chapters: {e}")))?
+        }
+        Err(_) => text,
+    };
+    let mut review = Review::parse(&text)?;
+    if review.chapters.iter().any(|c| c.id == RESERVED_OTHER_ID) {
+        return Err(CliError::SchemaClass(format!(
+            "chapter id {RESERVED_OTHER_ID:?} is reserved for the synthetic Other-changes chapter"
+        )));
+    }
 
     if let Some(message) = coverage_error(snapshot, &review.chapters) {
         return Err(CliError::SchemaClass(message));
@@ -572,64 +666,25 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
 
     let (dropped_refs, dropped_kcs) = sanitize_key_changes(snapshot, &mut review.chapters);
     unescape_review(&mut review);
-    // Mode A quality floor (authored chapters only, before synthetic-other
-    // append): mirror `compute_quality` in
-    // `crates/openfox-review/src/normalize.rs` - substantive definition and
-    // satisfied condition must stay in sync. `checked_clear` earns no credit.
-    {
-        let floor_by_path: BTreeMap<&str, &ChangedFile> = snapshot
-            .files
-            .iter()
-            .map(|f| (f.path.as_str(), f))
-            .collect();
-        let known_finding_ids: BTreeSet<&str> =
-            review.findings.iter().map(|f| f.id.as_str()).collect();
-        let mut floor_warnings: Vec<String> = Vec::new();
-        for chapter in &review.chapters {
-            let mut churn: u64 = 0;
-            let mut file_count: u64 = 0;
-            let mut seen_paths: BTreeSet<&str> = BTreeSet::new();
-            for path in &chapter.file_paths {
-                if !seen_paths.insert(path.as_str()) {
-                    continue;
-                }
-                if let Some(file) = floor_by_path.get(path.as_str())
-                    && !file.ignored
-                {
-                    churn += u64::from(file.additions) + u64::from(file.deletions);
-                    file_count += 1;
-                }
-            }
-            let substantive = churn >= 20 || file_count >= 3;
-            let satisfied = chapter
-                .finding_ids
-                .iter()
-                .any(|id| known_finding_ids.contains(id.as_str()))
-                || chapter
-                    .key_changes
-                    .iter()
-                    .any(|key_change| !key_change.line_refs.is_empty());
-            if substantive && !satisfied {
-                floor_warnings.push(format!(
-                    "chapter {:?} is substantive ({} lines changed across {} files) but has no \
-                     linked findings or key changes",
-                    chapter.id, churn, file_count
-                ));
-            }
-        }
-        if !floor_warnings.is_empty() {
-            let mut warnings = review.quality.warnings.clone();
-            warnings.extend(floor_warnings);
-            review.quality = QualityReport {
-                status: QualityStatus::Degraded,
-                warnings,
-            };
-        }
-    }
     let synthetic = synthetic_other(snapshot);
     let has_synthetic = synthetic.is_some();
     if let Some(other) = synthetic {
         review.chapters.push(other);
+    }
+
+    // Post-sanitize quality floor: override the authored quality to
+    // degraded (exit 6 via the existing path below) when a substantive
+    // chapter carries no surviving finding or key change. Must run
+    // before records/`review_json` are built so the store records the
+    // mutated quality. Never hard-fails.
+    let new_warnings = floor_warnings(&review, snapshot);
+    if !new_warnings.is_empty() {
+        let mut warnings = review.quality.warnings.clone();
+        warnings.extend(new_warnings);
+        review.quality = QualityReport {
+            status: QualityStatus::Degraded,
+            warnings,
+        };
     }
 
     let triple = store_triple(&scope);

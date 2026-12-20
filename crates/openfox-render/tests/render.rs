@@ -1112,6 +1112,69 @@ fn collapsing_long_context_runs_emit_separators_and_keep_hidden_rows() {
 }
 
 #[test]
+fn collapsing_over_twenty_lines_tags_each_hidden_logical_line() {
+    let mut lines = Vec::new();
+    for i in 0..30u32 {
+        lines.push(line(
+            LineKind::Context,
+            &format!("ctxbulk{i}"),
+            Some(i + 1),
+            Some(i + 1),
+        ));
+    }
+    lines.push(line(LineKind::Add, "added_bulk = 1", None, Some(31)));
+    let diff = DiffSnapshot {
+        base_sha: "1111111111111111111111111111111111111111".to_owned(),
+        head_sha: "2222222222222222222222222222222222222222".to_owned(),
+        files: vec![ChangedFile {
+            path: "src/collapse_bulk.py".to_owned(),
+            previous_path: None,
+            status: FileStatus::Modified,
+            additions: 1,
+            deletions: 0,
+            binary: false,
+            ignored: false,
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_count: 30,
+                new_start: 1,
+                new_count: 31,
+                lines,
+            }],
+        }],
+    };
+    let html = render_with_diff(&fixture(), Some(&diff), None).expect("renders");
+    let value = run_data(&html);
+    let rendered = value["files"][0]["renderedHtml"]
+        .as_str()
+        .expect("rendered html");
+    // Leading run of 30 keeps the last 3, hiding 27 logical lines in one
+    // group; every hidden logical line is tagged in all four panes
+    // (old/new gutter + content), so 27 * 4 cells carry the attribute.
+    assert_eq!(
+        rendered.matches("27 unmodified lines").count(),
+        4,
+        "{rendered}"
+    );
+    for index in 0..27 {
+        let key = format!("data-collapsed-line=\"0:{index}\"");
+        assert_eq!(rendered.matches(&key).count(), 4, "{key}: {rendered}");
+    }
+    assert_eq!(
+        rendered.matches("data-collapsed-line=").count(),
+        108,
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("data-collapsed-line=\"0:27\""),
+        "kept line must not be tagged: {rendered}"
+    );
+    assert!(rendered.contains("ctxbulk0"), "{rendered}");
+    assert!(rendered.contains("ctxbulk26"), "{rendered}");
+    assert!(rendered.contains("added_bulk"), "{rendered}");
+}
+
+#[test]
 fn highlighting_wraps_escaped_tokens_by_language() {
     let diff = DiffSnapshot {
         base_sha: "1111111111111111111111111111111111111111".to_owned(),

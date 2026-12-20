@@ -8,11 +8,16 @@ Run the portable OpenFox review workflow for the feedback context given here: $A
 
 Treat $ARGUMENTS as the reason for this run: it may name prior reviewer feedback, finding
 ids to re-check, unresolved concerns, or the base and head revisions to review. Do not
-copy identity values from $ARGUMENTS. Stamp the local zeroed defaults:
-`repository.owner` is the empty string, `repository.name` is `local`,
-`repository.id` is `0`, `pull_request.number` is `0`, and `pull_request.url` is the empty
-string. Take `base_sha` and `head_sha` from the actual git revisions resolved for the
-diff, and generate `review_id` and `generated_at` for this run from the current time.
+copy identity values from $ARGUMENTS — **do not copy identity from $ARGUMENTS**. Stamp
+these inline local identity answers exactly (this file is self-contained; no external doc
+is required): `repository` is `{"owner": "", "name": "local", "id": 0}`
+(`repository.owner` the empty string, `repository.name` `local`, `repository.id` `0`) and
+`pull_request` is `{"number": 0, "url": ""}` (`pull_request.number` `0`,
+`pull_request.url` the empty string). `base_sha` and `head_sha` are the full SHAs the scope
+refs resolve to (`git rev-parse <ref>`; for `auto`/`work` scope, `base_sha` is the
+merge-base of the detected base vs HEAD and `head_sha` is HEAD). `review_id` is `review_`
+plus 16 hex characters of your choosing (deterministic from the scope is fine).
+`generated_at` is the current UTC time in RFC3339 format.
 Re-judge the current diff on its own merits: a concern named in $ARGUMENTS is resolved
 only if the current diff no longer contains the defect, and a defect still present must be
 reported again rather than carried as resolved.
@@ -24,6 +29,7 @@ Scope resolution (`openfox prep --scope`, repeated verbatim to `openfox show`):
 | `auto` (dirty tree: `git status --porcelain` non-empty) | `work` — worktree vs merge-base, untracked files synthesized from `/dev/null` |
 | `auto` (clean tree) | `committed` |
 | `committed` | `merge-base(base,head)..head` (base auto-detect: `origin/HEAD`, `main`, `master`, `origin/main`, `origin/master`) |
+| `work` | merge-base vs the whole worktree, including staged and untracked files |
 | `staged` | index vs `HEAD` |
 | `unstaged` | worktree vs index |
 
@@ -31,8 +37,12 @@ An explicit `--head` under `auto` forces `committed`.
 
 ## 🧾 Output shape
 
-The JSON written in step 6 has exactly this shape — every field shown, nothing added
-(placeholders only; real values come from the prep artifact and the diff):
+The JSON written in step 6 has exactly this shape — every field shown, nothing added.
+Skeleton values like `"x"` and the dummy numbers/SHAs are placeholders: replace every one
+with real values from the prep artifact and the diff, copying `hunk_refs`/`line_refs`
+numbers from the prep dual columns. `checked_clear` stays `null` in the skeleton: it is a
+note-only field and does not satisfy the substantive-chapter floor (JSON has no comments,
+so this surrounding prose is where that is explained). Skeleton `old_start: 0` is valid only for added/renamed files; `start_line`/`end_line` must land inside real hunks or the key change sanitize-drops.
 
 ```json
 {
@@ -60,9 +70,9 @@ The JSON written in step 6 has exactly this shape — every field shown, nothing
   "chapters": [{
     "id": "x", "title": "x", "summary": "x", "file_paths": ["x"],
     "hunk_refs": [{"file_path": "x", "old_start": 0}],
-    "key_changes": [{"content": "x", "line_refs": [
+    "key_changes": [{"content": "Is this behavior change the intended product behavior?", "line_refs": [
       {"file_path": "x", "side": "additions", "start_line": 1, "end_line": 1}]}],
-    "risk": "low", "risk_reasons": ["x"], "finding_ids": ["x"],
+    "risk": "medium", "risk_reasons": ["x"], "finding_ids": ["x"],
     "checked_clear": null
   }],
   "files": [{"path": "x", "status": "modified", "additions": 0, "deletions": 0}],
@@ -81,9 +91,10 @@ The JSON written in step 6 has exactly this shape — every field shown, nothing
    `openfox prep --help` (and `openfox show --help`); both must exit 0. This probes
    that the `prep`/`show` subcommands exist — a stale binary without them must stop
    NOW, before any authoring: report that `openfox` is missing or stale and give the
-   fix — build in the OpenFox workspace with
-   `cargo build -p openfox-cli --bin openfox` and put its target dir or the project
-   `.tools/bin` first on `PATH`. Also run `git rev-parse --is-inside-work-tree`; it
+   fix — tell the operator to build/install the current `openfox`, e.g.
+   `cargo build -p openfox-cli --bin openfox` in the openfox workspace, or use the project
+   launcher `PATH="$PWD/.tools/bin:$PATH"` when present. Do NOT start authoring when
+   prereqs fail. Also run `git rev-parse --is-inside-work-tree`; it
    must print `true`, else stop and report. If any prerequisite fails, stop and
    report — do not fall back to authoring blind.
 1. **Run `openfox prep` and read its artifact.** From the project root run
@@ -102,8 +113,8 @@ The JSON written in step 6 has exactly this shape — every field shown, nothing
    belong with them. Tests stay with the implementation they cover; a move/refactor (code
    removed in one file, added in another) is one chapter; put docs, lockfiles, generated
    noise, and ignore-filtered files in a single Other/support chapter. Split only when a
-   reviewer could understand one part without knowing the other. The files array covers
-   every changed file exactly once, and every file belongs to exactly one chapter's
+   reviewer could understand one part without knowing the other. The files array lists
+   every changed file exactly once (counts are machine-owned at `show`; copy the prep header counts), and every file belongs to exactly one chapter's
    `file_paths`; every non-ignored hunk appears in exactly one chapter's `hunk_refs`
    (`{"file_path", "old_start"}`). Ignored files (the artifact's IGNORED FILES section)
    and zero-hunk files (binary, pure rename/move) go in `file_paths` only, with NO
@@ -111,15 +122,42 @@ The JSON written in step 6 has exactly this shape — every field shown, nothing
    their hunks fails coverage as Extra. Each chapter carries: `id`; `title` (action phrase,
    at most 8 words); `summary` (2–4 sentences leading with the impact and linking causally
    to what the change enables or prevents; a fenced mermaid block after the prose only
-   when the chapter spans components in data/control flow, under 10 nodes — most chapters
-   need none); `file_paths`; `hunk_refs`; `key_changes`; `risk` (`"low"`, `"medium"`, or
+   when the chapter spans components in data/control flow — examples: new endpoint wiring
+   through middleware to a database; state machine gaining transitions; event pipeline
+   connecting producers to consumers; type guide `graph TD`/`graph LR` for data flow/
+   component wiring, `sequenceDiagram` for request/response or call chains,
+   `stateDiagram-v2` for lifecycle/state machines; under 10 nodes; quote labels with
+   special chars `A["@scope/package"]`; skip for single-file, renames, config, test-only,
+   or prose-clear chapters — most chapters should NOT have a diagram); `file_paths`;
+   `hunk_refs`; `key_changes`; `risk` (`"low"`, `"medium"`, or
    `"high"` — the consequence if a reviewer missed a problem in this chapter, not a guess
    that the code is buggy); `risk_reasons` (short plain-English strings); `finding_ids`.
-   `key_changes` are judgment-call **questions** only a human reviewer can make — skip what
+   Risk rubric: score the chapter, not the whole change; highest applicable category
+   wins. Do not use file count or lines changed as the main signal. Medium includes
+   localized production behavior; internal API/service changes with a small caller set;
+   business logic/validation/parsing/formatting/state transitions/error handling affecting
+   users but not sensitive boundaries; frontend behavior in important user flows incl.
+   create/save/submit/delete/import/export/navigation; non-destructive query/filter/sort/
+   pagination changes; test changes that redefine expected behavior. Low boundary:
+   "presentational UI with no data fetching, writes, permissions, routing, or workflow
+   behavior" is Low; anything changing visible data/workflow is not. Raise for: affects
+   defaults/fallbacks/limits/permission-denied behavior; silently changes what data users
+   can see/edit/delete/share; crosses domains; subtle invariants. Do not lower just
+   because: tests present, code small, author says safe, CI passed, behind a helper.
+   Mixed chapter: classify by riskiest meaningful change. `key_changes` are
+   judgment-call **questions** only a human reviewer can make — skip what
    linters, type checkers, or bots would catch, and return `[]` rather than inventing items.
    Each carries `content` (one sentence) and `line_refs` (`{"file_path", "side":
    "additions"|"deletions", "start_line", "end_line"}`) naming one tight range inside the
-   chapter's hunks on that side. A substantive chapter (at least 20 changed lines
+   chapter's hunks on that side. Good (questions): "Should `retryCount` reset when the
+   user switches orgs?" / "Is a 60-minute session timeout appropriate for this user base,
+   or would 30 minutes be safer?" / "Does this new index cover the query patterns the
+   team actually uses in production?" Bad: "Check that the auth logic is correct."
+   (vague, verifiable by reading) / "The function now handles errors." (changelog item,
+   not a question) / "Make sure the tests pass." (CI catches this). A declarative
+   `content` (e.g. describing what the code now does) is invalid even if true; if no
+   genuine judgment-call question exists, satisfy the substantive floor with a linked
+   finding, not a fabricated key change. A substantive chapter (at least 20 changed lines
    across non-ignored files, or at least 3 non-ignored files) MUST carry at least one
    linked finding (in `finding_ids`) or at least one `key_changes` entry with
    non-empty `line_refs`; `checked_clear` is an optional note only and does NOT
@@ -127,8 +165,8 @@ The JSON written in step 6 has exactly this shape — every field shown, nothing
    degraded exit 6 when a substantive chapter has neither. Chapters over ignored files only are never substantive (zero-hunk non-ignored files still count toward the 3-file test; only the synthetic Other chapter is exempt).
 3. **Write the summary.** Fill `title`, `risk_context` (the areas needing attention first,
    including any concern from $ARGUMENTS that remains open), and a structured `prologue`
-   object: `motivation` (one sentence, or `null` unless grounded in the commit messages or
-   the diff — never assert a guess as fact), `root_cause` (1–2 sentences on the mechanism,
+   object: `motivation` (one sentence; infer from commit messages (and PR section when
+   present); `null` only if generic or contradicted by the diff), `root_cause` (1–2 sentences on the mechanism,
    only for a bug fix whose cause is evident; otherwise `null` — never speculate),
    `outcome` (non-empty, one sentence on what got better, not how it was implemented),
    `diagram` (Mermaid source without fences, or `null`; most changes need none),
@@ -140,25 +178,43 @@ The JSON written in step 6 has exactly this shape — every field shown, nothing
    that word belongs only to findings; description states why it matters plus a
    confirm/verify/check action; locations name the files), and `complexity`
    (`{"level": "low"|"medium"|"high"|"very-high", "reasoning"}` judged from churn and
-   file count).
+   file count). Write motivation/outcome for someone on their first week at the company;
+   think: if I said this at a dinner party, would they get it? Name product features,
+   never explain HOW — only WHAT was wrong and WHAT got better. Good: ✓ motivation
+   "Dashboards would break during deploys, so people had to keep refreshing until things
+   came back." → outcome "Dashboards stay up during deploys now."; ✓ "People who already
+   had an account would get stuck on a dead-end page if they tried to sign up again." →
+   "They get sent to the login page instead." Bad: ✗ outcome "Added exponential backoff
+   with a base delay of 100ms." (implementation detail); ✗ motivation "This PR makes
+   improvements to the codebase." (too vague — return null instead).
 4. **Write findings.** For each concrete defect still present in the current diff, record
    severity (critical, warning, or info), title, body, file_path, start_line and end_line
    inside a real diff hunk, side (RIGHT for head lines, LEFT for base-only lines),
    confidence from 0 to 1, and evidence quoting the actual code or diff lines. Evidence is
    rendered as code under the finding, so quote verbatim — do not paraphrase evidence you
-   did not read. Do not re-report defects the current diff has genuinely fixed.
-5. **Validate before writing (pre-write self-check).** Confirm the files array covers every
-   changed file exactly once, every file belongs to exactly one chapter, every non-ignored
+   did not read. A behavior break (new code throws where the old silently coerced, a
+   default silently changes what users see) is a `warning`/`info` finding with quoted
+   evidence AND, when product intent is genuinely open, also a key-change question. Pure
+   judgment calls with no defect are key changes only, not findings. Do not file findings
+   for style. Do not re-report defects the current diff has genuinely fixed.
+5. **Validate before writing (pre-write self-check).** Confirm the files array lists every
+   changed file exactly once (status/counts are overwritten by `show` from the recomputed snapshot — copy prep header counts, do not script them), every file belongs to exactly one chapter, every non-ignored
    hunk appears in exactly one chapter's `hunk_refs` (ignored/zero-hunk files:
    `file_paths` only, no refs), every key-change `line_ref` and every
    finding anchors inside a diff hunk on its side, the prologue `outcome` is non-empty with
    1–5 `focus_areas`, chapter `finding_ids` match finding ids one-to-one, all ids are
-   unique, severities stay in the closed set, and the identity fields hold the local zeroed
-   defaults above. Fix any failure before writing the file.
+   unique, severities stay in the closed set, the identity fields hold the local zeroed
+defaults above, and every substantive chapter carries at least one linked finding or at
+least one key-change question (`checked_clear` is note-only, `null` in the skeleton, and
+does NOT satisfy the floor). Fix any failure before writing the file.
 6. **Write the agent-output JSON and hand it to `openfox show`.** Write exactly one
    canonical JSON object with schema_version "2" and the fields review_id, repository,
    pull_request, base_sha, head_sha, generated_at, summary, chapters, files, findings, and
-   `quality: {"status": "full", "warnings": []}`, with no extra fields, to
+   `quality: {"status": "full", "warnings": []}`, with no extra fields, following the
+   complete skeleton in Output shape above field-for-field: replace every placeholder
+   (`"x"`, dummy SHAs/numbers) with real values, copying `hunk_refs`/`line_refs` numbers
+   from the prep dual columns, and keep `checked_clear` as `null` (note-only; it does not
+   satisfy the floor — see step 2). Write it to
    `.openfox/agent-output.json` in the project (create `.openfox/` if needed). Do not emit
    the JSON to chat, and never use the chapter id `chapter-other-changes` (reserved:
    `show` synthesizes that chapter). Then, from the project root, run
@@ -169,7 +225,11 @@ The JSON written in step 6 has exactly this shape — every field shown, nothing
    `show` (do not re-run prep; do not touch the tree). Key-change refs outside their
    chapter's hunks are dropped silently (count reported in the output). On success the run
    is stored in `.openfox/openfox.sqlite` and the single-file review is exported to
-   `.openfox/review.html`; serve it any time with `openfox serve`. Exit code 6 means
+   `.openfox/review.html`; serve it any time with `openfox serve`. Verify live before
+   reporting: start `openfox serve` in the background, curl the chapters endpoint
+   (`/api/runs/<scope_key>/chapters`) and confirm HTTP 200 and your chapter titles, then
+   stop the server. Report the URL you verified. (Scope key is in show's stdout line.)
+   Exit code 6 means
    degraded quality (outputs still written): tighten the content and re-show, or report
    the degradation. Report only the written paths and the show result in your reply.
 

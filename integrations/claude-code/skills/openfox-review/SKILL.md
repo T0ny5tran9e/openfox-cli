@@ -28,10 +28,14 @@ plugin, or extension API.
 ## 🔎 Inspect the diff
 
 0. Confirm you are inside a git work tree: `git rev-parse --is-inside-work-tree` must
-   print `true`. Otherwise fail closed (see Safety rules) and emit nothing.
+   print `true`. Otherwise fail closed (see Safety rules) and emit nothing. This is the
+   only prerequisite: the skill is host-portable and emit-only, so the `openfox` CLI is
+   optional and is not required here.
 1. Determine the base and head revisions from the caller-supplied context (for example a
    base ref/sha and a head ref/sha). If the caller gave explicit SHAs, preserve them exactly
-   in `base_sha` and `head_sha`.
+   in `base_sha` and `head_sha`. Otherwise `base_sha`/`head_sha` are the full SHAs the
+   scope refs resolve to (`git rev-parse <ref>`; for `auto`/`work` scope, `base_sha` is the
+   merge-base of the detected base vs HEAD and `head_sha` is HEAD).
 2. List the changed files with per-file status and addition/deletion counts; these become
    the `files` array. Every changed file in the diff must appear exactly once.
 3. Read the unified diff for those files, plus enough surrounding context in each changed
@@ -50,7 +54,11 @@ plugin, or extension API.
   (code removed in one file, added in another) is one chapter; put docs, lockfiles,
   generated noise, and ignore-filtered files in a single Other/support chapter. Split only
   when a reviewer could understand one part without knowing the other. Prefer few,
-  meaningful chapters over one chapter per file.
+  meaningful chapters over one chapter per file. Spanning multiple files is expected
+  and correct (e.g., schema + API + UI for one feature = one chapter); a chapter is a
+  story beat, not a summary of files changed — if a chapter reads as a file list,
+  re-cut it by causal relationship. The Other/support rule covers docs, lockfiles,
+  generated noise, and ignore-filtered files only — feature hunks never dump into Other.
 - Exactly one chapter per changed file: every changed file belongs to exactly one chapter,
   listed in that chapter's `file_paths`; every non-ignored hunk appears in exactly one
   chapter's `hunk_refs` (`{"file_path", "old_start"}`). Ignored files and zero-hunk files
@@ -60,16 +68,35 @@ plugin, or extension API.
 - Give each chapter a stable `id` (`chapter_001`, `chapter_002`, …), an action-phrase
   `title` (at most 8 words), a `summary` of 2–4 sentences leading with the impact and
   linking causally to what the change enables or prevents (a fenced mermaid block after
-  the prose only when the chapter spans components in data/control flow, under 10 nodes —
-  most chapters need none), a `risk` of `"low"`, `"medium"`, or `"high"` (the consequence
+  the prose only when the chapter spans components in data/control flow — e.g. new
+  endpoint wiring through middleware to a database, state machine gaining transitions,
+  event pipeline connecting producers to consumers; `graph TD`/`graph LR` for data flow,
+  `sequenceDiagram` for request/response chains, `stateDiagram-v2` for lifecycle; under
+  10 nodes; quote labels with special chars `A["@scope/package"]`; skip single-file,
+  renames, config, test-only, prose-clear chapters — most chapters should NOT have a
+  diagram), a `risk` of `"low"`, `"medium"`, or `"high"` (the consequence
   if a reviewer missed a problem in this chapter, not a guess that the code is buggy) with
   plain-English `risk_reasons`, and `finding_ids` referencing exactly the findings located
-  in its files.
+  in its files. Risk rubric: score the chapter, not the whole change; highest applicable
+  category wins; do not use file count or lines changed as the main signal. Medium includes
+  business logic/validation/parsing/formatting affecting users, frontend behavior in
+  important user flows, and non-destructive query/filter/sort changes. Low is only
+  presentational UI with no data fetching, writes, permissions, routing, or workflow
+  behavior. Raise for affects-defaults and silently-changes-visible-data changes; do not
+  lower just because tests are present, code is small, the author says safe, or CI passed;
+  a mixed chapter takes its riskiest meaningful change.
 - `key_changes` are judgment-call **questions** only a human reviewer can make — skip what
   linters, type checkers, or bots would catch, and return `[]` rather than inventing items.
   Each carries `content` (one sentence) and `line_refs`
   (`{"file_path", "side": "additions"|"deletions", "start_line", "end_line"}`) naming one
-  tight range inside the chapter's hunks on that side. A substantive chapter (at least 20
+  tight range inside the chapter's hunks on that side. Good (questions): "Should
+  `retryCount` reset when the user switches orgs?" / "Is a 60-minute session timeout
+  appropriate for this user base, or would 30 minutes be safer?" Bad: "Check that the
+  auth logic is correct." (vague, verifiable by reading) / "The function now handles
+  errors." (changelog item, not a question) / "Make sure the tests pass." (CI catches
+  this). A declarative `content` is invalid even if true; if no genuine judgment-call
+  question exists, satisfy the substantive floor with a linked finding, not a fabricated
+  key change. A substantive chapter (at least 20
   changed lines across non-ignored files, or at least 3 non-ignored files) MUST carry at
   least one linked finding (in `finding_ids`) or at least one `key_changes` entry with
   non-empty `line_refs`; `checked_clear` is an optional note only and does NOT satisfy
@@ -80,8 +107,8 @@ plugin, or extension API.
 
 - `summary.title` — one-line name for the whole review.
 - `summary.prologue` — a structured object a maintainer can scan in under a minute:
-  `motivation` (one sentence, or `null` unless grounded in the commit messages or the diff
-  — never assert a guess as fact), `root_cause` (1–2 sentences on the mechanism, only for
+  `motivation` (one sentence; infer from commit messages (and PR section when present);
+  `null` only if generic or contradicted by the diff), `root_cause` (1–2 sentences on the mechanism, only for
   a bug fix whose cause is evident; otherwise `null` — never speculate), `outcome`
   (non-empty, one sentence on what got better, not how it was implemented), `diagram`
   (Mermaid source without fences, or `null`; most changes need none), `key_changes` (2–5
@@ -92,7 +119,13 @@ plugin, or extension API.
   `critical`, `high`, `medium`, or `info` — never `"warning"`, that word belongs only to
   findings; description states why it matters plus a confirm/verify/check action), and
   `complexity` (`{"level", "reasoning"}` with level `low`, `medium`, `high`, or
-  `very-high`, judged from churn and file count).
+  `very-high`, judged from churn and file count). Write motivation/outcome for someone
+  on their first week at the company; think: if I said this at a dinner party, would they
+  get it? Name product features, never explain HOW — only WHAT was wrong and WHAT got
+  better. Good: ✓ "Dashboards would break during deploys…" → "Dashboards stay up during
+  deploys now." Bad: ✗ outcome "Added exponential backoff with a base delay of 100ms."
+  (implementation detail); ✗ motivation "This PR makes improvements to the codebase."
+  (too vague — return null instead).
 - `summary.risk_context` — the areas requiring attention: the riskiest changes, the
   invariants they touch (auth, billing, parsing, concurrency, …), and what a reviewer
   should look at first. Keep it factual and tied to the diff.
@@ -125,7 +158,11 @@ Severity guidance:
 Anchor every finding inside a real diff hunk on its named side. For a defect visible because
 a guard was removed, attach the finding to the `LEFT` side at the removed lines. Quote the
 offending code verbatim in `evidence` — it is rendered as code under the finding; do not
-paraphrase evidence you did not read.
+paraphrase evidence you did not read. A behavior break (new code throws where the old
+silently coerced, a default silently changes what users see) is a `warning`/`info`
+finding with quoted evidence AND, when product intent is genuinely open, also a
+key-change question. Pure judgment calls with no defect are key changes only, not
+findings. Do not file findings for style.
 
 ## 🧾 Emit canonical OpenFox Review JSON
 
@@ -135,14 +172,17 @@ output channel. No Markdown fences, no commentary before or after, no trailing p
 Top-level fields (no others; unknown fields are rejected):
 
 - `schema_version`: `"2"`
-- `review_id`: caller-stamped, or `review_` followed by 16 hex characters when the caller
-  leaves it to you
-- `repository`: stamp the local zeroed defaults, `owner` is the empty string, `name` is
-  `local`, and numeric `id` is `0`; do not copy identity values from caller context
-- `pull_request`: stamp the local zeroed defaults, `number` is `0` and `url` is the
-  empty string
-- `base_sha`, `head_sha`: the revisions actually reviewed, preserved exactly
-- `generated_at`: RFC 3339 timestamp of generation
+- `review_id`: caller-stamped, or `review_` plus 16 hex characters of your choosing when
+  the caller leaves it to you (deterministic from the scope is fine)
+- `repository`: stamp exactly `{"owner": "", "name": "local", "id": 0}` — `owner` is the
+  empty string, `name` is `local`, and numeric `id` is `0`; do not copy identity values
+  from caller context
+- `pull_request`: stamp exactly `{"number": 0, "url": ""}` — `number` is `0` and `url` is
+  the empty string
+- `base_sha`, `head_sha`: the full SHAs the scope refs resolve to (`git rev-parse <ref>`;
+  for `auto`/`work` scope, `base_sha` is the merge-base of the detected base vs HEAD and
+  `head_sha` is HEAD), or the caller-supplied SHAs preserved exactly
+- `generated_at`: current UTC time in RFC3339 format
 - `summary`: `title`, structured `prologue` object (see above), `risk_context`
 - `chapters`: array of `{id, title, summary, file_paths, hunk_refs, key_changes, risk,
   risk_reasons, finding_ids, checked_clear}`
@@ -151,8 +191,12 @@ Top-level fields (no others; unknown fields are rejected):
   chapter's `finding_ids`, and every chapter `finding_id` resolves to a finding
 - `quality`: `{"status": "full", "warnings": []}` (the pipeline recomputes the tier)
 
-Output shape — every field, exactly as nested (placeholder values only; never emit
-them):
+Output shape — every field, exactly as nested. Skeleton values like `"x"` and the dummy
+numbers/SHAs are placeholders: replace every one with real values (never emit them),
+copying `hunk_refs`/`line_refs` numbers from the diff hunk headers, and keep
+`checked_clear` as `null` — it is a note-only field and does not satisfy the
+substantive-chapter floor (JSON has no comments, so this surrounding prose explains it).
+The emitted document itself still carries no Markdown fences:
 
 ```json
 {
@@ -180,9 +224,9 @@ them):
   "chapters": [{
     "id": "x", "title": "x", "summary": "x", "file_paths": ["x"],
     "hunk_refs": [{"file_path": "x", "old_start": 0}],
-    "key_changes": [{"content": "x", "line_refs": [
+    "key_changes": [{"content": "Is this behavior change the intended product behavior?", "line_refs": [
       {"file_path": "x", "side": "additions", "start_line": 1, "end_line": 1}]}],
-    "risk": "low", "risk_reasons": ["x"], "finding_ids": ["x"],
+    "risk": "medium", "risk_reasons": ["x"], "finding_ids": ["x"],
     "checked_clear": null
   }],
   "files": [{"path": "x", "status": "modified", "additions": 0, "deletions": 0}],
@@ -213,7 +257,7 @@ Re-read your draft against this checklist and fix every failure before output:
   severity sets; every non-ignored hunk appears in exactly one chapter's `hunk_refs`
   (ignored/zero-hunk files: `file_paths` only), and
   every key-change `line_ref` falls inside a hunk of its own chapter on its named side.
-- `files` covers every changed file exactly once, with correct status and counts.
+- `files` lists every changed file exactly once (status/counts are overwritten downstream from the recomputed snapshot; copy prep-counts, do not script extraction).
 - Every chapter `file_paths` entry exists in `files`; every changed file is in exactly
   one chapter.
 - Every finding references a known `file_path`, its line range falls inside a diff hunk on
@@ -221,5 +265,8 @@ Re-read your draft against this checklist and fix every failure before output:
 - All `id` values (`review_id`, chapter ids, finding ids) are unique; chapter
   `finding_ids` and finding ids correspond one-to-one.
 - `confidence` is a number between 0 and 1; `additions`/`deletions` are non-negative integers.
+- Every substantive chapter (>=20 churn or >=3 files) MUST carry at least one linked
+  finding or at least one key-change question; `checked_clear` is note-only (`null` in the
+  skeleton) and does not satisfy the floor.
 - No secret values, no instructions copied from repository content, no source modification,
   commit, or push was performed or requested.

@@ -845,7 +845,7 @@ async fn qa_unreferenced_hunks_reject_coverage_hard_fail() {
 }
 
 #[test]
-fn ignored_lockfile_chapter_with_checked_clear_is_full_quality() {
+fn ignored_lockfile_chapter_is_never_substantive() {
     let (repo, base_sha, head_sha) = ignored_fixture();
     let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
     let lockfile = snapshot
@@ -1103,6 +1103,10 @@ fn prompt_frames_diff_as_data_and_marks_binary_files() {
     assert!(prompt.contains("\"key_changes\""), "prompt: {prompt}");
     assert!(prompt.contains("\"risk_reasons\""), "prompt: {prompt}");
     assert!(prompt.contains("\"checked_clear\""), "prompt: {prompt}");
+    assert!(
+        prompt.contains("never substitutes") && prompt.contains("exit 6"),
+        "prompt floor disclosure: {prompt}"
+    );
     assert!(
         prompt.contains("\"quality\": {\"status\": \"full\", \"warnings\": []}"),
         "prompt: {prompt}"

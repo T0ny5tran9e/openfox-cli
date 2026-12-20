@@ -315,14 +315,28 @@ fn highlight_line(text: &str, lang: Lang) -> String {
     out
 }
 
-fn hidden_attr(group: Option<usize>) -> String {
-    match group {
-        Some(group) => format!(" hidden data-collapsed-group=\"{group}\""),
+fn hidden_attr(hidden: Option<(usize, usize)>) -> String {
+    match hidden {
+        // `data-collapsed-line` is the per-logical-line identity
+        // (`{group}:{index}` within the group): the same logical line
+        // carries the same value in every pane, so the template JS can
+        // reveal <=20 logical lines per expand click across all panes.
+        Some((group, index)) => {
+            format!(
+                " hidden data-collapsed-group=\"{group}\" data-collapsed-line=\"{group}:{index}\""
+            )
+        }
         None => String::new(),
     }
 }
 
-fn gutter_cell(number: u32, oi: usize, ni: usize, kind: &str, hidden: Option<usize>) -> String {
+fn gutter_cell(
+    number: u32,
+    oi: usize,
+    ni: usize,
+    kind: &str,
+    hidden: Option<(usize, usize)>,
+) -> String {
     format!(
         "<div data-column-number=\"{number}\" data-line-index=\"{oi},{ni}\" \
          data-line-type=\"{kind}\"{hidden}><span data-line-number-content=\"\">{number}</span></div>",
@@ -338,7 +352,7 @@ fn content_cell(
     ni: usize,
     kind: &str,
     text: &str,
-    hidden: Option<usize>,
+    hidden: Option<(usize, usize)>,
     lang: Lang,
 ) -> String {
     format!(
@@ -424,8 +438,9 @@ struct Separator {
 }
 
 struct CollapsePlan {
-    /// `(hunk, line)` of a hidden context line -> collapse group id.
-    hidden_group: std::collections::HashMap<(usize, usize), usize>,
+    /// `(hunk, line)` of a hidden context line -> `(group, index within
+    /// group)`. The index is per logical line, shared by every pane.
+    hidden_group: std::collections::HashMap<(usize, usize), (usize, usize)>,
     /// Paired-row index -> separator emitted immediately before that row.
     separator_before_row: std::collections::HashMap<usize, Separator>,
 }
@@ -486,8 +501,9 @@ fn collapse_plan(file: &ChangedFile, rows: &[PairedRow]) -> CollapsePlan {
             if count > 0 {
                 let group = next_group;
                 next_group += 1;
-                for line_index in hidden_range {
-                    plan.hidden_group.insert((hunk_index, line_index), group);
+                for (index_in_group, line_index) in hidden_range.enumerate() {
+                    plan.hidden_group
+                        .insert((hunk_index, line_index), (group, index_in_group));
                 }
                 if let Some(&row_index) = row_of.get(&(hunk_index, sep_line)) {
                     plan.separator_before_row.insert(
