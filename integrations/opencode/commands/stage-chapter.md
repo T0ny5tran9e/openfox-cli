@@ -9,15 +9,81 @@ Run the portable OpenFox review workflow for the scope given here: $ARGUMENTS
 Treat $ARGUMENTS as the review scope and caller context: it may name the base and head
 revisions or the files or area (chapter) to stage. If it is empty, review the current branch
 diff against its merge base. Do not copy identity values from $ARGUMENTS. Stamp the
-local zeroed defaults from `docs/spec.md` (Review IR and local identity defaults) and
-ADR-0003 in `docs/decisions.md`: `repository.owner` is the empty string,
+local zeroed defaults: `repository.owner` is the empty string,
 `repository.name` is `local`, `repository.id` is `0`, `pull_request.number` is `0`, and
 `pull_request.url` is the empty string. Take `base_sha` and `head_sha` from the actual git
 revisions resolved for the diff, and generate `review_id` and `generated_at` for this run
 from the current time.
 
+Scope resolution (`openfox prep --scope`, repeated verbatim to `openfox show`):
+
+| scope | diff |
+|---|---|
+| `auto` (dirty tree: `git status --porcelain` non-empty) | `work` — worktree vs merge-base, untracked files synthesized from `/dev/null` |
+| `auto` (clean tree) | `committed` |
+| `committed` | `merge-base(base,head)..head` (base auto-detect: `origin/HEAD`, `main`, `master`, `origin/main`, `origin/master`) |
+| `staged` | index vs `HEAD` |
+| `unstaged` | worktree vs index |
+
+An explicit `--head` under `auto` forces `committed`.
+
+## 🧾 Output shape
+
+The JSON written in step 6 has exactly this shape — every field shown, nothing added
+(placeholders only; real values come from the prep artifact and the diff):
+
+```json
+{
+  "schema_version": "2",
+  "review_id": "x",
+  "repository": {"owner": "", "name": "local", "id": 0},
+  "pull_request": {"number": 0, "url": ""},
+  "base_sha": "x",
+  "head_sha": "x",
+  "generated_at": "x",
+  "summary": {
+    "title": "x",
+    "prologue": {
+      "motivation": null,
+      "root_cause": null,
+      "outcome": "x",
+      "diagram": null,
+      "key_changes": [{"summary": "x", "description": "x"}],
+      "focus_areas": [{"type": "security", "severity": "info", "title": "x",
+        "description": "x", "locations": ["x"]}],
+      "complexity": {"level": "low", "reasoning": "x"}
+    },
+    "risk_context": "x"
+  },
+  "chapters": [{
+    "id": "x", "title": "x", "summary": "x", "file_paths": ["x"],
+    "hunk_refs": [{"file_path": "x", "old_start": 0}],
+    "key_changes": [{"content": "x", "line_refs": [
+      {"file_path": "x", "side": "additions", "start_line": 1, "end_line": 1}]}],
+    "risk": "low", "risk_reasons": ["x"], "finding_ids": ["x"],
+    "checked_clear": null
+  }],
+  "files": [{"path": "x", "status": "modified", "additions": 0, "deletions": 0}],
+  "findings": [{
+    "id": "x", "severity": "warning", "title": "x", "body": "x",
+    "file_path": "x", "start_line": 1, "end_line": 1, "side": "RIGHT",
+    "confidence": 0.5, "evidence": ["x"]
+  }],
+  "quality": {"status": "full", "warnings": []}
+}
+```
+
 ## 📋 Workflow
 
+0. **Prerequisites — stop now if any check fails.** Run `which openfox` and
+   `openfox prep --help` (and `openfox show --help`); both must exit 0. This probes
+   that the `prep`/`show` subcommands exist — a stale binary without them must stop
+   NOW, before any authoring: report that `openfox` is missing or stale and give the
+   fix — build in the OpenFox workspace with
+   `cargo build -p openfox-cli --bin openfox` and put its target dir or the project
+   `.tools/bin` first on `PATH`. Also run `git rev-parse --is-inside-work-tree`; it
+   must print `true`, else stop and report. If any prerequisite fails, stop and
+   report — do not fall back to authoring blind.
 1. **Run `openfox prep` and read its artifact.** From the project root run
    `openfox prep --scope <scope>` (committed: `--scope committed --base REF --head REF`;
    omit scope for auto — a dirty tree reviews the whole worktree including untracked
@@ -28,9 +94,7 @@ from the current time.
    exact scope arguments — step 6 repeats them verbatim — and **do not modify the
    working tree between prep and show** (`show` recomputes the diff independently and
    rejects drift). `base_sha`/`head_sha` for the JSON are the full SHAs those refs
-   resolve to (`git rev-parse`). If `openfox prep` is unavailable, fall back to reading
-   `git diff` yourself, noting each hunk's `{file_path, old_start}` (the `@@ -` number,
-   `0` for added files). Attach findings to no binary files.
+   resolve to (`git rev-parse`). Attach findings to no binary files.
 2. **Group hunks into chapters by causal relationship.** Chapters tell one story arc:
    foundation first, core changes next, integration last; changes that enable later changes
    belong with them. Tests stay with the implementation they cover; a move/refactor (code
@@ -53,9 +117,12 @@ from the current time.
    linters, type checkers, or bots would catch, and return `[]` rather than inventing items.
    Each carries `content` (one sentence) and `line_refs` (`{"file_path", "side":
    "additions"|"deletions", "start_line", "end_line"}`) naming one tight range inside the
-   chapter's hunks on that side. A substantive chapter (at least 20 changed lines or at
-   least 3 files) with no finding and no key change must instead set `checked_clear` to a
-   short attestation of what you checked and found clear — silence reads as not reviewed.
+   chapter's hunks on that side. A substantive chapter (at least 20 changed lines
+   across non-ignored files, or at least 3 non-ignored files) MUST carry at least one
+   linked finding (in `finding_ids`) or at least one `key_changes` entry with
+   non-empty `line_refs`; `checked_clear` is an optional note only and does NOT
+   satisfy this floor — `openfox show` recomputes it after sanitize and forces
+   degraded exit 6 when a substantive chapter has neither. Chapters over ignored files only are never substantive (zero-hunk non-ignored files still count toward the 3-file test; only the synthetic Other chapter is exempt).
 3. **Write the summary.** Fill `title`, `risk_context` (the areas needing attention first),
    and a structured `prologue` object: `motivation` (one sentence, or `null` unless grounded
    in the commit messages or the diff — never assert a guess as fact), `root_cause` (1–2
@@ -100,9 +167,7 @@ from the current time.
    the run is stored in `.openfox/openfox.sqlite` and the single-file review is exported
    to `.openfox/review.html`; serve it any time with `openfox serve`. Exit code 6 means
    degraded quality (outputs still written): tighten the content and re-show, or report
-   the degradation. If `openfox show` is unavailable, say so in your reply and note that
-   the run was not validated or stored. Report only the written paths and the show result
-   in your reply.
+   the degradation. Report only the written paths and the show result in your reply.
 
 ## 🛡️ Safety rules
 

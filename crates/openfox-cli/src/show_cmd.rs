@@ -22,14 +22,17 @@ use openfox_diff::{
     ChangedFile, ContentRef, DiffSnapshot, ResolvedScope, ScopeKindArg, content_refs, format_prep,
     resolve_scope,
 };
-use openfox_schema::{Chapter, HunkRef, KeyChange, LineRef, LineRefSide, Review, RiskLevel};
+use openfox_schema::{
+    Chapter, HunkRef, KeyChange, LineRef, LineRefSide, QualityReport, QualityStatus, Review,
+    RiskLevel,
+};
 use openfox_store::{
     ChapterRecord, KeyChangeRecord, RunRecord, ScopeKind as StoreScopeKind, ScopeTriple, Store,
     ViewState as StoreViewState, chapter_external_id, key_change_external_id, scope_key,
 };
 
 use crate::error::CliError;
-use crate::{CmdOutcome, PrepArgs, ShowArgs, degraded_json_string, is_degraded};
+use crate::{CmdOutcome, PrepArgs, ShowArgs, is_degraded};
 
 const MAX_CONTENT_BYTES: usize = 5 * 1024 * 1024;
 const RESERVED_OTHER_ID: &str = "chapter-other-changes";
@@ -569,6 +572,60 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
 
     let (dropped_refs, dropped_kcs) = sanitize_key_changes(snapshot, &mut review.chapters);
     unescape_review(&mut review);
+    // Mode A quality floor (authored chapters only, before synthetic-other
+    // append): mirror `compute_quality` in
+    // `crates/openfox-review/src/normalize.rs` - substantive definition and
+    // satisfied condition must stay in sync. `checked_clear` earns no credit.
+    {
+        let floor_by_path: BTreeMap<&str, &ChangedFile> = snapshot
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f))
+            .collect();
+        let known_finding_ids: BTreeSet<&str> =
+            review.findings.iter().map(|f| f.id.as_str()).collect();
+        let mut floor_warnings: Vec<String> = Vec::new();
+        for chapter in &review.chapters {
+            let mut churn: u64 = 0;
+            let mut file_count: u64 = 0;
+            let mut seen_paths: BTreeSet<&str> = BTreeSet::new();
+            for path in &chapter.file_paths {
+                if !seen_paths.insert(path.as_str()) {
+                    continue;
+                }
+                if let Some(file) = floor_by_path.get(path.as_str())
+                    && !file.ignored
+                {
+                    churn += u64::from(file.additions) + u64::from(file.deletions);
+                    file_count += 1;
+                }
+            }
+            let substantive = churn >= 20 || file_count >= 3;
+            let satisfied = chapter
+                .finding_ids
+                .iter()
+                .any(|id| known_finding_ids.contains(id.as_str()))
+                || chapter
+                    .key_changes
+                    .iter()
+                    .any(|key_change| !key_change.line_refs.is_empty());
+            if substantive && !satisfied {
+                floor_warnings.push(format!(
+                    "chapter {:?} is substantive ({} lines changed across {} files) but has no \
+                     linked findings or key changes",
+                    chapter.id, churn, file_count
+                ));
+            }
+        }
+        if !floor_warnings.is_empty() {
+            let mut warnings = review.quality.warnings.clone();
+            warnings.extend(floor_warnings);
+            review.quality = QualityReport {
+                status: QualityStatus::Degraded,
+                warnings,
+            };
+        }
+    }
     let synthetic = synthetic_other(snapshot);
     let has_synthetic = synthetic.is_some();
     if let Some(other) = synthetic {
@@ -725,7 +782,19 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
                 dropped_refs,
                 dropped_kcs
             ),
-            json: degraded_json_string(&review.quality),
+            json: serde_json::json!({
+                "status": "degraded", "code": 6, "error": "degraded_quality",
+                "message": "review quality degraded",
+                "quality": review.quality,
+                "scope_key": key,
+                "chapters": review.chapters.len(),
+                "dropped_refs": dropped_refs,
+                "dropped_key_changes": dropped_kcs,
+                "synthetic_other": has_synthetic,
+                "export": export_path.as_ref().map(|p| p.display().to_string()),
+                "store": db_path.display().to_string(),
+            })
+            .to_string(),
             exit_code: 6,
         });
     }

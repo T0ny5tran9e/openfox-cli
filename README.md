@@ -45,10 +45,10 @@ openfox feedback validate --input .openfox/feedback.json --json
 
 ## 🧭 Two modes
 
-- **Mode A, agent-native.** You are already inside an OpenCode session in the project. Copy integrations/opencode/commands/openfox-partition.md and openfox-resolve.md into your project's .opencode/commands/, then run /openfox-partition <chapter-id-or-scope> (arguments arrive via $ARGUMENTS). No nested process starts, and the surrounding agent writes the chapter content in the current session. The command instructs the agent to write `.openfox/review.json` in the project and render-check it. For one chapter, openfox-partition writes .openfox/review.json containing exactly the scoped chapter.
+- **Mode A, agent-native.** You are already inside an OpenCode session in the project. Copy integrations/opencode/commands/openfox-partition.md and openfox-resolve.md into your project's .opencode/commands/, then run /openfox-partition <chapter-id-or-scope> (arguments arrive via $ARGUMENTS). No nested process starts, and the surrounding agent writes the chapter content in the current session. The command instructs the agent to run `openfox prep`, author chapters against the prep artifact, and hand them to `openfox show`, which validates coverage, stores the run in SQLite, and exports `.openfox/review.html`. For one chapter, openfox-partition writes agent output containing exactly the scoped chapter.
 - **Mode B, standalone CLI.** You run the `openfox` binary directly. When a review needs an agent, OpenFox starts the installed OpenCode CLI as a child process under the pinned contract in the agent integration doc[^agent-integration].
 
-Mode A is unverified in-session; command instructs self-check + render-parse, not pipeline post-validation. Mode B validates through the review pipeline.
+Mode A in-session execution is operator-verified; its machine validation is `openfox show` (coverage hard, floor degraded-override). Mode B validates through the full review pipeline.
 
 ## ⌨️ Commands
 

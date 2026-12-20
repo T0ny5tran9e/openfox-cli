@@ -1015,3 +1015,197 @@ fn mermaid_bundle_injected_with_csp_hash_only_when_diagram_present() {
         "no-mermaid CSP byte-identical to baseline"
     );
 }
+
+#[test]
+fn collapsing_long_context_runs_emit_separators_and_keep_hidden_rows() {
+    let mut lines = Vec::new();
+    for i in 0..10u32 {
+        lines.push(line(
+            LineKind::Context,
+            &format!("ctxlead{i}"),
+            Some(i + 1),
+            Some(i + 1),
+        ));
+    }
+    lines.push(line(LineKind::Add, "added_one = 1", None, Some(11)));
+    for i in 0..10u32 {
+        lines.push(line(
+            LineKind::Context,
+            &format!("ctxmid{i}"),
+            Some(11 + i),
+            Some(12 + i),
+        ));
+    }
+    lines.push(line(LineKind::Add, "added_two = 2", None, Some(22)));
+    for i in 0..8u32 {
+        lines.push(line(
+            LineKind::Context,
+            &format!("ctxtrail{i}"),
+            Some(21 + i),
+            Some(23 + i),
+        ));
+    }
+    let diff = DiffSnapshot {
+        base_sha: "1111111111111111111111111111111111111111".to_owned(),
+        head_sha: "2222222222222222222222222222222222222222".to_owned(),
+        files: vec![ChangedFile {
+            path: "src/collapse.py".to_owned(),
+            previous_path: None,
+            status: FileStatus::Modified,
+            additions: 2,
+            deletions: 0,
+            binary: false,
+            ignored: false,
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_count: 28,
+                new_start: 1,
+                new_count: 30,
+                lines,
+            }],
+        }],
+    };
+    let html = render_with_diff(&fixture(), Some(&diff), None).expect("renders");
+    let value = run_data(&html);
+    let rendered = value["files"][0]["renderedHtml"]
+        .as_str()
+        .expect("rendered html");
+    // Leading: 10 context, keep last 3 -> 7 hidden. Middle: 10, keep 3+3
+    // -> 4 hidden. Trailing: 8, keep first 3 -> 5 hidden. One separator
+    // per pane (4 panes) per collapsed run.
+    for (label, dir) in [
+        ("7 unmodified lines", "data-expand-down"),
+        ("4 unmodified lines", "data-expand-both"),
+        ("5 unmodified lines", "data-expand-up"),
+    ] {
+        assert_eq!(rendered.matches(label).count(), 4, "{label}: {rendered}");
+        assert!(rendered.contains(dir), "{dir}: {rendered}");
+    }
+    assert_eq!(rendered.matches("data-separator=\"line-info\"").count(), 12);
+    assert!(rendered.contains("data-separator-first"), "{rendered}");
+    // Hidden rows stay in the DOM (searchable), marked per collapse group.
+    for hidden_text in ["ctxlead0", "ctxlead6", "ctxmid3", "ctxtrail7"] {
+        assert!(rendered.contains(hidden_text), "{hidden_text}: {rendered}");
+    }
+    assert!(
+        rendered.contains("hidden data-collapsed-group="),
+        "{rendered}"
+    );
+    assert!(rendered.contains("added_one"), "{rendered}");
+    assert!(rendered.contains("added_two"), "{rendered}");
+
+    // Short context (the shared fixture: 1 context line each side) never
+    // collapses.
+    let short = render_with_diff(&fixture(), Some(&diff_fixture()), None).expect("renders");
+    let short_value = run_data(&short);
+    let short_rendered = short_value["files"][0]["renderedHtml"]
+        .as_str()
+        .expect("short rendered html");
+    assert!(
+        !short_rendered.contains("unmodified lines"),
+        "{short_rendered}"
+    );
+    assert!(
+        !short_rendered.contains("data-separator"),
+        "{short_rendered}"
+    );
+}
+
+#[test]
+fn highlighting_wraps_escaped_tokens_by_language() {
+    let diff = DiffSnapshot {
+        base_sha: "1111111111111111111111111111111111111111".to_owned(),
+        head_sha: "2222222222222222222222222222222222222222".to_owned(),
+        files: vec![
+            ChangedFile {
+                path: "src/high.py".to_owned(),
+                previous_path: None,
+                status: FileStatus::Modified,
+                additions: 3,
+                deletions: 0,
+                binary: false,
+                ignored: false,
+                hunks: vec![Hunk {
+                    old_start: 1,
+                    old_count: 0,
+                    new_start: 1,
+                    new_count: 3,
+                    lines: vec![
+                        line(LineKind::Add, "x = \"hi\"  # c", None, Some(1)),
+                        line(LineKind::Add, "thing = Thing()", None, Some(2)),
+                        line(LineKind::Add, "<div>", None, Some(3)),
+                    ],
+                }],
+            },
+            ChangedFile {
+                path: "src/high.ts".to_owned(),
+                previous_path: None,
+                status: FileStatus::Modified,
+                additions: 1,
+                deletions: 0,
+                binary: false,
+                ignored: false,
+                hunks: vec![Hunk {
+                    old_start: 1,
+                    old_count: 0,
+                    new_start: 1,
+                    new_count: 1,
+                    lines: vec![line(LineKind::Add, "const x: number = 1", None, Some(1))],
+                }],
+            },
+        ],
+    };
+    let html = render_with_diff(&fixture(), Some(&diff), None).expect("renders");
+    let value = run_data(&html);
+    let py = value["files"][0]["renderedHtml"].as_str().expect("py html");
+    assert!(
+        py.contains("<span class=\"tok-s\">&quot;hi&quot;</span>"),
+        "{py}"
+    );
+    assert!(py.contains("<span class=\"tok-c\"># c</span>"), "{py}");
+    assert!(py.contains("<span class=\"tok-t\">Thing</span>"), "{py}");
+    assert!(py.contains("&lt;div&gt;"), "{py}");
+    assert!(!py.contains("<div>"), "raw code markup leaked: {py}");
+    assert_eq!(
+        py.matches("<span").count(),
+        py.matches("</span>").count(),
+        "{py}"
+    );
+
+    let ts = value["files"][1]["renderedHtml"].as_str().expect("ts html");
+    assert!(ts.contains("<span class=\"tok-k\">const</span>"), "{ts}");
+    assert!(ts.contains("<span class=\"tok-n\">1</span>"), "{ts}");
+    assert_eq!(
+        ts.matches("<span").count(),
+        ts.matches("</span>").count(),
+        "{ts}"
+    );
+}
+
+#[test]
+fn feedback_panel_dark_css_is_in_rendered_template() {
+    let html = render(&fixture()).expect("renders");
+    assert!(
+        html.contains(".feedback-panel textarea{background:var(--bg1)"),
+        "feedback textarea dark rule"
+    );
+    assert!(
+        html.contains(".feedback-panel{background:var(--bg2)"),
+        "feedback panel uses dark bg token"
+    );
+    assert!(
+        html.contains(".feedback-panel button{"),
+        "feedback buttons restyled"
+    );
+    assert!(
+        html.contains(".feedback-unsubmitted-banner{"),
+        "feedback banner restyled"
+    );
+    assert!(
+        html.contains(".feedback-panel select{background:var(--bg1)"),
+        "feedback select dark rule"
+    );
+    // Token highlight palette is emitted with the template CSS.
+    assert!(html.contains(".tok-k{color:#FF678D}"), "tok-k palette");
+    assert!(html.contains(".tok-s{color:#5ECC71}"), "tok-s palette");
+}

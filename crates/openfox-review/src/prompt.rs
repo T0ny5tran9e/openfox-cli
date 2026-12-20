@@ -142,11 +142,10 @@ pub fn build_prompt(
          ([{\"file_path\", \"side\": \"additions\"|\"deletions\", \"start_line\", \"end_line\"}]).\n\
          - QUALITY FLOOR (disclosed, checked after generation): a substantive chapter (at \
          least 20 changed lines across its files, or at least 3 files) needs at least one \
-         linked finding, one key-change question, or a non-blank \"checked_clear\" \
-         attestation saying what you checked and found clear; a review with no findings and \
+         linked finding or at least one key-change question; \"checked_clear\" is an \
+         optional note only and does not satisfy the floor; a review with no findings and \
          no key changes anywhere is also below the floor. Falling below the floor does not \
-         reject the review, but it marks the report degraded. When a chapter genuinely has \
-         nothing to flag, say so in \"checked_clear\" instead of staying silent.\n\
+         reject the review, but it marks the report degraded.\n\
          - Files marked \"ignored: true\" below are inventory-only: their hunks are omitted, \
          so place them in the Other / support chapter and base nothing on their content.\n\
          - \"quality\" must be exactly {\"status\": \"full\", \"warnings\": []} in your output; \
@@ -209,8 +208,8 @@ pub fn build_prompt(
     prompt.push_str(", \"end_line\": ");
     prompt.push_str(&example_line.to_string());
     prompt.push_str(
-        "}]}], \"risk\": \"low\", \"risk_reasons\": [\"x\"], \"finding_ids\": [\"x\"], \
-         \"checked_clear\": \"x\"}],\n\
+         "}]}], \"risk\": \"low\", \"risk_reasons\": [\"x\"], \"finding_ids\": [\"x\"], \
+         \"checked_clear\": null}],\n\
          \"files\": [{\"path\": \"x\", \"status\": \"x\", \"additions\": 0, \"deletions\": 0}],\n\
          \"findings\": [{\"id\": \"x\", \"severity\": \"warning\", \"title\": \"x\", \"body\": \"x\", \
          \"file_path\": \"x\", \"start_line\": ",

@@ -161,10 +161,11 @@ openfox show .openfox/agent-output.json --no-export
 | `--export <path>` | HTML export path. Default: `<repo>/.openfox/review.html` |
 | `--no-export` | Store only; skip the HTML export |
 
-- Coverage is hard: every non-ignored hunk must be referenced by exactly one chapter `hunk_refs` entry. Missing, extra, or duplicate hunks fail with exit `4`, listing each offending `filePath`/`oldStart`; nothing is stored and any prior export is untouched. The chapter id `chapter-other-changes` is reserved — `show` synthesizes that chapter for ignored and zero-hunk files listed in `file_paths`.
+- Coverage is hard: every non-ignored hunk must be referenced by exactly one chapter `hunk_refs` entry. Missing, extra, or duplicate hunks fail with exit `4`, listing each offending `filePath`/`oldStart`; nothing is stored and any prior export is untouched. The chapter id `chapter-other-changes` is reserved — `show` synthesizes that chapter for ignored and zero-hunk files listed in `file_paths`. Files already listed in an authored Other chapter are listed again in the synthetic chapter (its file list is snapshot-derived).
+- Quality floor: after sanitize, a substantive authored chapter (at least 20 changed lines across non-ignored files, or at least 3 non-ignored files) with neither a linked finding nor a surviving key change forces `degraded` quality and exit `6` (outputs still written); a `checked_clear` note alone does not satisfy the floor (ADR-0015).
 - Key-change line refs outside their chapter's hunks are dropped, and a key change left with no surviving refs is dropped whole (counts are reported). Literal `\n` sequences in prologue fields, chapter summaries, and key-change content are unescaped outside inline code spans (fenced blocks included); findings, titles, and risk text are not unescaped.
 - The run (scope triple, prologue, chapters, key changes, findings, file inventory — never the diff) is stored in `<repo>/.openfox/openfox.sqlite` with hashed external ids; re-showing the same scope replaces the run and preserves reviewer view state for surviving ids. Gitignore `.openfox/` so the database is never committed.
-- The exported HTML embeds the run-data (per-chapter `fileViews` via intermediate reconstruction when file contents are available, chapter-hunk filtering otherwise; mermaid sources) in the canonical template. A degraded-quality review still stores and exports, then exits `6`. An export/render failure after the store write exits `1` with the run already stored. Note `show` does not re-check agent identity stamps, file inventory, or finding locations against the recomputed scope (Mode B pipeline checks), and trusts the authored `quality` value; all working-tree kinds share one `workingTree:` scope key and replace each other on re-show.
+- The exported HTML embeds the run-data (per-chapter `fileViews` via intermediate reconstruction when file contents are available, chapter-hunk filtering otherwise; mermaid sources) in the canonical template. A degraded-quality review still stores and exports, then exits `6`. An export/render failure after the store write exits `1` with the run already stored. Note `show` does not re-check agent identity stamps, file inventory, or finding locations against the recomputed scope (Mode B pipeline checks), and otherwise trusts the authored `quality` value apart from the floor override above; all working-tree kinds share one `workingTree:` scope key and replace each other on re-show.
 
 ## 📡 `openfox serve`
 
@@ -257,6 +258,8 @@ openfox doctor --json
 | `9` | Security refusal, such as credential-shaped render input |
 
 Exit `6` is reported after outputs are written, so a degraded `review`, `chapters`, `show`, or `render` run still produces its files (stdout `review` produces the IR on stdout instead of a file). For file-output `review`/`chapters` and degraded `render`, `--json` carries the full `quality` report alongside the standard status, code, error (`degraded_quality`), and message keys; stdout `review` with `--json` instead emits the IR itself as the single JSON object, with no outcome keys, and still exits `6`.
+
+Degraded `show` `--json` carries the same keys plus `quality`, `scope_key`, `chapters`, `dropped_refs`, `dropped_key_changes`, `synthetic_other`, `export`, and `store`.
 
 There are no deployment or hosted API exit codes in v1, because those features are out of scope. See `docs/spec.md` Section 3.
 

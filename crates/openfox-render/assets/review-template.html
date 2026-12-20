@@ -499,6 +499,12 @@ diffs-container{
 }
 diffs-container [data-line]{font-size:12px}
 diffs-container [data-column-number],diffs-container [data-gutter-buffer]{font-size:11px}
+diffs-container [data-collapsed-group][hidden],diffs-container [data-expand-index][hidden]{display:none!important}
+diffs-container .tok-k{color:#FF678D}
+diffs-container .tok-s{color:#5ECC71}
+diffs-container .tok-n{color:#68CDF2}
+diffs-container .tok-c{color:#84848A}
+diffs-container .tok-t{color:#D568EA}
 .tpl-addcomment{position:absolute;left:2px;top:9px;transform:translateY(-50%);z-index:9;width:15px;height:15px;border-radius:2px;border:none;background:var(--blue);color:#06111c;display:none;align-items:center;justify-content:center;cursor:pointer;padding:0}
 [data-line]:hover>.tpl-addcomment{display:flex}
 .tpl-comment-row{margin:4px -1ch 2px -2ch;padding:7px 9px;min-width:0;white-space:normal;background:var(--bg1);border-top:1px solid var(--bd);font-family:var(--mono);font-size:12px}
@@ -575,6 +581,18 @@ diffs-container [data-column-number],diffs-container [data-gutter-buffer]{font-s
 }
 
 .tpl-showfiles{display:none}
+.feedback-panel{background:var(--bg2);color:var(--fg1);border:1px solid var(--bd);border-radius:6px;padding:12px;margin:12px;font-size:12px}
+.feedback-title{color:var(--fg0);font-size:14px;margin:0 0 8px}
+.feedback-unsubmitted-banner{background:var(--bg3);color:var(--amber);border:1px solid var(--bd);border-radius:3px;padding:6px 8px;margin-bottom:8px}
+.feedback-field{margin:0 0 8px}
+.feedback-label{display:block;color:var(--fg1);margin-bottom:4px}
+.feedback-panel textarea{background:var(--bg1);color:var(--fg1);border:1px solid var(--bd);border-radius:3px;padding:6px 8px;width:100%;box-sizing:border-box;font:inherit}
+.feedback-panel select{background:var(--bg1);color:var(--fg1);border:1px solid var(--bd);border-radius:3px;padding:4px 8px;width:100%;box-sizing:border-box;font:inherit}
+.feedback-panel input{background:var(--bg1);color:var(--fg1);border:1px solid var(--bd);border-radius:3px;padding:4px 8px;box-sizing:border-box;font:inherit}
+.feedback-panel button{background:var(--bg2);color:var(--fg1);border:1px solid var(--bd);border-radius:3px;padding:0 8px;height:26px;font-size:11px;cursor:pointer}
+.feedback-panel button:hover{color:var(--fg0);border-color:var(--bd-hi);background:var(--bg3)}
+.feedback-export-output{background:var(--bg1);color:var(--fg1);border:1px solid var(--bd);border-radius:3px}
+.feedback-panel [hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -986,6 +1004,34 @@ function setCollapsed(block,collapsed){
 }
 
 function initInteractions(){
+  /* ---- diff context expand ---- */
+  document.querySelectorAll("diffs-container [data-expand-button],diffs-container [data-separator-content]").forEach(function(btn){
+    btn.addEventListener("click",function(ev){
+      ev.stopPropagation();
+      var sep=btn.closest("[data-separator]");
+      if(!sep) return;
+      var group=sep.getAttribute("data-expand-index");
+      var container=btn.closest("diffs-container");
+      if(group==null||!container) return;
+      var hiddenRows=container.querySelectorAll('[data-collapsed-group="'+group+'"]');
+      if(!hiddenRows.length) return;
+      var label=sep.querySelector("[data-unmodified-lines]");
+      var n=label?parseInt(label.textContent,10):0;
+      hiddenRows.forEach(function(r){ r.hidden=false; });
+      container.querySelectorAll('[data-expand-index="'+group+'"]').forEach(function(s){ s.hidden=true; });
+      var code=container.querySelector("[data-code]");
+      if(code&&code.getAttribute("data-row-span")){
+        var cur=parseInt(code.getAttribute("data-row-span"),10);
+        var delta=n-1;
+        if(delta>0&&!isNaN(cur)){
+          var next=cur+delta;
+          code.setAttribute("data-row-span",String(next));
+          [code].concat([].slice.call(code.children)).forEach(function(el){ el.style.gridRow="span "+next; });
+        }
+      }
+    });
+  });
+
   /* ---- file collapse ---- */
   document.querySelectorAll(".tpl-fileblock").forEach(function(block){
     block.querySelectorAll(".collapsebtn").forEach(function(btn){

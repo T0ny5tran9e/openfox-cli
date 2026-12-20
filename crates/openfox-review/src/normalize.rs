@@ -169,20 +169,19 @@ fn compute_quality(
                 file_count += 1;
             }
         }
+        // Substantive definition mirrors the Mode A floor in
+        // `openfox-cli/src/show_cmd.rs` (`run_show`): keep both in sync.
+        // `checked_clear` is an optional note only and earns no floor credit.
         let substantive = churn >= 20 || file_count >= 3;
         let has_finding = !chapter.finding_ids.is_empty();
         let has_key_change = chapter
             .key_changes
             .iter()
             .any(|key_change| key_change_counts(key_change, by_path));
-        let has_checked_clear = chapter
-            .checked_clear
-            .as_deref()
-            .is_some_and(|text| !text.trim().is_empty());
-        if substantive && !has_finding && !has_key_change && !has_checked_clear {
+        if substantive && !has_finding && !has_key_change {
             warnings.push(format!(
                 "chapter {:?} is substantive ({} lines changed across {} files) but has no \
-                 linked findings, key changes, or checked_clear attestation",
+                 linked findings or key changes",
                 chapter.id, churn, file_count
             ));
         }

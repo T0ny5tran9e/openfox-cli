@@ -779,6 +779,44 @@ async fn qa_degraded_substantive_chapter_without_content_warns_but_emits_ir() {
     assert_eq!(provider.call_count(), 1);
 }
 
+#[test]
+fn substantive_chapter_with_checked_clear_only_degrades() {
+    let (repo, base_sha, head_sha) = three_file_fixture();
+    let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
+    let mut value = canned_review(&base_sha, &head_sha);
+    // Substantive (3 files) chapter whose only floor content is a
+    // checked_clear attestation: checked_clear earns no floor credit,
+    // so the review must degrade (Council D1) rather than stay full.
+    value["chapters"] = json!([{
+        "id": "chapter-1", "title": "Everything", "summary": "All files in one chapter",
+        "file_paths": ["a.txt", "added.txt", "binary.bin"],
+        "hunk_refs": [
+            {"file_path": "a.txt", "old_start": 1},
+            {"file_path": "a.txt", "old_start": 10},
+            {"file_path": "added.txt", "old_start": 0}
+        ],
+        "key_changes": [], "risk": "low",
+        "risk_reasons": ["If missed, everything goes unreviewed."],
+        "finding_ids": [],
+        "checked_clear": "Checked everything and found it clear."
+    }]);
+    value["findings"] = json!([]);
+
+    let review = validate_value(&value, &snapshot).expect("checked-clear-only still emits IR");
+    assert_eq!(review.quality.status, QualityStatus::Degraded);
+    assert!(
+        review
+            .quality
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("chapter-1")
+                && warning.contains("substantive")
+                && warning.contains("no linked findings or key changes")),
+        "warnings: {:?}",
+        review.quality.warnings
+    );
+}
+
 #[tokio::test]
 async fn qa_unreferenced_hunks_reject_coverage_hard_fail() {
     let (repo, base_sha, head_sha) = three_file_fixture();

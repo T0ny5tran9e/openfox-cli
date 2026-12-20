@@ -14,7 +14,7 @@ Each chapter carries `id`, `title`, `summary`, `file_paths`, `hunk_refs` (list o
 
 - `"2"` parses natively. `"1"` migrates in `Review::parse`: the v1 prologue string becomes `prologue.outcome`, chapter `risk` strings map onto the closed enum (unknown values are schema errors), and new fields default. Migration quality is `degraded` (not full) with the warning "migrated from schema v1; quality not assessed". Migrated documents re-emit as v2. Any other major version is rejected.
 - Hard tier (identity, inventory, chapter coverage, dangling `hunk_refs`, finding locations) fails closed with no IR emitted, CLI exit `4`.
-- Quality tier never rejects. Post-validation overwrites the model-supplied `quality` with the computed outcome: `degraded` plus warnings when a substantive chapter (at least 20 changed lines or at least 3 files) has no finding, key change, or `checked_clear`, when the review has no findings and no key changes, or when hunks go unreferenced. Degraded runs exit `6` after outputs are written. There is no repair-prompt loop this pass.
+- Quality tier never rejects. Post-validation overwrites the model-supplied `quality` with the computed outcome: `degraded` plus warnings when a substantive chapter (at least 20 changed lines across distinct non-ignored files, or at least 3 distinct non-ignored files) has no linked finding and no counting key change (`checked_clear` is note-only and does not satisfy the floor, ADR-0015), or when the review has no findings and no counting key changes anywhere (Mode B global floor; `show` applies only the per-chapter floor). Unreferenced hunks reject hard (ADR-0014), never degrade. Degraded runs exit `6` after outputs are written. There is no repair-prompt loop this pass.
 
 ## 🛡 Validation rules (fail closed)
 
