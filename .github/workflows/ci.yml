@@ -56,7 +56,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install audit tooling deterministically
-        run: cargo install --locked cargo-audit cargo-deny
+        # Pinned for Rust 1.89: cargo-deny 0.22+ requires Rust 1.95.
+        # cargo-deny 0.21.0 requires >=1.89.0; cargo-audit 0.23.0 >=1.88.0.
+        run: |
+          cargo install --locked cargo-audit --version 0.23.0
+          cargo install --locked cargo-deny --version 0.21.0
       - name: Advisory audit
         run: cargo audit
       - name: License, ban and source policy

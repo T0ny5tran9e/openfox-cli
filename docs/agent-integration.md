@@ -1,0 +1,110 @@
+# Agent integration
+
+This document pins how OpenFox v1 talks to OpenCode. Mode B (standalone CLI) uses the contract below. Mode A (agent-native, `/openfox-partition` inside a current OpenCode session) starts no nested process and does not use this contract at all. The governing specification is `docs/spec.md`, and the pinned `opencode run` behavior below is observed OpenCode v1.19.6 source behavior (`packages/opencode/src/cli/cmd/run.ts`) plus adapter tests, not an upstream docs guarantee.
+
+## 📌 Pinned version
+
+- **Pinned OpenCode behavior:** v1.19.6, pinned to observed OpenCode v1.19.6 source behavior (`packages/opencode/src/cli/cmd/run.ts`) plus adapter tests. Upstream docs publish no NDJSON event schema, stdin, or exit-code guarantee.
+- **Integration surface:** the `opencode` binary the operator already has installed. OpenFox installs nothing, downloads nothing, and edits no OpenCode configuration.
+- **Scope of the pin:** invocation shape, stdin handling, working directory, model forwarding, output format, exit codes, timeouts, and output caps. Anything outside that list is not promised and must not be assumed by callers.
+- **When the installed OpenCode differs:** `openfox doctor` reports the detected version, and a mismatch is unsupported, not a silent adaptation. The operator upgrades or pins a supported version.
+
+## 🧭 Modes at a glance
+
+```mermaid
+flowchart TD
+    accTitle: OpenFox agent modes
+    accDescr: Mode A runs openfox-partition inside the current OpenCode session with no nested process, while Mode B runs the openfox binary which spawns opencode run as a bounded child process
+
+    mode_a[Mode A session agent] --> validate[Schema validation]
+    mode_b[Mode B openfox CLI] --> spawn[Spawn opencode run child]
+    spawn --> validate
+    validate --> review[Validated Review IR]
+```
+
+- **Mode A.** The session agent reads the chapter plan, writes chapter content, and the result passes the same schema validation as Mode B. No `opencode run` invocation exists. Timing out or capping a child process is meaningless here because there is no child.
+- **Mode B.** `openfox-agent` spawns `opencode run` per agent call, captures its output, and hands the extracted text to validation. The rest of this document describes Mode B only.
+
+## ⚙️ Invocation contract
+
+### Shape
+
+- The adapter runs `opencode run --format json` as an argv array. `--format json` is the machine-readable output mode documented for `opencode run`[^opencode-cli].
+- The prompt is delivered on stdin (pinned OpenCode v1.19.6 source, `packages/opencode/src/cli/cmd/run.ts`). The adapter writes the prompt bytes to the child stdin, then closes stdin. EOF on stdin is the end-of-prompt signal. The prompt is sent on stdin with no argv message; upstream appends piped stdin after an argv message when both are present, and OpenFox never sends both.
+- The prompt never appears in argv. Argv is visible in process listings, so prompts, diffs, and feedback text stay off it.
+- No shell is involved at any point. There is no shell string, no shell interpolation, and no `sh -c` style invocation. Paths, model names, and prompt text can contain any bytes without changing how the process starts.
+
+### Working directory
+
+- The child process current directory is the target project directory. This is the source of truth for where the agent reads files.
+- Where the installed OpenCode accepts a `--dir` option, the CLI also passes the project through `--dir`. Passing both is deliberate: the current directory works on every version, and `--dir` matches the documented CLI surface[^opencode-cli].
+- A relative project path is resolved against the operator current directory before the spawn. The child never inherits a surprise working directory.
+
+### Model selection
+
+- `--model` is optional. When the operator passes `--model <provider/model>`, the adapter forwards that single value, unchanged, as `--model <provider/model>`.
+- When the operator passes no model, the adapter passes no `--model` flag at all. OpenCode then uses its own configured default model. OpenFox records no invented model name and claims none in its output.
+- OpenFox never splits, rewrites, or suffix-parses a model value. What the operator typed is what OpenCode receives.
+
+## 📨 Output contract: NDJSON text parts
+
+- With `--format json`, `opencode run` emits NDJSON: one JSON object per line, streamed as the run proceeds (pinned OpenCode v1.19.6 source, `packages/opencode/src/cli/cmd/run.ts`).
+- Each line is a JSON event. Completed text-type parts hold their text at `part.text`. The adapter concatenates the `part.text` values of completed text-type parts only, in arrival order. That concatenation, and only that concatenation, is the agent response text.
+- Events without `part.text`, and part types other than text, contribute no review content. They may feed bounded diagnostics, nothing more.
+- A line that is not valid JSON, or an event stream with no text at all, is an invalid response. It fails validation downstream and is reported as an agent error. It is never partially accepted as a chunk of a review.
+- Trailing whitespace and newlines at the very end of the assembled text are trimmed. Internal text is preserved verbatim for the validator.
+
+Agent-produced text is sanitized before strict IR validation: unknown keys stripped at every level, chapter files rescued to file_paths; file/feedback/config inputs remain deny-unknown strict.
+
+## 🚦 Exit codes, timeouts, and caps
+
+### Exit codes
+
+- `opencode run` exits `0` on success and `1` on failure (pinned OpenCode v1.19.6 source, `packages/opencode/src/cli/cmd/run.ts`).
+- Exit `0` means the adapter may read stdout. Even then, the text must still pass schema validation before it becomes a review.
+- Exit `1` (or any non-zero exit) is a provider error. Partial stdout from a failed run is discarded as review content. Stderr from the failed run becomes bounded diagnostics.
+- A spawn failure, such as `opencode` not existing on `PATH`, is also a provider error with its own diagnostic text. It is never retried through another tool.
+- NDJSON parse/empty/provider failure -> 3 (provider class); assembled-text IR schema failure -> 4.
+
+### Timeout
+
+- Every Mode B agent call runs under a timeout. The timeout covers the whole call: stdin write, process run, and stdout read.
+- On expiry the adapter kills the child process and reports a timeout error. A killed child writes nothing.
+- The default provider timeout is 600s and the default output cap is 2,000,000 bytes. There is no `--timeout` flag; set `OPENFOX_LLM_TIMEOUT_SECONDS` or the `timeout_seconds` key in `.openfox/config.toml`. `openfox doctor` reports the effective value.
+
+### Output caps
+
+- Stdout is capped (default cap 2,000,000 bytes). Output beyond the cap is not collected further, the child is stopped, and the call fails as oversized. Oversized output never reaches the validator.
+- Stderr is capped separately and kept only as bounded diagnostics: a limited number of non-empty lines, each length-capped. Raw stderr is never embedded whole in errors, JSON output, or review files.
+- Secret-shaped strings in diagnostics are redacted before display. Diagnostics must never become a side channel for credentials.
+
+## 🔁 Failure behavior: no silent fallback
+
+- There is exactly one Mode B agent path per invocation: the installed `opencode` CLI, under this contract.
+- If that path fails for any reason (missing binary, bad version probe, non-zero exit, timeout, oversized output, empty text, invalid NDJSON, schema failure), the command fails with a structured error and a non-zero OpenFox exit code.
+- OpenFox never substitutes another agent CLI, never substitutes another model, never falls back to a direct LLM API, and never reuses output from a previous run as if it were fresh.
+- --agent also accepts claude-code, pi, and direct from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode. The agent trait is the seam for them, under the rule **same trait, later**: a future adapter pins its own version, shape, output format, and exit codes in this document before it ships.
+
+## 🛡 Safety invariants for implementers
+
+- Argv array always. Shell string never, even for convenience in tests. Test fakes must assert the exact argv shape instead of reusing production shell tricks.
+- Prompt on stdin, then close stdin. Never prompt-via-argv, never prompt-via-temp-file with a predictable name.
+- Child current directory equals the resolved project directory, every call, no exceptions for "convenience" commands.
+- Stdout and stderr captured separately. Stderr is diagnostics, never protocol.
+- `kill_on_drop` or equivalent discipline: a dropped or timed-out call leaves no running child behind.
+- No credentials in argv, prompts, diagnostics, or error text. OpenCode reads its own auth state. OpenFox passes none of its own.
+- Assembled text is untrusted input to `openfox-schema` validation. Nothing the agent emits skips validation, including in Mode A.
+
+## 🩺 Probing with doctor
+
+`openfox doctor` reports, for the pinned contract:
+
+- Whether `opencode` exists on `PATH`, and its probed version string.
+- Whether the probed version matches the pinned v1.19.6 behavior.
+- The effective timeout and output cap values that a Mode B call would use.
+- The project directory that would become the child current directory.
+
+`doctor` never installs, upgrades, or reconfigures OpenCode. It reports state and exits.
+
+[^opencode-cli]: [OpenCode CLI documentation: `opencode run` and `--format json`](https://opencode.ai/docs/cli/)
+[^opencode-docs]: [OpenCode documentation](https://opencode.ai/docs/)

@@ -339,125 +339,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fox-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "fox-deploy",
- "fox-feedback",
- "fox-github",
- "fox-llm",
- "fox-render",
- "fox-review",
- "fox-schema",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "fox-core"
-version = "0.1.0"
-dependencies = [
- "hex",
- "sha2",
-]
-
-[[package]]
-name = "fox-deploy"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "fox-diff"
-version = "0.1.0"
-dependencies = [
- "similar",
-]
-
-[[package]]
-name = "fox-feedback"
-version = "0.1.0"
-dependencies = [
- "fox-schema",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "fox-github"
-version = "0.1.0"
-dependencies = [
- "fox-schema",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "fox-llm"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "fox-schema",
- "reqwest",
- "schemars",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "toml",
-]
-
-[[package]]
-name = "fox-render"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "fox-diff",
- "fox-schema",
- "serde_json",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "fox-review"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "fox-core",
- "fox-diff",
- "fox-llm",
- "fox-schema",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "fox-schema"
-version = "0.1.0"
-dependencies = [
- "fox-core",
- "schemars",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -897,6 +778,100 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "openfox-agent"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "openfox-schema",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "openfox-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "openfox-agent",
+ "openfox-diff",
+ "openfox-feedback",
+ "openfox-render",
+ "openfox-review",
+ "openfox-schema",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "openfox-core"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "sha2",
+]
+
+[[package]]
+name = "openfox-diff"
+version = "0.1.0"
+dependencies = [
+ "similar",
+]
+
+[[package]]
+name = "openfox-feedback"
+version = "0.1.0"
+dependencies = [
+ "openfox-schema",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "openfox-render"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "openfox-diff",
+ "openfox-schema",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "openfox-review"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "openfox-agent",
+ "openfox-core",
+ "openfox-diff",
+ "openfox-schema",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "openfox-schema"
+version = "0.1.0"
+dependencies = [
+ "openfox-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "openssl-probe"

@@ -1,0 +1,9 @@
+[package]
+name = "openfox-dummy"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone fixture crate: detach from the enclosing OpenFox workspace so
+# `cargo check` here never touches workspace members.
+[workspace]

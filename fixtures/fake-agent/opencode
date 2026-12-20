@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Deterministic fake `opencode` for OpenFox adapter/E2E tests.
+
+Reads the OpenFox review prompt from stdin, logs pwd+argv to
+$FAKE_OPENCODE_LOG (default /tmp/openfox-fake-opencode.log), and emits
+one NDJSON text event whose text is a snapshot-valid Review IR built
+from the prompt's IDENTITY block and file inventory.
+
+Modes via $FAKE_OPENCODE_MODE: ok (default), fail (exit 3), sleep.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+mode = os.environ.get("FAKE_OPENCODE_MODE", "ok")
+log = os.environ.get("FAKE_OPENCODE_LOG", "/tmp/openfox-fake-opencode.log")
+with open(log, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"pwd": os.getcwd(), "argv": sys.argv[1:]}) + "\n")
+
+prompt = sys.stdin.read()
+
+if mode == "sleep":
+    time.sleep(30)
+    sys.exit(0)
+if mode == "fail":
+    print("fake opencode failure", file=sys.stderr)
+    sys.exit(3)
+
+
+def field(name):
+    m = re.search(rf"^{name}: (.+)$", prompt, re.M)
+    return m.group(1).strip() if m else ""
+
+
+base_sha = field("base_sha")
+head_sha = field("head_sha")
+review_id = field("review_id")
+generated_at = field("generated_at")
+repo = field("repository")
+owner, _, name = repo.partition("/")
+repo_id = int(field("repository_id") or 0)
+pr_number = int(field("pull_request_number") or 0)
+pr_url = field("pull_request_url")
+
+files = []
+first_right = {}
+cur_path, cur_new = None, None
+for line in prompt.splitlines():
+    m = re.match(r"file: (\S+) status: (\S+) additions: (\d+) deletions: (\d+)", line)
+    if m:
+        files.append({
+            "path": m.group(1), "status": m.group(2),
+            "additions": int(m.group(3)), "deletions": int(m.group(4)),
+        })
+        cur_path = m.group(1)
+        continue
+    h = re.match(r"@@ -\d+,\d+ \+(\d+),(\d+) @@", line)
+    if h:
+        cur_new = int(h.group(1))
+        continue
+    if cur_path and cur_new is not None and line[:1] in (" ", "+"):
+        first_right.setdefault(cur_path, cur_new)
+        cur_new += 1
+
+chapters, findings, by_stem = [], [], {}
+for f in files:
+    stem = os.path.splitext(os.path.basename(f["path"]))[0]
+    ch = by_stem.get(stem)
+    if ch is None:
+        ch = {"id": f"chapter_{stem}", "title": stem,
+              "summary": f"Changes in {stem}", "file_paths": [],
+              "risk": "medium", "finding_ids": []}
+        by_stem[stem] = ch
+        chapters.append(ch)
+    ch["file_paths"].append(f["path"])
+    line_no = first_right.get(f["path"], 1)
+    fid = f"finding_{stem}_{len(findings)}"
+    findings.append({
+        "id": fid, "severity": "warning",
+        "title": f"Review {f['path']}",
+        "body": "Deterministic fake-agent finding.",
+        "file_path": f["path"], "start_line": line_no, "end_line": line_no,
+        "side": "RIGHT", "confidence": 0.9,
+        "evidence": ["fake-agent"],
+    })
+    ch["finding_ids"].append(fid)
+
+review = {
+    "schema_version": "1",
+    "review_id": review_id,
+    "repository": {"owner": owner, "name": name, "id": repo_id},
+    "pull_request": {"number": pr_number, "url": pr_url},
+    "base_sha": base_sha, "head_sha": head_sha,
+    "generated_at": generated_at,
+    "summary": {"title": "Fake-agent review",
+                "prologue": "Deterministic review from fake agent.",
+                "risk_context": "Test fixture."},
+    "chapters": chapters, "files": files, "findings": findings,
+}
+print(json.dumps({"type": "text", "part": {"type": "text",
+                                            "text": json.dumps(review)}}))
