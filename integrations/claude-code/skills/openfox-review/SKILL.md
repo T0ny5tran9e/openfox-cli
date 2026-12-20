@@ -61,7 +61,15 @@ plugin, or extension API.
   meaningful chapters over one chapter per file. Spanning multiple files is expected
   and correct (e.g., schema + API + UI for one feature = one chapter); a chapter is a
   story beat, not a summary of files changed — if a chapter reads as a file list,
-  re-cut it by causal relationship. The Other/support rule covers docs, lockfiles,
+  re-cut it by causal relationship. Micro-chapters: a file earns its own chapter only
+  when it raises an independent concern a reviewer would decide on separately (its own
+  risk, decision, or domain boundary); files sharing one decision, one fix, or one
+  concern stay together in ONE chapter, and when the clauses conflict the
+  shared-decision test wins over differing risk ratings; small
+  utility/formatting/config files whose hunks carry no feature behavior go to the
+  authored support chapter with their `hunk_refs`, while utility code implementing part
+  of a feature stays with that feature's chapter; never duplicate a file or hunk
+  across chapters. The Other/support rule covers docs, lockfiles,
   generated noise, and ignore-filtered files only — feature hunks never dump into Other.
 - Exactly one chapter per changed file: every changed file belongs to exactly one chapter,
   listed in that chapter's `file_paths`; every non-ignored hunk appears in exactly one
@@ -86,7 +94,8 @@ plugin, or extension API.
   suffices), a `risk` of `"low"`, `"medium"`, or `"high"` (the consequence
   if a reviewer missed a problem in this chapter, not a guess that the code is buggy) with
   plain-English `risk_reasons`, and `finding_ids` referencing exactly the findings located
-  in its files. Risk rubric: score the chapter, not the whole change; highest applicable
+  in its files. Chapters have no `diagram` field: a diagram belongs only in
+  `summary.prologue.diagram` or as a fenced mermaid block inside a chapter `summary`. Risk rubric: score the chapter, not the whole change; highest applicable
   category wins; do not use file count or lines changed as the main signal. Medium includes
   business logic/validation/parsing/formatting affecting users, frontend behavior in
   important user flows, and non-destructive query/filter/sort changes. Low is only
@@ -274,11 +283,15 @@ The emitted document itself still carries no Markdown fences:
 }
 ```
 
-Downstream `openfox show` applies the same `checked_clear` floor described above.
-`openfox serve` startup prints `chapters:` and `api chapters:` URL lines — verify
-against the printed chapters URL; background servers from some shells are killed on
-shell exit, so confirm persistence (curl succeeds) before concluding, using
-setsid/nohup or tmux when needed. If you started a server to verify, stop the exact server you started (capture its PID at launch (`$!` under setsid/nohup) or discover it by port in a later call, then kill that PID/process group — setsid-launched servers survive shell exit and naive kills) and confirm the port no longer answers (curl fails) before reporting it stopped.
+Downstream `openfox show` applies the same `checked_clear` floor described above, and it
+validates the exported HTML structurally (leftover injection tokens, malformed run-data
+block, missing app mount, truncated document) — it exits non-zero naming every problem
+instead of writing a broken export. Do not start a server just to verify a review: if you
+want extra assurance after a successful run (exit 0/6), check the static file only (grep
+`.openfox/review.html` for your chapter titles and for exactly one `id="run-data"`; a
+failed `show` leaves the previous run's export in place, so never grep it as evidence).
+Start `openfox serve` only when a
+human asked to click through the review, and leave it running until they say stop.
 
 Do not add fields, rename fields, or change types to "improve" the shape. Do not copy
 identity values from caller context. Stamp the local zeroed defaults:

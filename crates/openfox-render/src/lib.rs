@@ -51,7 +51,10 @@ use thiserror::Error;
 mod credentials;
 mod diff_html;
 mod escaping;
+mod html_check;
 mod run_data;
+
+pub use html_check::validate_html_document;
 
 use credentials::credential_pattern;
 use escaping::{escape_html, neutralize_json, sha256_base64};
