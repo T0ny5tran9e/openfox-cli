@@ -96,7 +96,10 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    launcher `PATH="$PWD/.tools/bin:$PATH"` when present. Do NOT start authoring when
    prereqs fail. Also run `git rev-parse --is-inside-work-tree`; it
    must print `true`, else stop and report. If any prerequisite fails, stop and
-   report — do not fall back to authoring blind.
+   report — do not fall back to authoring blind. Run these prerequisite probes
+   (`which openfox`, `openfox prep --help`, `openfox show --help`,
+   `git rev-parse --is-inside-work-tree`) in parallel in a single round —
+   sequential single-purpose rounds multiply wall-clock latency.
 1. **Run `openfox prep` and read its artifact.** From the project root run
    `openfox prep --scope <scope>` (committed: `--scope committed --base REF --head REF`;
    omit scope for auto — a dirty tree reviews the whole worktree including untracked
@@ -107,7 +110,11 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    exact scope arguments — step 6 repeats them verbatim — and **do not modify the
    working tree between prep and show** (`show` recomputes the diff independently and
    rejects drift). `base_sha`/`head_sha` for the JSON are the full SHAs those refs
-   resolve to (`git rev-parse`). Attach findings to no binary files.
+   resolve to (`git rev-parse`). Combine the prep invocation with identity
+   lookups in ONE bash call, e.g.
+   `openfox prep --scope <scope> && git rev-parse <base> <head> && git merge-base <base> <head> && date -u +%FT%TZ`
+   (adapt refs to the resolved scope; for auto/work the base is the merge-base).
+   Attach findings to no binary files.
 2. **Group hunks into chapters by causal relationship.** Chapters tell one story arc:
    foundation first, core changes next, integration last; changes that enable later changes
    belong with them. Tests stay with the implementation they cover; a move/refactor (code
@@ -119,7 +126,9 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    (`{"file_path", "old_start"}`). Ignored files (the artifact's IGNORED FILES section)
    and zero-hunk files (binary, pure rename/move) go in `file_paths` only, with NO
    `hunk_refs` entries — `show` synthesizes their Other-changes refs, and referencing
-   their hunks fails coverage as Extra. Each chapter carries: `id`; `title` (action phrase,
+   their hunks fails coverage as Extra. Added files DO have hunks (oldStart 0) and
+   renamed-with-hunks files keep their real prep oldStart; both must be
+   referenced like any other hunk. Each chapter carries: `id`; `title` (action phrase,
    at most 8 words); `summary` (2–4 sentences leading with the impact and linking causally
    to what the change enables or prevents; a fenced mermaid block after the prose only
    when the chapter spans components in data/control flow — examples: new endpoint wiring
@@ -132,7 +141,8 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    if the chapter spans 3+ files across layers/components (e.g. service -> page ->
    component -> formatting util), a diagram is expected unless the prose clearly
    suffices — Bad: "Adds X, updates Y, and documents Z." (changelog list); Good:
-   impact-first causal sentence); `file_paths`;
+   impact-first causal sentence — support/Other chapters follow the same rule:
+   lead with what the support change enables or prevents, not a list of files touched); `file_paths`;
    `hunk_refs`; `key_changes`; `risk` (`"low"`, `"medium"`, or
    `"high"` — the consequence if a reviewer missed a problem in this chapter, not a guess
    that the code is buggy); `risk_reasons` (short plain-English strings); `finding_ids`.
@@ -221,13 +231,17 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    code silently coerced → `warning` finding quoting the throw line, stating
    old-vs-new behavior (+ key-change question only if intent genuinely open);
    ✗ question-only "should this throw?" with no finding when the throw line is
-   quotable. Pure
+   quotable. Evidence economy: prep dual columns already give addition-side
+   content and line numbers; do not re-read added files to confirm them. Read
+   base (old-side) files only when a finding needs old-side behavior the
+   artifact does not show (e.g. what the old code did with invalid input),
+   one targeted read per finding/region, batched in parallel when several are needed — read the BASE version via `git show <base>:<path>` (the on-disk file is the head version). Pure
    judgment calls with no defect are key changes only, not findings. Do not file findings
    for style. Do not re-report defects the current diff has genuinely fixed.
 5. **Validate before writing (pre-write self-check).** Confirm the files array lists every
    changed file exactly once (status/counts are overwritten by `show` from the recomputed snapshot — copy prep header counts, do not script them), every file belongs to exactly one chapter, every non-ignored
    hunk appears in exactly one chapter's `hunk_refs` (ignored/zero-hunk files:
-   `file_paths` only, no refs), every key-change `line_ref` and every
+   `file_paths` only, no refs), every added file's hunks appear in hunk_refs with oldStart 0 and every renamed-with-hunks file's hunks carry their actual prep oldStart (added files have hunks; only binary/pure-rename zero-hunk and ignored files are file_paths-only), every key-change `line_ref` and every
    finding anchors inside a diff hunk on its side, the prologue `outcome` is non-empty with
    1–5 `focus_areas`, a diagram is included for multi-component flows or its omission
    is deliberate, chapter `finding_ids` match finding ids one-to-one, all ids are
@@ -258,7 +272,7 @@ evidence (not question-only), and no decision is asked twice across chapters
    `.openfox/review.html`; serve it any time with `openfox serve`. Verify live before
    reporting: start `openfox serve` in the background, curl the chapters endpoint
    (`/api/runs/<scope_key>/chapters`) and confirm HTTP 200 and your chapter titles, then
-   stop the server. Report the URL you verified. (Scope key is in show's stdout line.)
+   stop the server — stop the exact server you started (capture its PID at launch (`$!` under setsid/nohup) or discover it by port in a later call, then kill that PID/process group — setsid-launched servers survive shell exit and naive kills) and confirm the port no longer answers (curl fails) before reporting it stopped. Report the URL you verified. (Scope key is in show's stdout line.)
    `openfox serve` startup prints `chapters:` and `api chapters:` URL lines —
    verify against the printed chapters URL. Background servers started from some
    shells are killed on shell exit — confirm the process persists (curl
