@@ -129,7 +129,10 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    component wiring, `sequenceDiagram` for request/response or call chains,
    `stateDiagram-v2` for lifecycle/state machines; under 10 nodes; quote labels with
    special chars `A["@scope/package"]`; skip for single-file, renames, config, test-only,
-   or prose-clear chapters — most chapters should NOT have a diagram); `file_paths`;
+   or prose-clear chapters — most single-layer chapters should NOT have a diagram, but
+   if the chapter spans 3+ files across layers/components (e.g. service -> page ->
+   component -> formatting util), a diagram is expected unless the prose clearly
+   suffices); `file_paths`;
    `hunk_refs`; `key_changes`; `risk` (`"low"`, `"medium"`, or
    `"high"` — the consequence if a reviewer missed a problem in this chapter, not a guess
    that the code is buggy); `risk_reasons` (short plain-English strings); `finding_ids`.
@@ -155,7 +158,10 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    or would 30 minutes be safer?" / "Does this new index cover the query patterns the
    team actually uses in production?" Bad: "Check that the auth logic is correct."
    (vague, verifiable by reading) / "The function now handles errors." (changelog item,
-   not a question) / "Make sure the tests pass." (CI catches this). A declarative
+   not a question) / "Make sure the tests pass." (CI catches this). A question must
+   rest on evidence in the diff and name a real decision (default, threshold,
+   compatibility); do not ask about external-system semantics the diff cannot
+   evidence — verify from code or drop the question. A declarative
    `content` (e.g. describing what the code now does) is invalid even if true; if no
    genuine judgment-call question exists, satisfy the substantive floor with a linked
    finding, not a fabricated key change. A substantive chapter (at least 20 changed lines
@@ -176,14 +182,21 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    connecting producers to consumers; type guide `graph TD`/`graph LR`,
    `sequenceDiagram`, `stateDiagram-v2`; under 10 nodes; quote labels with special chars
    `A["@scope/package"]`; skip single-file, renames, config, test-only, prose-clear;
-   most changes should NOT have a diagram), `key_changes` (2–5 outcome-focused entries
+   most single-layer changes should NOT have a diagram; if the change spans 3+ files
+   across layers/components (e.g. service -> page -> component -> formatting util), a
+   diagram is expected unless the prose clearly suffices), `key_changes` (2–5
+   outcome-focused entries
    `{"summary", "description"}` — outcomes,
    not implementation steps), `focus_areas` (1–5, always: `{"type", "severity", "title",
    "description", "locations"}` with type one of `security`, `breaking-change`,
    `high-complexity`, `data-integrity`, `new-pattern`, `architecture`, `performance`,
    `testing-gap`; severity `critical`, `high`, `medium`, or `info` — never `"warning"`, that
    word belongs only to findings; description states why it matters plus a confirm/verify/
-   check action; locations name the files), and `complexity` (`{"level": "low"|"medium"|
+   check action; locations name the files; differentiate severity — the highest-impact
+   area (breaking default change, validation tightening, error-behavior change) carries
+   `medium` or `high`, `info` is for pattern/adoption notes, and never emit an all-`info`
+   list when any chapter risk is `medium`/`high` — e.g. breaking-default focus area =
+   `medium`, new-pattern adoption note = `info`), and `complexity` (`{"level": "low"|"medium"|
    "high"|"very-high", "reasoning"}` judged from churn and file count). Write
    motivation/outcome for someone on their first week at the company; think: if I said
    this at a dinner party, would they get it? Name product features, never explain HOW —
@@ -208,7 +221,8 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    hunk appears in exactly one chapter's `hunk_refs` (ignored/zero-hunk files:
    `file_paths` only, no refs), every key-change `line_ref` and every
    finding anchors inside a diff hunk on its side, the prologue `outcome` is non-empty with
-   1–5 `focus_areas`, chapter `finding_ids` match finding ids one-to-one, all ids are
+   1–5 `focus_areas`, a diagram is included for multi-component flows or its omission
+   is deliberate, chapter `finding_ids` match finding ids one-to-one, all ids are
 unique, severities stay in the closed set, the identity fields hold the local zeroed
 defaults above, and every substantive chapter carries at least one linked finding or at
 least one key-change question (`checked_clear` is note-only, `null` in the skeleton, and

@@ -1054,16 +1054,17 @@ function initInteractions(){
       } else {
         separators.forEach(function(s){ s.hidden=true; });
       }
-      var code=container.querySelector("[data-code]");
-      if(code&&code.getAttribute("data-row-span")){
-        var cur=parseInt(code.getAttribute("data-row-span"),10);
-        var delta=revealedCount-(remaining>0?0:1);
-        if(delta>0&&!isNaN(cur)){
-          var next=cur+delta;
-          code.setAttribute("data-row-span",String(next));
-          [code].concat([].slice.call(code.children)).forEach(function(el){ el.style.gridRow="span "+next; });
+      container.querySelectorAll("[data-code]").forEach(function(code){
+        if(code&&code.getAttribute("data-row-span")){
+          var cur=parseInt(code.getAttribute("data-row-span"),10);
+          var delta=revealedCount-(remaining>0?0:1);
+          if(delta>0&&!isNaN(cur)){
+            var next=cur+delta;
+            code.setAttribute("data-row-span",String(next));
+            [code].concat([].slice.call(code.children)).forEach(function(el){ el.style.gridRow="span "+next; });
+          }
         }
-      }
+      });
     });
   });
 

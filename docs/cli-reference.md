@@ -183,6 +183,7 @@ openfox serve --repo ./p --port 0 --run committed:<base>:<head>:<merge-base>
 | `--run <scope_key>` | Run served at `/`. Default: latest stored run |
 
 - Routes: `GET /` and `GET /runs/<scope_key>` (single-file HTML), `GET /api/runs/<scope_key>/chapters` (run-data JSON), `GET /api/runs/<scope_key>/diff.patch` (`patch` + `fileContents`), and `POST /api/runs/<scope_key>/view-state` (replaces reviewer view state; unknown chapter or key-change ids are rejected with `400`).
+- Startup prints the served URL, then two hint lines for the served run: `chapters: <base>/runs/<scope_key>` (the chapters page) and `api chapters: <base>/api/runs/<scope_key>/chapters` (its run-data JSON). With no run stored, the hint lines are replaced by one no-runs line (no runs stored yet, directing the operator to run `openfox show` first). The scope key in hint URLs is percent-encoded, and hint lines print in human mode only (JSON mode prints only the JSON outcome). With an explicit `--run <key>`, hints print for that key even if it is not stored.
 - The server binds `127.0.0.1` only and runs until interrupted. No network beyond loopback is used. Store-open and bind failures exit `1`. A missing run returns `500` on GET routes and `404` on POST view-state. View-state POST replaces all three sets (omitted fields clear) and validates chapter/key-change ids (`400` on unknown ids); file paths are not validated.
 
 ```mermaid

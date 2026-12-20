@@ -1070,21 +1070,60 @@ fn collapsing_long_context_runs_emit_separators_and_keep_hidden_rows() {
     let rendered = value["files"][0]["renderedHtml"]
         .as_str()
         .expect("rendered html");
-    // Leading: 10 context, keep last 3 -> 7 hidden. Middle: 10, keep 3+3
-    // -> 4 hidden. Trailing: 8, keep first 3 -> 5 hidden. One separator
+    // Leading: 10 context, keep last 4 -> 6 hidden. Middle: 10, keep 4+4
+    // -> 2 hidden. Trailing: 8, keep first 4 -> 4 hidden. One separator
     // per pane (4 panes) per collapsed run.
     for (label, dir) in [
-        ("7 unmodified lines", "data-expand-down"),
-        ("4 unmodified lines", "data-expand-both"),
-        ("5 unmodified lines", "data-expand-up"),
+        ("6 unmodified lines", "data-expand-down"),
+        ("2 unmodified lines", "data-expand-both"),
+        ("4 unmodified lines", "data-expand-up"),
     ] {
         assert_eq!(rendered.matches(label).count(), 4, "{label}: {rendered}");
         assert!(rendered.contains(dir), "{dir}: {rendered}");
     }
     assert_eq!(rendered.matches("data-separator=\"line-info\"").count(), 12);
     assert!(rendered.contains("data-separator-first"), "{rendered}");
+    // Split emits two <code> columns (deletions + additions) in one <pre>
+    // so the panes render side by side.
+    assert_eq!(rendered.matches("<code").count(), 2, "{rendered}");
+    assert!(rendered.contains("data-additions"), "{rendered}");
+    let first_close = rendered.find("</code>").expect("deletions close");
+    let deletions_segment = &rendered[..first_close];
+    assert!(!deletions_segment.contains("added_one"), "{rendered}");
+    assert!(!deletions_segment.contains("added_two"), "{rendered}");
+    let code_tags: Vec<&str> = rendered
+        .match_indices("<code")
+        .map(|(start, _)| {
+            let end = rendered[start..].find('>').expect("code open end") + start;
+            &rendered[start..=end]
+        })
+        .collect();
+    assert_eq!(code_tags.len(), 2, "{rendered}");
+    fn row_span(tag: &str) -> &str {
+        let start = tag.find("data-row-span=\"").expect("row span") + "data-row-span=\"".len();
+        let end = tag[start..].find('"').expect("row span end") + start;
+        &tag[start..end]
+    }
+    fn grid_span(tag: &str) -> &str {
+        let start = tag.find("grid-row: span ").expect("grid span") + "grid-row: span ".len();
+        let end = tag[start..].find(';').expect("grid span end") + start;
+        &tag[start..end]
+    }
+    assert_eq!(row_span(code_tags[0]), row_span(code_tags[1]), "{rendered}");
+    assert_eq!(
+        grid_span(code_tags[0]),
+        grid_span(code_tags[1]),
+        "{rendered}"
+    );
+    assert_eq!(
+        row_span(code_tags[0]),
+        grid_span(code_tags[0]),
+        "{rendered}"
+    );
+    assert!(code_tags[0].contains("data-deletions"), "{rendered}");
+    assert!(code_tags[1].contains("data-additions"), "{rendered}");
     // Hidden rows stay in the DOM (searchable), marked per collapse group.
-    for hidden_text in ["ctxlead0", "ctxlead6", "ctxmid3", "ctxtrail7"] {
+    for hidden_text in ["ctxlead0", "ctxlead5", "ctxmid4", "ctxtrail7"] {
         assert!(rendered.contains(hidden_text), "{hidden_text}: {rendered}");
     }
     assert!(
@@ -1148,25 +1187,25 @@ fn collapsing_over_twenty_lines_tags_each_hidden_logical_line() {
     let rendered = value["files"][0]["renderedHtml"]
         .as_str()
         .expect("rendered html");
-    // Leading run of 30 keeps the last 3, hiding 27 logical lines in one
+    // Leading run of 30 keeps the last 4, hiding 26 logical lines in one
     // group; every hidden logical line is tagged in all four panes
-    // (old/new gutter + content), so 27 * 4 cells carry the attribute.
+    // (old/new gutter + content), so 26 * 4 cells carry the attribute.
     assert_eq!(
-        rendered.matches("27 unmodified lines").count(),
+        rendered.matches("26 unmodified lines").count(),
         4,
         "{rendered}"
     );
-    for index in 0..27 {
+    for index in 0..26 {
         let key = format!("data-collapsed-line=\"0:{index}\"");
         assert_eq!(rendered.matches(&key).count(), 4, "{key}: {rendered}");
     }
     assert_eq!(
         rendered.matches("data-collapsed-line=").count(),
-        108,
+        104,
         "{rendered}"
     );
     assert!(
-        !rendered.contains("data-collapsed-line=\"0:27\""),
+        !rendered.contains("data-collapsed-line=\"0:26\""),
         "kept line must not be tagged: {rendered}"
     );
     assert!(rendered.contains("ctxbulk0"), "{rendered}");

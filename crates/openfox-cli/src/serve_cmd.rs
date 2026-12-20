@@ -84,6 +84,22 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Percent-encode one path segment (inverse of `percent_decode`): every
+/// byte outside the RFC 3986 unreserved set becomes `%XX`, so a scope
+/// key's colons print as `%3A` in startup URLs.
+fn percent_encode_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 /// Rebuild the Review IR for a stored run: the stored post-sanitize JSON
 /// when present, else a synthesized document from the decomposed columns.
 fn review_from_run(stored: &StoredRun) -> Review {
@@ -441,7 +457,21 @@ pub(crate) fn run_serve(args: &ServeArgs, json_mode: bool) -> Result<crate::CmdO
             serde_json::json!({ "status": "ok", "code": 0, "error": "success", "url": url })
         );
     } else {
-        println!("{url}");
+        // Discoverability: ready-to-open URLs for the default (newest or
+        // `--run`) run, so operators/agents need not fish the scope key
+        // out of `show` stdout. One `println!` for all lines: consumers
+        // that read only the first line and close stdout must not leave
+        // the server panicking on a broken pipe mid-print.
+        match &default_run {
+            Some(key) => {
+                let base = url.trim_end_matches('/');
+                let encoded = percent_encode_segment(key);
+                println!(
+                    "{url}\nchapters: {base}/runs/{encoded}\napi chapters: {base}/api/runs/{encoded}/chapters"
+                );
+            }
+            None => println!("{url}\nno runs stored yet (run `openfox show` first)"),
+        }
         let _ = std::io::stdout().flush();
     }
     let ctx = Arc::new(Ctx {
@@ -459,4 +489,18 @@ pub(crate) fn run_serve(args: &ServeArgs, json_mode: bool) -> Result<crate::CmdO
         }
     }
     Err(CliError::General("serve listener closed".to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percent_encode_segment;
+
+    #[test]
+    fn encodes_scope_key_colons_and_keeps_unreserved() {
+        assert_eq!(
+            percent_encode_segment("committed:aaa-bbb_1.2~x"),
+            "committed%3Aaaa-bbb_1.2~x"
+        );
+        assert_eq!(percent_encode_segment(""), "");
+    }
 }

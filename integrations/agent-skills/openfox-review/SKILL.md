@@ -73,8 +73,10 @@ plugin, or extension API.
   event pipeline connecting producers to consumers; `graph TD`/`graph LR` for data flow,
   `sequenceDiagram` for request/response chains, `stateDiagram-v2` for lifecycle; under
   10 nodes; quote labels with special chars `A["@scope/package"]`; skip single-file,
-  renames, config, test-only, prose-clear chapters — most chapters should NOT have a
-  diagram), a `risk` of `"low"`, `"medium"`, or `"high"` (the consequence
+  renames, config, test-only, prose-clear chapters — most single-layer chapters should
+  NOT have a diagram, but a chapter spanning 3+ files across layers/components (e.g.
+  service -> page -> component -> formatting util) expects one unless prose clearly
+  suffices), a `risk` of `"low"`, `"medium"`, or `"high"` (the consequence
   if a reviewer missed a problem in this chapter, not a guess that the code is buggy) with
   plain-English `risk_reasons`, and `finding_ids` referencing exactly the findings located
   in its files. Risk rubric: score the chapter, not the whole change; highest applicable
@@ -94,7 +96,10 @@ plugin, or extension API.
   appropriate for this user base, or would 30 minutes be safer?" Bad: "Check that the
   auth logic is correct." (vague, verifiable by reading) / "The function now handles
   errors." (changelog item, not a question) / "Make sure the tests pass." (CI catches
-  this). A declarative `content` is invalid even if true; if no genuine judgment-call
+  this). A question must rest on evidence in the diff and name a real decision
+  (default, threshold, compatibility); do not ask about external-system semantics the
+  diff cannot evidence — verify from code or drop the question. A declarative
+  `content` is invalid even if true; if no genuine judgment-call
   question exists, satisfy the substantive floor with a linked finding, not a fabricated
   key change. A substantive chapter (at least 20
   changed lines across non-ignored files, or at least 3 non-ignored files) MUST carry at
@@ -111,13 +116,19 @@ plugin, or extension API.
   `null` only if generic or contradicted by the diff), `root_cause` (1–2 sentences on the mechanism, only for
   a bug fix whose cause is evident; otherwise `null` — never speculate), `outcome`
   (non-empty, one sentence on what got better, not how it was implemented), `diagram`
-  (Mermaid source without fences, or `null`; most changes need none), `key_changes` (2–5
+  (Mermaid source without fences, or `null`; most single-layer changes need none, but
+  a change spanning 3+ files across layers/components expects one unless prose
+  clearly suffices), `key_changes` (2–5
   outcome-focused `{"summary", "description"}` entries — outcomes, not implementation
   steps), `focus_areas` (1–5, always: `{"type", "severity", "title", "description",
   "locations"}` with type one of `security`, `breaking-change`, `high-complexity`,
   `data-integrity`, `new-pattern`, `architecture`, `performance`, `testing-gap`; severity
   `critical`, `high`, `medium`, or `info` — never `"warning"`, that word belongs only to
-  findings; description states why it matters plus a confirm/verify/check action), and
+  findings; description states why it matters plus a confirm/verify/check action;
+  differentiate severity — the highest-impact area (breaking default change,
+  validation tightening, error-behavior change) carries `medium`/`high`, `info` is
+  for pattern/adoption notes, never an all-`info` list when any chapter risk is
+  `medium`/`high`), and
   `complexity` (`{"level", "reasoning"}` with level `low`, `medium`, `high`, or
   `very-high`, judged from churn and file count). Write motivation/outcome for someone
   on their first week at the company; think: if I said this at a dinner party, would they
@@ -254,7 +265,9 @@ Re-read your draft against this checklist and fix every failure before output:
 
 - Valid JSON, one object, only the fields listed above, `schema_version` is `"2"`.
 - Prologue `outcome` is non-empty; `focus_areas` holds 1–5 entries with closed type and
-  severity sets; every non-ignored hunk appears in exactly one chapter's `hunk_refs`
+  severity sets (not all-`info` when any chapter risk is `medium`/`high`); a diagram
+  is included for multi-component flows or its omission is deliberate; every
+  non-ignored hunk appears in exactly one chapter's `hunk_refs`
   (ignored/zero-hunk files: `file_paths` only), and
   every key-change `line_ref` falls inside a hunk of its own chapter on its named side.
 - `files` lists every changed file exactly once (status/counts are overwritten downstream from the recomputed snapshot; copy prep-counts, do not script extraction).
