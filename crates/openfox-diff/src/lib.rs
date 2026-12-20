@@ -26,7 +26,10 @@ pub mod text_diff;
 
 pub use error::{DiffError, EXIT_CODE_GIT_DIFF};
 pub use git::resolve_ref;
-pub use model::{ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind};
+pub use model::{
+    ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind, chapter_floor_exempt,
+    is_floor_exempt_path,
+};
 pub use prep::{format_prep, format_prep_snapshot};
 pub use scope::{ContentRef, ResolvedScope, ScopeKind, ScopeKindArg, content_refs, resolve_scope};
 pub use text_diff::diff_texts;

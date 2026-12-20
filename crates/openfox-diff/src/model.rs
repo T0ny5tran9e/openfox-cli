@@ -5,6 +5,8 @@
 //! as the `diff.json` sidecar next to the review output (a regenerable
 //! cache, never required — see `openfox-cli`) and re-read by `render`.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Change status of one file between base and head, from
@@ -182,5 +184,153 @@ impl DiffSnapshot {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+}
+
+/// Whether one path is exempt from the substantive quality floor
+/// (docs-only/support chapters): case-insensitive `.md` / `.markdown` /
+/// `.rst` / `.adoc`, `LICENSE*` / `CHANGELOG*` basename prefixes, or
+/// `.gitignore` / `.gitattributes` / `.editorconfig`. Everything else is
+/// not exempt — semantic config (`.toml`, `.yaml`, `.json`, ...),
+/// `*.env*`, `Dockerfile*`, lockfiles, CI, code, and extensionless or
+/// unknown names included. The directory never overrides the extension:
+/// only the basename is consulted.
+#[must_use]
+pub fn is_floor_exempt_path(path: &str) -> bool {
+    let basename = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let lower = basename.to_ascii_lowercase();
+    if lower.starts_with("dockerfile") || lower.contains(".env") {
+        return false;
+    }
+    if lower.starts_with("license") || lower.starts_with("changelog") {
+        return true;
+    }
+    if matches!(
+        lower.as_str(),
+        ".gitignore" | ".gitattributes" | ".editorconfig"
+    ) {
+        return true;
+    }
+    match lower.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => {
+            matches!(ext, "md" | "markdown" | "rst" | "adoc")
+        }
+        _ => false,
+    }
+}
+
+/// Whether a chapter is floor-exempt: at least one resolved non-ignored
+/// snapshot file, every such file exempt per [`is_floor_exempt_path`],
+/// and no unknown paths. An empty resolved set is not exempt (guards a
+/// vacuous `.all()` over no files).
+#[must_use]
+pub fn chapter_floor_exempt<'a>(
+    file_paths: impl IntoIterator<Item = &'a str>,
+    by_path: &BTreeMap<&str, &ChangedFile>,
+) -> bool {
+    let mut any = false;
+    for path in file_paths {
+        let Some(file) = by_path.get(path) else {
+            return false;
+        };
+        if file.ignored {
+            continue;
+        }
+        any = true;
+        if !is_floor_exempt_path(&file.path) {
+            return false;
+        }
+    }
+    any
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str, ignored: bool) -> ChangedFile {
+        ChangedFile {
+            path: path.to_owned(),
+            previous_path: None,
+            status: FileStatus::Modified,
+            additions: 25,
+            deletions: 0,
+            binary: false,
+            hunks: Vec::new(),
+            ignored,
+        }
+    }
+
+    #[test]
+    fn exempt_path_set() {
+        for path in [
+            "README.md",
+            "docs/guide.markdown",
+            "notes.RST",
+            "src/page.Adoc",
+            "LICENSE",
+            "LICENSE-MIT",
+            "LICENSE.txt",
+            "CHANGELOG",
+            "CHANGELOG.md",
+            ".gitignore",
+            "sub/.gitattributes",
+            ".editorconfig",
+            "src/README.md",
+        ] {
+            assert!(is_floor_exempt_path(path), "{path} must be exempt");
+        }
+        for path in [
+            "Cargo.toml",
+            "config.yaml",
+            "ci.yml",
+            "data.json",
+            "doc.xml",
+            "a.ini",
+            "a.cfg",
+            "a.conf",
+            "a.properties",
+            "notes.txt",
+            ".env",
+            "prod.env.local",
+            "Dockerfile",
+            "Dockerfile.dev",
+            "Cargo.lock",
+            "package-lock.json",
+            "snapshot.snap",
+            ".github/workflows/ci.yml",
+            "src/main.rs",
+            "docs/code.rs",
+            "Makefile",
+            "README",
+            "unknown.xyz",
+            "",
+        ] {
+            assert!(!is_floor_exempt_path(path), "{path} must not be exempt");
+        }
+    }
+
+    #[test]
+    fn chapter_wrapper_guards() {
+        let docs = file("README.md", false);
+        let code = file("src/main.rs", false);
+        let ignored_lock = file("Cargo.lock", true);
+        let by_path: BTreeMap<&str, &ChangedFile> = [
+            (docs.path.as_str(), &docs),
+            (code.path.as_str(), &code),
+            (ignored_lock.path.as_str(), &ignored_lock),
+        ]
+        .into_iter()
+        .collect();
+
+        assert!(chapter_floor_exempt(["README.md"], &by_path));
+        assert!(chapter_floor_exempt(["README.md", "Cargo.lock"], &by_path));
+        assert!(!chapter_floor_exempt(
+            ["README.md", "src/main.rs"],
+            &by_path
+        ));
+        assert!(!chapter_floor_exempt(["README.md", "ghost.md"], &by_path));
+        assert!(!chapter_floor_exempt(Vec::<&str>::new(), &by_path));
+        assert!(!chapter_floor_exempt(["Cargo.lock"], &by_path));
     }
 }

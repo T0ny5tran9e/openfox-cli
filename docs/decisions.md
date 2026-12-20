@@ -331,6 +331,20 @@ The older hosted Cycle 1 register (D1 through D15) is superseded for v1 wherever
   - No IR, schema, or Rust pass-through change; CSP hashes recompute from the emitted bytes as before, and edits stay inside the existing bare renderer script block.
   - Evidence: `cargo test -p openfox-render` green including the html-conform pin, and `pnpm exec playwright test tests/browser/review.spec.ts` 36 passed across the three engine projects, with the mixed critical+info fixture showing 2 visible focus items including the info "Coverage note".
 
+## 🧪 ADR-0023: Floor-exempt docs/config-only chapters, blank key-change alignment, and localized JSON diagnostics
+
+- **Status:** Accepted (extends ADR-0015; regression-loop iteration 1, 2026-12-19)
+- **Context:** Three consecutive comparison runs on the polar fixture showed the authored support chapter (docs + `.gitignore` + comparison doc) inventing a fixture-tooling meta-question to satisfy the substantive floor, despite the workflow explicitly banning such questions. The floor itself was the incentive: a docs-only chapter with ≥3 files or ≥20 lines is "substantive" and must carry a finding or a question, and neither legitimately exists for prose/metadata changes. The same runs showed hand-written agent JSON failing the parse gate with an unlocalized error (missing EOF brace, ~2 min misdiagnosis) and Mode A counting a blank-content key change toward the floor while Mode B did not.
+- **Decision:**
+  - A chapter is floor-exempt when it resolves to at least one non-ignored snapshot file and every resolved non-ignored file is prose/metadata: case-insensitive `.md`/`.markdown`/`.rst`/`.adoc`, `LICENSE*`/`CHANGELOG*` basenames, `.gitignore`/`.gitattributes`/`.editorconfig`. Semantic config (`.toml`/`.yaml`/`.yml`/`.json`/`.xml`/`.ini`/`.cfg`/`.conf`/`.properties`/`.txt`, `*.env*`, `Dockerfile*`, lockfiles, CI, code, extensionless/unknown) is never exempt; directory never overrides extension; unknown paths and mixed chapters are not exempt; an empty resolved set is not exempt. One shared predicate (`openfox-diff`) serves both floor implementations.
+  - The global no-findings/no-key-changes warning fires only when at least one non-exempt chapter exists, in both modes; a solo-exempt review is `full`.
+  - Mode A floor satisfaction requires non-blank key-change content (`trim()`), aligning with Mode B `key_change_counts`; sanitize behavior and dropped counters are unchanged.
+  - `SchemaError` malformed-JSON messages append serde line/column and error class (`[eof|syntax|data]`) after the existing unknown-field detection on the raw message; the `MalformedJson(String)` shape is unchanged.
+- **Consequences:**
+  - Docs/config-only support chapters no longer need a finding or question to stay `full`; the fabrication incentive is removed at the root rather than policed in prose. Code chapters keep the full floor.
+  - Exemption is degrade-only (exit 6 semantics unchanged for non-exempt chapters); coverage hard-fail behavior is untouched.
+  - Evidence: predicate unit tests (`openfox-diff`), Mode A `show_prep` docs-only/solo-exempt full + mixed/`.toml`/blank degraded, Mode B `review` twins, schema diagnostic cases (missing bracket/EOF, unterminated string, trailing chars, control char) with the unknown-field regression green; workspace tests green.
+
 [^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
 [^pulldown-cmark]: [pulldown-cmark on GitHub](https://github.com/raphlinus/pulldown-cmark)
 [^structured-validation]: MLflow, “Enforce, Validate, Observe: 3 LLM Structured Output Patterns” — validate before the side-effecting step, bound repair attempts, feed the exact validator error. https://mlflow.org/articles/structured-outputs-llm

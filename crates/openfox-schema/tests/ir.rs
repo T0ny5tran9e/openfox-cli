@@ -364,6 +364,52 @@ fn unknown_field_fails_closed() {
     );
 }
 
+fn malformed_message(input: &str) -> String {
+    match Review::parse(input) {
+        Err(SchemaError::MalformedJson(message)) => message,
+        Err(other) => panic!("expected MalformedJson, got {other:?}"),
+        Ok(_) => panic!("expected MalformedJson, got Ok"),
+    }
+}
+
+#[test]
+fn serde_diag_missing_closing_brace_is_eof_with_position() {
+    let message = malformed_message("{\"schema_version\": \"2\"");
+    assert!(message.contains("line 1 column"), "message: {message}");
+    assert!(message.contains("[eof]"), "message: {message}");
+}
+
+#[test]
+fn serde_diag_missing_closing_bracket_is_eof_with_position() {
+    let message = malformed_message("{\"schema_version\": \"2\", \"chapters\": [\"chapter-1\"");
+    assert!(message.contains("line 1 column"), "message: {message}");
+    assert!(message.contains("[eof]"), "message: {message}");
+}
+
+#[test]
+fn serde_diag_unterminated_string_is_eof_with_position() {
+    let message = malformed_message("{\"schema_version\": \"2");
+    assert!(message.contains("line 1 column"), "message: {message}");
+    assert!(message.contains("[eof]"), "message: {message}");
+}
+
+#[test]
+fn serde_diag_trailing_characters_is_syntax_with_position() {
+    let mut input = FIXTURE.to_owned();
+    input.push_str("garbage");
+    let message = malformed_message(&input);
+    assert!(message.contains("line "), "message: {message}");
+    assert!(message.contains("column "), "message: {message}");
+    assert!(message.contains("[syntax]"), "message: {message}");
+}
+
+#[test]
+fn serde_diag_control_character_is_syntax_with_position() {
+    let message = malformed_message("{\"schema_version\": \"2\u{1}\"}");
+    assert!(message.contains("line 1 column"), "message: {message}");
+    assert!(message.contains("[syntax]"), "message: {message}");
+}
+
 #[test]
 fn bad_line_range_fails_closed() {
     let mut value = fixture_value();

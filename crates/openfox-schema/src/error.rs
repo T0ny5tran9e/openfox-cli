@@ -37,10 +37,29 @@ pub enum SchemaError {
 
 impl SchemaError {
     /// Classify a serde failure into a named variant so callers can match on it.
+    /// Unknown-field detection runs on the raw message before reformatting;
+    /// malformed messages gain `line X column Y [eof|syntax|data]`
+    /// diagnostics (line/column omitted when serde reports line 0).
     pub(crate) fn from_serde(err: serde_json::Error) -> Self {
         let message = err.to_string();
         if let Some(field) = unknown_field(&message) {
             return Self::UnknownField { field };
+        }
+        let class = if err.is_eof() {
+            Some("eof")
+        } else if err.is_syntax() {
+            Some("syntax")
+        } else if err.is_data() {
+            Some("data")
+        } else {
+            None
+        };
+        let mut message = message;
+        if err.line() > 0 {
+            message.push_str(&format!(" line {} column {}", err.line(), err.column()));
+        }
+        if let Some(class) = class {
+            message.push_str(&format!(" [{class}]"));
         }
         Self::MalformedJson(message)
     }

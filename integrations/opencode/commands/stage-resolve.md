@@ -88,19 +88,34 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
 
 ## 📋 Workflow
 
-0. **Prerequisites — stop now if any check fails.** Run `which openfox` and
-   `openfox prep --help` (and `openfox show --help`); both must exit 0. This probes
-   that the `prep`/`show` subcommands exist — a stale binary without them must stop
-   NOW, before any authoring: report that `openfox` is missing or stale and give the
-   fix — tell the operator to build/install the current `openfox`, e.g.
-   `cargo build -p openfox-cli --bin openfox` in the openfox workspace, or use the project
-   launcher `PATH="$PWD/.tools/bin:$PATH"` when present. Do NOT start authoring when
-   prereqs fail. Also run `git rev-parse --is-inside-work-tree`; it
-   must print `true`, else stop and report. If any prerequisite fails, stop and
-   report — do not fall back to authoring blind. Run these prerequisite probes
-   (`which openfox`, `openfox prep --help`, `openfox show --help`,
-   `git rev-parse --is-inside-work-tree`) in parallel in a single round —
-   sequential single-purpose rounds multiply wall-clock latency. If the project has a launcher at `.tools/bin/openfox`, prefix every `openfox` invocation in this workflow with `PATH="$PWD/.tools/bin:$PATH"` (or invoke the launcher directly) so the project-pinned binary is used, not a global install. Fail loud instead of falling through: if a `.tools/bin/` directory exists but the launcher is missing, stop and report — a PATH prefix pointing at a missing directory silently resolves to a global binary with a different contract. After prefixing, verify `command -v openfox` prints the `.tools/bin/openfox` path, and name the resolved binary path in your final report.
+0. **Prerequisites — stop now if any check fails.** Run these steps sequentially
+   in ONE bash call, in this order: (1) launcher resolution, (2) prerequisite
+   probes, (3) the sequential combined call — a `PATH=...` prefix is shell-local
+   and does not persist into a separate bash call, so do NOT run the probes in
+   parallel in a single round or in separate calls (probing before resolution can
+   test a stale global binary, and separate rounds lose the prefix).
+   (1) **Launcher resolution first.** If the project has a launcher at
+   `.tools/bin/openfox`, prefix every `openfox` invocation in this workflow with
+   `PATH="$PWD/.tools/bin:$PATH"` (or invoke the launcher directly) so the
+   project-pinned binary is used, not a global install. Fail loud instead of
+   falling through: if a `.tools/bin/` directory exists but the launcher is
+   missing, stop and report — a PATH prefix pointing at a missing directory
+   silently resolves to a global binary with a different contract. After
+   prefixing, verify `command -v openfox` prints the `.tools/bin/openfox` path,
+   and name the resolved binary path in your final report.
+   (2) **Prerequisite probes.** After resolution, run `openfox prep --help` and
+   `openfox show --help`; both must exit 0. This probes that the `prep`/`show`
+   subcommands exist — a stale binary without them must stop NOW, before any
+   authoring: report that `openfox` is missing or stale and give the fix — tell
+   the operator to build/install the current `openfox`, e.g.
+   `cargo build -p openfox-cli --bin openfox` in the openfox workspace, or use the
+   project launcher `PATH="$PWD/.tools/bin:$PATH"` when present. Do NOT start
+   authoring when prereqs fail. Also run `git rev-parse --is-inside-work-tree`;
+   it must print `true`, else stop and report.
+   (3) **Sequential combined call.** If any prerequisite fails, stop and report —
+   do not fall back to authoring blind. Combine (1)–(2) sequentially in the one
+   bash call above instead of separate single-purpose rounds, which multiply
+   wall-clock latency and lose the shell-local PATH prefix.
 1. **Run `openfox prep` and read its artifact.** From the project root run
    `openfox prep --scope <scope>` (committed: `--scope committed --base REF --head REF`;
    omit scope for auto — a dirty tree reviews the whole worktree including untracked
@@ -119,11 +134,16 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    exact scope arguments — step 6 repeats them verbatim — and **do not modify the
    working tree between prep and show** (`show` recomputes the diff independently and
    rejects drift). `base_sha`/`head_sha` for the JSON are the full SHAs those refs
-   resolve to (`git rev-parse`). Combine the prep invocation with identity
-   lookups in ONE bash call, e.g.
-   `openfox prep --scope <scope> && git rev-parse <base> <head> && git merge-base <base> <head>`
-   (adapt refs to the resolved scope; for auto/work the base is the merge-base).
-   Attach findings to no binary files. Before grouping, enumerate every hunk header mechanically (`grep "^=== File:" <artifact>`) and build the hunk_refs list from that enumeration — copy each `(file_path, old_start)` tuple verbatim; never retype an oldStart value from memory (a single misread tuple fails coverage at `show`); skip headers with no following hunks (binary/zero-hunk files keep the file_paths-only rule below).
+   resolve to (`git rev-parse`). Run prep, identity lookups, and hunk enumeration
+   in ONE bash call — after the step-0 PATH prefix, before any grouping prose —
+   in this exact form (adapt the scope arguments and refs to the resolved scope;
+   for auto/work the base is the merge-base):
+   `art=$(openfox prep --scope <scope>); echo "$art"; grep "^=== File:" "$art"; git rev-parse <base> <head> && git merge-base <base> <head>`
+   Read the artifact at the path `echo` prints, and build the hunk_refs list from
+   that enumeration — copy each `(file_path, old_start)` tuple verbatim; never
+   retype an oldStart value from memory (a single misread tuple fails coverage at
+   `show`); skip headers with no following hunks (binary/zero-hunk files keep the
+   file_paths-only rule below). Attach findings to no binary files.
 2. **Group hunks into chapters by causal relationship.** Chapters tell one story arc:
    foundation first, core changes next, integration last; changes that enable later changes
    belong with them. Tests stay with the implementation they cover; a move/refactor (code
@@ -137,7 +157,15 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    utility/formatting/config files whose hunks carry no feature behavior go to the
    authored support chapter with their `hunk_refs`, while utility code implementing part
    of a feature stays with that feature's chapter; never duplicate a file or hunk across
-   chapters. Files in the same module family implementing one concern — e.g. two sorting modules, or a schema and the enum it introduces — stay in ONE chapter unless a reviewer would decide them separately. The files array lists
+   chapters. Files in the same module family implementing one concern —    e.g. two sorting modules, or a schema and the enum it introduces — stay in ONE chapter unless a reviewer would decide them separately. Worked example:
+   an enum/schema and the behavior it defines (e.g. a checkout-state enum plus the
+   code that transitions on its values) stay ONE chapter, foundation-first — the
+   enum/schema leads and its consumers follow in the same chapter, because the
+   consumers give it meaning. Make an enum/schema a standalone chapter ONLY when
+   no consumer of it appears in the diff (consumed-enum test: if any hunk in the
+   diff references its values/types, it is consumed and must not stand alone; a
+   standalone enum/schema chapter placed after its consumers violates
+   foundation-first). The files array lists
    every changed file exactly once (counts are machine-owned at `show`; copy the prep header counts), and every file belongs to exactly one chapter's
    `file_paths`; every non-ignored hunk appears in exactly one chapter's `hunk_refs`
    (`{"file_path", "old_start"}`). Ignored files (the artifact's IGNORED FILES section)
@@ -210,7 +238,20 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    linked finding (in `finding_ids`) or at least one `key_changes` entry with
    non-empty `line_refs`; `checked_clear` is an optional note only and does NOT
    satisfy this floor — `openfox show` recomputes it after sanitize and forces
-   degraded exit 6 when a substantive chapter has neither. Chapters over ignored files only are never substantive (zero-hunk non-ignored files still count toward the 3-file test; only the synthetic Other chapter is exempt).
+   degraded exit 6 when a substantive chapter has neither. Docs/config-only
+   support chapters are exempt from this floor —
+   never invent a meta/tooling question (about review/fixture/tooling mechanics)
+   to satisfy it; degradation
+   on a non-exempt chapter is honest output. A chapter is exempt only when it has
+   at least one resolved non-ignored file and every such file is a prose/metadata
+   support file (`.md`/`.markdown`, `.rst`, `.adoc`, `LICENSE*`/`CHANGELOG*`
+   basenames, `.gitignore`, `.gitattributes`, `.editorconfig`); semantic config
+   is NOT exempt (`.toml`, `.yaml`/`.yml`, `.json`, `.xml`, `.ini`/`.cfg`/`.conf`,
+   `.properties`, `.txt`, `.env*`, `Dockerfile*`, lockfiles, CI workflows, code,
+   and extensionless/unknown files all keep the floor), a mixed docs+code chapter
+   is not exempt, and an empty chapter is never exempt. Chapters over ignored
+   files only are never substantive (zero-hunk non-ignored files still count
+   toward the 3-file test; the synthetic Other chapter is likewise exempt).
 3. **Write the summary.** Fill `title`, `risk_context` (the areas needing attention first,
    including any concern from $ARGUMENTS that remains open), and a structured `prologue`
    object: `motivation` (one sentence; infer from commit messages (and PR section when
@@ -274,7 +315,11 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    unique, severities stay in the closed set, the identity fields hold the local zeroed
 defaults above, and every substantive chapter carries at least one linked finding or at
 least one key-change question (`checked_clear` is note-only, `null` in the skeleton, and
-does NOT satisfy the floor), every behavior break carries a finding with quoted
+does NOT satisfy the floor; exempt docs/config-only support chapters — prose/metadata
+files only (`.md`/`.rst`/`.adoc`, `LICENSE*`/`CHANGELOG*`, `.gitignore` etc.; semantic
+config such as `.toml`/`.yaml`/`.json` is NOT exempt, and a mixed chapter is not exempt)
+— need neither: never invent a meta/tooling question for them, degradation is honest
+output), every behavior break carries a finding with quoted
 evidence (not question-only), and no decision is asked twice across chapters
 (one question per decision, in the chapter that owns it). Apply only constraints stated in this workflow and enforced by `show` — titles are capped at 8 words (no character cap); do not invent stricter limits or extra validators. If a self-check you devised conflicts with this workflow, this workflow wins. Fix any failure before writing the file.
 6. **Write the agent-output JSON and hand it to `openfox show`.** Write exactly one
@@ -285,9 +330,17 @@ evidence (not question-only), and no decision is asked twice across chapters
    (`"x"`, dummy SHAs/numbers) with real values, copying `hunk_refs`/`line_refs` numbers
    from the prep dual columns, and keep `checked_clear` as `null` (note-only; it does not
    satisfy the floor — see step 2). Write it to
-   `.openfox/agent-output.json` in the project (create `.openfox/` if needed). Do not emit
+   `.openfox/agent-output.json` in the project (create `.openfox/` if needed). Stamp
+   `generated_at` last: run `date -u +%Y-%m-%dT%H:%M:%SZ` as the last bash call
+   immediately before writing the file and use that value — never reuse a
+   prep-time (or any earlier) capture. Do not emit
    the JSON to chat, and never use the chapter id `chapter-other-changes` (reserved:
-   `show` synthesizes that chapter). Before the first `show`, run a local parse-and-shape gate and fix locally (at most two repair rounds, feeding yourself the exact error): quietly load the file and assert `chapters`, `files`, `findings`, `quality` are top-level keys (never nested inside `summary`) — e.g. `python3 -c "import json; d=json.load(open('.openfox/agent-output.json')); assert all(k in d for k in ('chapters','files','findings','quality')), sorted(d)"` (no output on success; parse errors surface here, before any side effect). If no python3 is available, use the equivalent `node -e` load+assert; if no parser is available, say so and proceed to `show`. `show` remains the semantic validator; this gate only catches malformed/nested JSON before the side-effecting call. Escape `"`, `\`, and control characters in every string value you hand-write (inner quotes in quoted code are the classic break). If the gate reports a parse error, surface its line/column, fix the offending value at its source, and rewrite it — never hand-insert `\"` escapes into the broken file (at most two repair rounds, then report). Then, from the project root, run
+   `show` synthesizes that chapter). Before the first `show`, run a local parse-and-shape gate and fix locally (at most two repair rounds, feeding yourself the exact error): quietly load the file and assert `chapters`, `files`, `findings`, `quality` are top-level keys (never nested inside `summary`) — e.g. `python3 -c "import json; d=json.load(open('.openfox/agent-output.json')); assert all(k in d for k in ('chapters','files','findings','quality')), sorted(d)"` (no output on success; parse errors surface here, before any side effect). If no python3 is available, use the equivalent `node -e` load+assert; if no parser is available, say so and proceed to `show`. `show` remains the semantic validator; this gate only catches malformed/nested JSON before the side-effecting call. Escape `"`, `\`, and control characters in every string value you hand-write (inner quotes in quoted code are the classic break). If the gate reports a parse error, fix exactly the reported location: surface its
+line/column first, and fix the offending value at its source before rewriting —
+never hand-insert `\"` escapes into the broken file (at most two repair rounds,
+then report). An EOF error points at end-of-file, not at the last content line:
+check closing braces/brackets from the end of the file first before touching
+earlier values. Then, from the project root, run
    `openfox show .openfox/agent-output.json --scope <the exact step-1 scope arguments>`.
    `show` recomputes the diff independently and hard-fails with exit 4 (nothing stored,
    any prior export untouched) listing Missing/Extra/Duplicate hunks unless every
@@ -312,7 +365,13 @@ evidence (not question-only), and no decision is asked twice across chapters
    degraded quality (outputs still written): tighten the content and re-show, or report
    the degradation. A key change added to satisfy the floor must meet the same
    bar (named decision + diff evidence); if none exists, report the degradation
-   rather than fabricating one (exit 6 still writes outputs). Report only the
+   rather than fabricating one (exit 6 still writes outputs). Docs/config-only
+   support chapters exempt under step 2 (prose/metadata files only —
+   `.md`/`.rst`/`.adoc`, `LICENSE*`/`CHANGELOG*`, `.gitignore` etc.; semantic
+   config such as `.toml`/`.yaml`/`.json` is NOT exempt) need no such key change:
+   never invent a meta/tooling question (about review/fixture/tooling mechanics,
+   e.g. `.gitignore`/`dist`/fixture/`.tools` intent) to satisfy the floor —
+   exit-6 degradation on a non-exempt chapter is honest output. Report only the
    written paths and the show result in your reply. Copy every count you report
    (chapters, findings per chapter, dropped refs) from the `show` outcome and the
    JSON `finding_ids` lengths — never recount from memory.

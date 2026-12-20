@@ -71,9 +71,9 @@ fn make_repo() -> (PathBuf, String, String) {
     (dir, base, head)
 }
 
-/// Repo whose feat branch changes 20 of 25 lines in file.rs (one hunk,
-/// churn 40): a single-file substantive chapter per the D1 floor.
-fn make_big_repo() -> (PathBuf, String, String) {
+/// Repo whose feat branch changes the first `changed_lines` of 25 lines
+/// in each of `file_paths` (one hunk per file starting at line 1).
+fn make_churn_repo(file_paths: &[&str], changed_lines: usize) -> (PathBuf, String, String) {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir =
         std::env::temp_dir().join(format!("openfox-show-big-test-{}-{n}", std::process::id()));
@@ -81,25 +81,94 @@ fn make_big_repo() -> (PathBuf, String, String) {
     fs::create_dir_all(&dir).expect("repo dir");
     git(&dir, &["init", "-q", "-b", "main"]);
     let base_content: String = (1..=25).map(|i| format!("line{i:02}\n")).collect();
-    fs::write(dir.join("file.rs"), base_content).expect("base file.rs");
+    for path in file_paths {
+        let target = dir.join(path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).expect("repo subdir");
+        }
+        fs::write(&target, &base_content).expect("base file");
+    }
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-q", "-m", "base"]);
     let base = git(&dir, &["rev-parse", "HEAD"]);
     git(&dir, &["checkout", "-q", "-b", "feat"]);
     let feat_content: String = (1..=25)
         .map(|i| {
-            if i <= 20 {
+            if i <= changed_lines {
                 format!("CHANGED{i:02}\n")
             } else {
                 format!("line{i:02}\n")
             }
         })
         .collect();
-    fs::write(dir.join("file.rs"), feat_content).expect("feat file.rs");
+    for path in file_paths {
+        fs::write(dir.join(path), &feat_content).expect("feat file");
+    }
     git(&dir, &["add", "-A"]);
-    git(&dir, &["commit", "-q", "-m", "feat: change 20 lines"]);
+    git(&dir, &["commit", "-q", "-m", "feat: churn"]);
     let head = git(&dir, &["rev-parse", "HEAD"]);
     (dir, base, head)
+}
+
+/// Repo whose feat branch changes 20 of 25 lines in file.rs (one hunk,
+/// churn 40): a single-file substantive chapter per the D1 floor.
+fn make_big_repo() -> (PathBuf, String, String) {
+    make_churn_repo(&["file.rs"], 20)
+}
+
+/// Single-chapter agent output for floor tests: no findings, caller-chosen
+/// file paths / hunk refs / inventory / key changes.
+fn floor_agent_output(
+    base: &str,
+    head: &str,
+    file_paths_json: &str,
+    hunk_refs_json: &str,
+    files_json: &str,
+    key_changes_json: &str,
+) -> String {
+    format!(
+        r##"{{
+  "schema_version": "2",
+  "review_id": "review_showfloor1",
+  "repository": {{ "owner": "", "name": "local", "id": 0 }},
+  "pull_request": {{ "number": 0, "url": "" }},
+  "base_sha": "{base}",
+  "head_sha": "{head}",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "summary": {{
+    "title": "Show floor test review",
+    "prologue": {{ "outcome": "floor fixture changed", "motivation": null, "root_cause": null, "diagram": null, "key_changes": [], "focus_areas": [], "complexity": null }},
+    "risk_context": "fixture change"
+  }},
+  "chapters": [{{
+    "id": "chapter-1",
+    "title": "Floor fixture chapter",
+    "summary": "summary of the fixture change for readers",
+    "file_paths": {file_paths_json},
+    "hunk_refs": {hunk_refs_json},
+    "key_changes": {key_changes_json},
+    "risk": "low",
+    "risk_reasons": ["trivial"],
+    "finding_ids": [],
+    "checked_clear": "Checked the changed lines and found them clear."
+  }}],
+  "files": [{files_json}],
+  "findings": [],
+  "quality": {{ "status": "full", "warnings": [] }}
+}}"##
+    )
+}
+
+fn run_show_floor(dir: &Path, input_text: &str) -> Output {
+    let input = dir.join("agent.json");
+    fs::write(&input, input_text).expect("agent output");
+    run(&[
+        "--json",
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ])
 }
 
 fn agent_output(base: &str, head: &str, hunk_refs_json: &str, extra_kc_refs: &str) -> String {
@@ -392,6 +461,166 @@ fn show_degrades_when_substantive_chapter_only_checked_clear() {
     );
     let html_path = dir.join(".openfox").join("review.html");
     assert!(html_path.exists(), "export still written on degraded");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_docs_only_big_chapter_is_full() {
+    let (dir, base, head) = make_churn_repo(&["README.md"], 20);
+    let out = run_show_floor(
+        &dir,
+        &floor_agent_output(
+            &base,
+            &head,
+            r##"["README.md"]"##,
+            r##"[{ "file_path": "README.md", "old_start": 1 }]"##,
+            r##"{ "path": "README.md", "status": "modified", "additions": 20, "deletions": 20 }"##,
+            "[]",
+        ),
+    );
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    assert_eq!(json["status"], "ok", "json: {json}");
+    assert_eq!(json["error"], "success", "json: {json}");
+    assert_eq!(json["chapters"], 1, "json: {json}");
+    assert_eq!(json["synthetic_other"], false, "json: {json}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_solo_exempt_docs_chapter_stays_full() {
+    // Not substantive (2 lines, 1 file): only the global warning could
+    // degrade this review, and it must not fire for a solo exempt chapter.
+    let (dir, base, head) = make_churn_repo(&["README.md"], 1);
+    let out = run_show_floor(
+        &dir,
+        &floor_agent_output(
+            &base,
+            &head,
+            r##"["README.md"]"##,
+            r##"[{ "file_path": "README.md", "old_start": 1 }]"##,
+            r##"{ "path": "README.md", "status": "modified", "additions": 1, "deletions": 1 }"##,
+            "[]",
+        ),
+    );
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    assert_eq!(json["status"], "ok", "json: {json}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_mixed_docs_and_code_chapter_degrades() {
+    let (dir, base, head) = make_churn_repo(&["README.md", "file.rs"], 20);
+    let out = run_show_floor(
+        &dir,
+        &floor_agent_output(
+            &base,
+            &head,
+            r##"["README.md", "file.rs"]"##,
+            r##"[{ "file_path": "README.md", "old_start": 1 }, { "file_path": "file.rs", "old_start": 1 }]"##,
+            r##"{ "path": "README.md", "status": "modified", "additions": 20, "deletions": 20 }, { "path": "file.rs", "status": "modified", "additions": 20, "deletions": 20 }"##,
+            "[]",
+        ),
+    );
+    assert_eq!(
+        code(&out),
+        6,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    assert_eq!(json["quality"]["status"], "degraded", "json: {json}");
+    let warnings = json["quality"]["warnings"].as_array().expect("warnings");
+    assert!(
+        warnings.iter().any(|warning| warning
+            .as_str()
+            .is_some_and(|text| text.contains("chapter-1") && text.contains("substantive"))),
+        "warnings: {warnings:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_toml_only_big_chapter_degrades() {
+    let (dir, base, head) = make_churn_repo(&["config.toml"], 20);
+    let out = run_show_floor(
+        &dir,
+        &floor_agent_output(
+            &base,
+            &head,
+            r##"["config.toml"]"##,
+            r##"[{ "file_path": "config.toml", "old_start": 1 }]"##,
+            r##"{ "path": "config.toml", "status": "modified", "additions": 20, "deletions": 20 }"##,
+            "[]",
+        ),
+    );
+    assert_eq!(
+        code(&out),
+        6,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    assert_eq!(json["quality"]["status"], "degraded", "json: {json}");
+    let warnings = json["quality"]["warnings"].as_array().expect("warnings");
+    assert!(
+        warnings.iter().any(|warning| warning
+            .as_str()
+            .is_some_and(|text| text.contains("chapter-1") && text.contains("substantive"))),
+        "warnings: {warnings:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_blank_key_change_does_not_satisfy_floor() {
+    let (dir, base, head) = make_big_repo();
+    let out = run_show_floor(
+        &dir,
+        &floor_agent_output(
+            &base,
+            &head,
+            r##"["file.rs"]"##,
+            r##"[{ "file_path": "file.rs", "old_start": 1 }]"##,
+            r##"{ "path": "file.rs", "status": "modified", "additions": 20, "deletions": 20 }"##,
+            r##"[{ "content": "   ", "line_refs": [{ "file_path": "file.rs", "side": "additions", "start_line": 1, "end_line": 1 }] }]"##,
+        ),
+    );
+    assert_eq!(
+        code(&out),
+        6,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    assert_eq!(json["quality"]["status"], "degraded", "json: {json}");
+    assert_eq!(
+        json["dropped_key_changes"], 0,
+        "blank KC with a valid ref survives sanitize: {json}"
+    );
+    let warnings = json["quality"]["warnings"].as_array().expect("warnings");
+    assert!(
+        warnings.iter().any(|warning| warning
+            .as_str()
+            .is_some_and(|text| text.contains("chapter-1") && text.contains("substantive"))),
+        "warnings: {warnings:?}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

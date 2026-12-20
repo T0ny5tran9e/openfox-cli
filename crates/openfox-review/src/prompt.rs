@@ -145,8 +145,14 @@ pub fn build_prompt(
          linked finding or at least one key-change question; \"checked_clear\" may record \
          what you checked on non-substantive or ignored chapters but never substitutes \
          for a finding or key-change question on a substantive chapter (it is an \
-         optional note only and does not satisfy the floor); a review with no findings and \
-         no key changes anywhere is also below the floor. Falling below the floor does not \
+         optional note only and does not satisfy the floor); docs/config-only support \
+         chapters are exempt from this floor (prose/metadata files only: `.md`/`.markdown`, \
+         `.rst`, `.adoc`, `LICENSE*`/`CHANGELOG*` basenames, `.gitignore`/`.gitattributes`/`.editorconfig`; \
+         semantic config such as `.toml`/`.yaml`/`.yml`/`.json` is NOT exempt, and a mixed \
+         chapter is not exempt) — never invent a meta/tooling question to satisfy the floor, \
+         and degradation on a non-exempt chapter is honest output; a review with no findings \
+         and no key changes anywhere is also below the floor, unless every chapter is exempt \
+         (solo-exempt review is full). Falling below the floor does not \
          reject the review, but it marks the report degraded (exit 6).\n\
          - Files marked \"ignored: true\" below are inventory-only: their hunks are omitted, \
          so place them in the Other / support chapter and base nothing on their content.\n\

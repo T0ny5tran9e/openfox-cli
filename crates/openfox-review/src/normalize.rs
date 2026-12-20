@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use openfox_diff::{DiffSnapshot, FileStatus};
+use openfox_diff::{DiffSnapshot, FileStatus, chapter_floor_exempt};
 use openfox_schema::{DiffSide, LineRefSide, QualityReport, QualityStatus, Review};
 
 use crate::error::ReviewError;
@@ -172,13 +172,20 @@ fn compute_quality(
         // Substantive definition mirrors the Mode A floor in
         // `openfox-cli/src/show_cmd.rs` (`run_show`): keep both in sync.
         // `checked_clear` is an optional note only and earns no floor credit.
+        // Docs-only chapters are exempt via the shared
+        // `chapter_floor_exempt` predicate in `openfox-diff` (keep in
+        // sync with `floor_warnings` in `show_cmd.rs`).
         let substantive = churn >= 20 || file_count >= 3;
         let has_finding = !chapter.finding_ids.is_empty();
         let has_key_change = chapter
             .key_changes
             .iter()
             .any(|key_change| key_change_counts(key_change, by_path));
-        if substantive && !has_finding && !has_key_change {
+        if substantive
+            && !has_finding
+            && !has_key_change
+            && !chapter_floor_exempt(chapter.file_paths.iter().map(String::as_str), by_path)
+        {
             warnings.push(format!(
                 "chapter {:?} is substantive ({} lines changed across {} files) but has no \
                  linked findings or key changes",
@@ -187,6 +194,9 @@ fn compute_quality(
         }
     }
     if review.findings.is_empty()
+        && review.chapters.iter().any(|chapter| {
+            !chapter_floor_exempt(chapter.file_paths.iter().map(String::as_str), by_path)
+        })
         && review.chapters.iter().all(|chapter| {
             !chapter
                 .key_changes

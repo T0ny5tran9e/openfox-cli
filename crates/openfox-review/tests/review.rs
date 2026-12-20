@@ -870,6 +870,129 @@ fn ignored_lockfile_chapter_is_never_substantive() {
     );
 }
 
+/// Repo whose feature branch changes the first `changed` of 25 lines in
+/// each path (one hunk per file starting at line 1).
+fn churn_fixture(name: &str, file_paths: &[&str], changed: usize) -> (TestRepo, String, String) {
+    let repo = TestRepo::new(name);
+    let base_content: String = (1..=25).map(|i| format!("line{i:02}\n")).collect();
+    for path in file_paths {
+        repo.write(path, base_content.as_bytes());
+    }
+    repo.commit_all("base");
+    let base_sha = repo.rev_parse("main");
+    repo.branch("feature/review-example");
+    let feat_content: String = (1..=25)
+        .map(|i| {
+            if i <= changed {
+                format!("CHANGED{i:02}\n")
+            } else {
+                format!("line{i:02}\n")
+            }
+        })
+        .collect();
+    for path in file_paths {
+        repo.write(path, feat_content.as_bytes());
+    }
+    repo.commit_all("head");
+    let head_sha = repo.rev_parse("feature/review-example");
+    (repo, base_sha, head_sha)
+}
+
+/// Single-chapter review over `file_paths` (each `changed` lines churned
+/// in one hunk at line 1), no findings/key changes, checked_clear only.
+fn floor_value(base_sha: &str, head_sha: &str, file_paths: &[&str], changed: u64) -> Value {
+    let mut value = canned_review(base_sha, head_sha);
+    value["chapters"] = json!([{
+        "id": "chapter-1", "title": "Fixture chapter",
+        "summary": "Impact first: the fixture files changed and readers need the new content reviewed carefully.",
+        "file_paths": file_paths,
+        "hunk_refs": file_paths
+            .iter()
+            .map(|path| json!({"file_path": path, "old_start": 1}))
+            .collect::<Vec<_>>(),
+        "key_changes": [], "risk": "low",
+        "risk_reasons": ["If missed, the fixture change goes unreviewed."],
+        "finding_ids": [],
+        "checked_clear": "Checked the changed lines and found them clear."
+    }]);
+    value["files"] = Value::Array(
+        file_paths
+            .iter()
+            .map(|path| {
+                json!({"path": path, "status": "modified", "additions": changed, "deletions": changed})
+            })
+            .collect(),
+    );
+    value["findings"] = json!([]);
+    value
+}
+
+#[test]
+fn docs_only_big_chapter_is_floor_exempt_and_global_full() {
+    let (repo, base_sha, head_sha) = churn_fixture("docs-big", &["README.md"], 20);
+    let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
+    let value = floor_value(&base_sha, &head_sha, &["README.md"], 20);
+    let review = validate_value(&value, &snapshot).expect("docs-only chapter validates");
+    assert_eq!(review.quality.status, QualityStatus::Full);
+    assert!(
+        review.quality.warnings.is_empty(),
+        "warnings: {:?}",
+        review.quality.warnings
+    );
+}
+
+#[test]
+fn solo_exempt_docs_chapter_stays_full_global() {
+    // Not substantive (2 lines, 1 file): only the global warning could
+    // degrade this review, and it must not fire for a solo exempt chapter.
+    let (repo, base_sha, head_sha) = churn_fixture("docs-solo", &["README.md"], 1);
+    let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
+    let value = floor_value(&base_sha, &head_sha, &["README.md"], 1);
+    let review = validate_value(&value, &snapshot).expect("solo exempt chapter validates");
+    assert_eq!(review.quality.status, QualityStatus::Full);
+    assert!(
+        review.quality.warnings.is_empty(),
+        "warnings: {:?}",
+        review.quality.warnings
+    );
+}
+
+#[test]
+fn mixed_docs_and_code_chapter_degrades() {
+    let (repo, base_sha, head_sha) = churn_fixture("mixed-floor", &["README.md", "main.rs"], 20);
+    let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
+    let value = floor_value(&base_sha, &head_sha, &["README.md", "main.rs"], 20);
+    let review = validate_value(&value, &snapshot).expect("mixed chapter validates");
+    assert_eq!(review.quality.status, QualityStatus::Degraded);
+    assert!(
+        review
+            .quality
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("chapter-1") && warning.contains("substantive")),
+        "warnings: {:?}",
+        review.quality.warnings
+    );
+}
+
+#[test]
+fn toml_only_big_chapter_degrades() {
+    let (repo, base_sha, head_sha) = churn_fixture("toml-floor", &["config.toml"], 20);
+    let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
+    let value = floor_value(&base_sha, &head_sha, &["config.toml"], 20);
+    let review = validate_value(&value, &snapshot).expect("toml-only chapter validates");
+    assert_eq!(review.quality.status, QualityStatus::Degraded);
+    assert!(
+        review
+            .quality
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("chapter-1") && warning.contains("substantive")),
+        "warnings: {:?}",
+        review.quality.warnings
+    );
+}
+
 #[test]
 fn ignored_multi_hunk_file_without_attestation_does_not_degrade() {
     let (repo, base_sha, head_sha) = ignored_fixture();

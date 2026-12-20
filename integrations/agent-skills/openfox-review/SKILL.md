@@ -137,10 +137,16 @@ plugin, or extension API.
   least one linked finding (in `finding_ids`) or at least one `key_changes` entry with
   non-empty `line_refs`; `checked_clear` is an optional note only and does NOT satisfy
   this floor — downstream `openfox show` recomputes it after sanitize and forces
-  degraded exit 6 when a substantive chapter has neither. A key change added to satisfy
+  degraded exit 6 when a substantive chapter has neither. Docs/config-only support
+  chapters are exempt from this floor (prose/metadata files only — `.md`/`.markdown`,
+  `.rst`, `.adoc`, `LICENSE*`/`CHANGELOG*`, `.gitignore`, `.gitattributes`,
+  `.editorconfig`); semantic config (`.toml`, `.yaml`/`.yml`, `.json`, etc.) is NOT
+  exempt, and a mixed chapter is not exempt — never invent a meta/tooling question
+  to satisfy the floor, and treat exit-6 degradation on a non-exempt chapter as
+  honest output. A key change added to satisfy
   that floor must meet the same bar (named decision + diff evidence); if none exists,
   report the degradation (exit 6 still writes outputs downstream) rather than
-  fabricating one. Chapters over ignored files only are never substantive (zero-hunk non-ignored files still count toward the 3-file test; only the synthetic Other chapter is exempt).
+  fabricating one. Chapters over ignored files only are never substantive (zero-hunk non-ignored files still count toward the 3-file test; the synthetic Other chapter and exempt docs/config-only support chapters are exempt).
 
 ## 📝 Write the summary: prologue and risk context
 
@@ -335,7 +341,11 @@ Re-read your draft against this checklist and fix every failure before output:
 - `confidence` is a number between 0 and 1; `additions`/`deletions` are non-negative integers.
 - Every substantive chapter (>=20 churn or >=3 files) MUST carry at least one linked
   finding or at least one key-change question; `checked_clear` is note-only (`null` in the
-  skeleton) and does not satisfy the floor.
+  skeleton) and does not satisfy the floor. Exempt docs/config-only support chapters
+  (prose/metadata only — `.md`/`.rst`/`.adoc`, `LICENSE*`/`CHANGELOG*`, `.gitignore`
+  etc.; semantic config `.toml`/`.yaml`/`.json` NOT exempt; mixed chapter not exempt)
+  need neither — never invent a meta/tooling question for them; report honest
+  degradation instead.
 - Every behavior break carries a finding with quoted evidence (not question-only);
   no decision is asked twice across chapters (one question per decision, in the
   chapter that owns it).

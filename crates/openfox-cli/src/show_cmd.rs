@@ -19,8 +19,8 @@ use std::process::Command as ProcCommand;
 
 use openfox_core::ids::sha256_hex;
 use openfox_diff::{
-    ChangedFile, ContentRef, DiffSnapshot, ResolvedScope, ScopeKindArg, content_refs, format_prep,
-    resolve_scope,
+    ChangedFile, ContentRef, DiffSnapshot, ResolvedScope, ScopeKindArg, chapter_floor_exempt,
+    content_refs, format_prep, resolve_scope,
 };
 use openfox_schema::{
     Chapter, HunkRef, KeyChange, LineRef, LineRefSide, QualityReport, QualityStatus, Review,
@@ -547,10 +547,14 @@ fn synthetic_other(snapshot: &DiffSnapshot) -> Option<Chapter> {
 /// definition and satisfied condition in sync): a chapter is substantive
 /// when its distinct non-ignored files total >= 20 changed lines or >= 3
 /// files, and it is satisfied by a linked finding or a surviving
-/// (post-sanitize) key change. `checked_clear` earns no floor credit.
-/// The synthetic Other chapter (`RESERVED_OTHER_ID`) is exempt by id.
-/// When no per-chapter warning fires but the review has no findings and
-/// no key changes anywhere, the normalize global warning is reused.
+/// (post-sanitize) key change with non-blank content. `checked_clear`
+/// earns no floor credit. Docs-only chapters are exempt via the shared
+/// `chapter_floor_exempt` predicate in `openfox-diff` (keep in sync with
+/// `compute_quality`). The synthetic Other chapter
+/// (`RESERVED_OTHER_ID`) is exempt by id. When no per-chapter warning
+/// fires but the review has no findings and no key changes anywhere,
+/// the normalize global warning is reused — only when at least one
+/// non-exempt chapter exists, so a solo-exempt review stays full.
 fn floor_warnings(review: &Review, snapshot: &DiffSnapshot) -> Vec<String> {
     let by_path: BTreeMap<&str, &ChangedFile> = snapshot
         .files
@@ -577,8 +581,15 @@ fn floor_warnings(review: &Review, snapshot: &DiffSnapshot) -> Vec<String> {
             }
         }
         let substantive = churn >= 20 || file_count >= 3;
-        let satisfied = !chapter.finding_ids.is_empty() || !chapter.key_changes.is_empty();
-        if substantive && !satisfied {
+        let satisfied = !chapter.finding_ids.is_empty()
+            || chapter
+                .key_changes
+                .iter()
+                .any(|key_change| !key_change.content.trim().is_empty());
+        if substantive
+            && !satisfied
+            && !chapter_floor_exempt(chapter.file_paths.iter().map(String::as_str), &by_path)
+        {
             warnings.push(format!(
                 "chapter {:?} is substantive ({} lines changed across {} files) but has no \
                  linked findings or key changes",
@@ -588,6 +599,13 @@ fn floor_warnings(review: &Review, snapshot: &DiffSnapshot) -> Vec<String> {
     }
     if warnings.is_empty()
         && review.findings.is_empty()
+        && review
+            .chapters
+            .iter()
+            .filter(|chapter| chapter.id != RESERVED_OTHER_ID)
+            .any(|chapter| {
+                !chapter_floor_exempt(chapter.file_paths.iter().map(String::as_str), &by_path)
+            })
         && review
             .chapters
             .iter()

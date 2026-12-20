@@ -222,12 +222,14 @@ Validation has two tiers:
 
 Quality floor warnings are emitted when:
 
-- a substantive chapter (at least 20 changed lines across distinct non-ignored files, or at least 3 distinct non-ignored files) has no linked finding and no key-change question with a surviving line ref (a `checked_clear` note alone does not satisfy the floor, ADR-0015),
-- the review has no findings and no chapter key changes anywhere.
+- a substantive chapter (at least 20 changed lines across distinct non-ignored files, or at least 3 distinct non-ignored files) has no linked finding and no key-change question with a surviving line ref and non-blank content (a `checked_clear` note alone does not satisfy the floor, ADR-0015),
+- the review has no findings and no chapter key changes anywhere, provided at least one chapter is not floor-exempt (see below); a review whose chapters are all floor-exempt docs/config-only support chapters is `full`.
 
 Ignored files are excluded from substantive churn and file counts and from hunk coverage by design, because the prep artifact withholds their hunks (they are listed inventory-only), so a chapter over ignored files alone cannot become substantive and ignored hunks never fail coverage; `show` synthesizes their Other-changes refs instead.
 
-In Mode B the pipeline overwrites any model-supplied `quality` with the computed tier. The prompt skeleton emits `{"status": "full", "warnings": []}` and the pipeline replaces it, so the model value is never trusted. (`show` in Mode A trusts the authored value except for the floor: it recomputes the substantive-chapter floor after sanitize and forces `degraded` when a substantive authored chapter has neither a linked finding nor a surviving key change, the synthetic Other chapter exempt; see ADR-0015.) There is no repair-prompt loop in this pass: a hard-tier failure is final for that run, and a quality-tier shortfall is reported, not retried (see ADR-0010 in `docs/decisions.md`).
+A docs/config-only support chapter is additionally floor-exempt (ADR-0023): when every resolved non-ignored file in the chapter is prose/metadata (case-insensitive `.md`/`.markdown`/`.rst`/`.adoc`, `LICENSE*`/`CHANGELOG*` basenames, `.gitignore`/`.gitattributes`/`.editorconfig`), the chapter needs neither a linked finding nor a key-change question. Semantic config (`.toml`/`.yaml`/`.yml`/`.json`/`.xml`/`.ini`/`.cfg`/`.conf`/`.properties`/`.txt`, `*.env*`, `Dockerfile*`, lockfiles, CI files, code, extensionless or unknown paths) is never exempt, and a mixed chapter is not exempt.
+
+In Mode B the pipeline overwrites any model-supplied `quality` with the computed tier. The prompt skeleton emits `{"status": "full", "warnings": []}` and the pipeline replaces it, so the model value is never trusted. (`show` in Mode A trusts the authored value except for the floor: it recomputes the substantive-chapter floor after sanitize and forces `degraded` when a substantive authored chapter has neither a linked finding nor a surviving non-blank key change, the synthetic Other chapter and floor-exempt docs/config-only chapters exempt; see ADR-0015 and ADR-0023.) There is no repair-prompt loop in this pass: a hard-tier failure is final for that run, and a quality-tier shortfall is reported, not retried (see ADR-0010 in `docs/decisions.md`).
 
 ### Diff persistence and render resolution
 
