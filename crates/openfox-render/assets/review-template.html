@@ -357,7 +357,7 @@ code{font-family:var(--mono);font-size:.92em;background:var(--bg3);color:var(--f
 .finding .fdesc{margin:4px 0 0;font-size:11.5px;line-height:1.55;color:var(--fg1)}
 .finding .fev{margin:6px 0 2px;padding:6px 8px;border:1px solid var(--bd);background:var(--bg0);overflow:auto;font-size:11px;line-height:1.5;color:var(--fg1)}
 .nodiff-banner{margin:10px 12px 0;padding:8px 10px;border:1px solid var(--amber);color:var(--amber);font-size:12px;line-height:1.5}
-.finding .sev.info{background:var(--fg3)}
+.sev.info{background:var(--fg3)}
 .focus-list .fdesc{margin:2px 0 0 18px;color:var(--fg2);font-size:11px}
 .sev{width:6px;height:6px;border-radius:50%;display:inline-block;background:var(--amber);flex-shrink:0}
 .sev.critical{background:var(--red)}.sev.high{background:#ff9e64}.sev.medium{background:var(--amber)}.sev.low{background:var(--green)}
@@ -826,11 +826,9 @@ function render(data){
     html+='</ul></section>';
   }
   var focAll=p.focusAreas||[];
-  var foc=focAll.filter(function(f){ var s=String(f.severity||"").toLowerCase(); return s!=="info"; });
-  if(!foc.length) foc=focAll;
-  if(foc.length){
+  if(focAll.length){
     html+='<section><h3>review focus</h3><ul class="focus-list">';
-    foc.forEach(function(f){
+    focAll.forEach(function(f){
       var loc=(f.locations&&f.locations[0])?String(f.locations[0]).split("/").pop():"";
       var sev=String(f.severity||"").toLowerCase();
       html+='<li><div class="ftitle"><span class="sev '+esc(sev)+'"></span><span>'+esc(f.title||"")+'</span><span class="floc">'+esc(loc)+'</span></div>'

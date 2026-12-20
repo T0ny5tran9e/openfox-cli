@@ -30,7 +30,7 @@ plugin, or extension API.
 0. Confirm you are inside a git work tree: `git rev-parse --is-inside-work-tree` must
    print `true`. Otherwise fail closed (see Safety rules) and emit nothing. This is the
    only prerequisite: the skill is host-portable and emit-only, so the `openfox` CLI is
-   optional and is not required here. When the downstream workflow will run `openfox prep`/`show` and the project has a launcher at `.tools/bin/openfox`, prefix those invocations with `PATH="$PWD/.tools/bin:$PATH"` (or invoke the launcher directly) so the project-pinned binary is used, not a global install; when no CLI runs downstream, this workflow makes no CLI requirement.
+   optional and is not required here. When the downstream workflow will run `openfox prep`/`show` and the project has a launcher at `.tools/bin/openfox`, prefix those invocations with `PATH="$PWD/.tools/bin:$PATH"` (or invoke the launcher directly) so the project-pinned binary is used, not a global install; when no CLI runs downstream, this workflow makes no CLI requirement. When a CLI does run downstream and a `.tools/bin/` directory exists, the launcher must exist and `command -v openfox` must resolve to it — a PATH prefix to a missing directory silently falls through to a global binary; verify the resolution instead of assuming it.
 1. Determine the base and head revisions from the caller-supplied context (for example a
    base ref/sha and a head ref/sha). If the caller gave explicit SHAs, preserve them exactly
    in `base_sha` and `head_sha`. Otherwise `base_sha`/`head_sha` are the full SHAs the
@@ -95,7 +95,10 @@ plugin, or extension API.
   if a reviewer missed a problem in this chapter, not a guess that the code is buggy) with
   plain-English `risk_reasons`, and `finding_ids` referencing exactly the findings located
   in its files. Chapters have no `diagram` field: a diagram belongs only in
-  `summary.prologue.diagram` or as a fenced mermaid block inside a chapter `summary`. Prefer `graph TD` for linear chains in the prologue (it fits the narrow side panel vertically); reserve `graph LR` for genuinely wide topologies. Risk rubric: score the chapter, not the whole change; highest applicable
+  `summary.prologue.diagram` or as a fenced mermaid block inside a chapter `summary`. Prefer `graph TD` for linear chains in the prologue (it fits the narrow side panel vertically); reserve `graph LR` for genuinely wide topologies. Connectivity check (prologue and
+  fenced chapter diagrams alike): before emitting, list every node id and confirm
+  each appears in at least one edge; delete or connect any orphan — it renders as a
+  stray floating box. Risk rubric: score the chapter, not the whole change; highest applicable
   category wins; do not use file count or lines changed as the main signal. Medium includes
   business logic/validation/parsing/formatting affecting users, frontend behavior in
   important user flows, and non-destructive query/filter/sort changes. Low is only
@@ -107,13 +110,21 @@ plugin, or extension API.
   linters, type checkers, or bots would catch, and return `[]` rather than inventing items.
   Each carries `content` (one sentence) and `line_refs`
   (`{"file_path", "side": "additions"|"deletions", "start_line", "end_line"}`) naming one
-  tight range inside the chapter's hunks on that side. Good (questions): "Should
+  tight range inside the chapter's hunks on that side. Anchor numbers are absolute file
+  line numbers on the named side, copied from the diff or prep columns — never
+  positions counted inside a hunk. Worked example: with the same file's hunks showing
+  new-side lines 12 (early hunk) and 25 (later hunk) in the right column, a ref on the
+  second uses `"start_line": 25`; its hunk-relative position (2) is wrong and
+  downstream `show` drops it. Good (questions): "Should
   `retryCount` reset when the user switches orgs?" / "Is a 60-minute session timeout
   appropriate for this user base, or would 30 minutes be safer?" Bad: "Check that the
   auth logic is correct." (vague, verifiable by reading) / "The function now handles
   errors." (changelog item, not a question) / "Make sure the tests pass." (CI catches
   this) / "Does the docs adequately document X?" (docs-adequacy: verifiable by reading
-  the docs, not a judgment call). A question must rest on evidence in the diff and
+  the docs, not a judgment call). Never ask about the review or fixture process itself (e.g. "should the fixture docs
+  be updated, or are they out of scope?" names no product decision); if no
+  diff-grounded decision exists, report degradation downstream rather than inventing
+  a question. A question must rest on evidence in the diff and
   name a real decision (default, threshold, compatibility); do not ask about external-system semantics the
   diff cannot evidence — verify from code or drop the question. One decision, one
   question: if the same default/decision spans chapters, ask once in the chapter that

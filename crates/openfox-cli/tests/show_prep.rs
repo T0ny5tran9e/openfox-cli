@@ -396,6 +396,277 @@ fn show_degrades_when_substantive_chapter_only_checked_clear() {
 }
 
 #[test]
+fn show_names_dropped_bogus_ref_with_reason_and_valid_ranges() {
+    let (dir, base, head) = make_repo();
+    let input = dir.join("agent.json");
+    let extra = r##", { "file_path": "file.rs", "side": "additions", "start_line": 999, "end_line": 999 }"##;
+    fs::write(
+        &input,
+        agent_output(
+            &base,
+            &head,
+            r##"[{ "file_path": "file.rs", "old_start": 1 }]"##,
+            extra,
+        ),
+    )
+    .expect("agent output");
+    let human_out = run(&[
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(
+        code(&human_out),
+        0,
+        "stdout={} stderr={}",
+        stdout(&human_out),
+        stderr(&human_out)
+    );
+    let human_text = stdout(&human_out);
+    let mut human_lines = human_text.lines();
+    let line0 = human_lines.next().expect("human line 0");
+    assert!(
+        line0.starts_with("show ")
+            && line0.contains(" chapters=2 dropped_refs=1 dropped_key_changes=0 ")
+            && line0.contains(" synthetic_other=true export=")
+            && !line0.contains("dropped_ref "),
+        "human line 0 must be unchanged pre-F2 format: {line0}"
+    );
+    assert_eq!(
+        human_lines.next(),
+        Some(
+            "dropped_ref chapter=chapter-1 file=file.rs side=additions 999-999 \
+             reason=out_of_hunk valid=1-3"
+        ),
+        "human detail line: {human_text}"
+    );
+    assert!(
+        !human_text.contains("Is CHANGED the right replacement?"),
+        "key-change content must stay out of human lines: {human_text}"
+    );
+    let out = run(&[
+        "--json",
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    assert_eq!(json["dropped_refs"], 1, "json: {json}");
+    let details = json["dropped_ref_details"]
+        .as_array()
+        .expect("dropped_ref_details array");
+    assert_eq!(details.len(), 1, "json: {json}");
+    let detail = &details[0];
+    assert_eq!(detail["chapter_id"], "chapter-1", "detail: {detail}");
+    assert_eq!(
+        detail["key_change"], "Is CHANGED the right replacement?",
+        "detail: {detail}"
+    );
+    assert_eq!(detail["file_path"], "file.rs", "detail: {detail}");
+    assert_eq!(detail["side"], "additions", "detail: {detail}");
+    assert_eq!(detail["start_line"], 999, "detail: {detail}");
+    assert_eq!(detail["end_line"], 999, "detail: {detail}");
+    assert_eq!(detail["reason"], "out_of_hunk", "detail: {detail}");
+    assert_eq!(
+        detail["valid_ranges"],
+        serde_json::json!(["1-3"]),
+        "detail: {detail}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_names_duplicate_valid_ref_as_duplicate() {
+    let (dir, base, head) = make_repo();
+    let input = dir.join("agent.json");
+    let extra =
+        r##", { "file_path": "file.rs", "side": "additions", "start_line": 2, "end_line": 2 }"##;
+    fs::write(
+        &input,
+        agent_output(
+            &base,
+            &head,
+            r##"[{ "file_path": "file.rs", "old_start": 1 }]"##,
+            extra,
+        ),
+    )
+    .expect("agent output");
+    let out = run(&[
+        "--json",
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    assert_eq!(json["dropped_refs"], 1, "json: {json}");
+    let details = json["dropped_ref_details"]
+        .as_array()
+        .expect("dropped_ref_details array");
+    assert_eq!(details.len(), 1, "json: {json}");
+    let detail = &details[0];
+    assert_eq!(detail["chapter_id"], "chapter-1", "detail: {detail}");
+    assert_eq!(detail["file_path"], "file.rs", "detail: {detail}");
+    assert_eq!(detail["side"], "additions", "detail: {detail}");
+    assert_eq!(detail["start_line"], 2, "detail: {detail}");
+    assert_eq!(detail["end_line"], 2, "detail: {detail}");
+    assert_eq!(detail["reason"], "duplicate", "detail: {detail}");
+    assert_eq!(
+        detail["valid_ranges"],
+        serde_json::json!(["1-3"]),
+        "detail: {detail}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_sole_bogus_ref_substantive_chapter_exits_6_with_detail() {
+    let (dir, base, head) = make_big_repo();
+    let input = dir.join("agent.json");
+    let big_output = format!(
+        r##"{{
+  "schema_version": "2",
+  "review_id": "review_showbigbogus1",
+  "repository": {{ "owner": "", "name": "local", "id": 0 }},
+  "pull_request": {{ "number": 0, "url": "" }},
+  "base_sha": "{base}",
+  "head_sha": "{head}",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "summary": {{
+    "title": "Show big bogus test review",
+    "prologue": {{ "outcome": "20 lines changed", "motivation": null, "root_cause": null, "diagram": null, "key_changes": [], "focus_areas": [], "complexity": null }},
+    "risk_context": "larger change"
+  }},
+  "chapters": [{{
+    "id": "chapter-1",
+    "title": "Change 20 lines",
+    "summary": "summary of the big change",
+    "file_paths": ["file.rs"],
+    "hunk_refs": [{{ "file_path": "file.rs", "old_start": 1 }}],
+    "key_changes": [{{
+      "content": "Is the big change right?",
+      "line_refs": [
+        {{ "file_path": "file.rs", "side": "additions", "start_line": 999, "end_line": 999 }}
+      ]
+    }}],
+    "risk": "low",
+    "risk_reasons": ["trivial"],
+    "finding_ids": []
+  }}],
+  "files": [
+    {{ "path": "file.rs", "status": "modified", "additions": 20, "deletions": 20 }}
+  ],
+  "findings": [],
+  "quality": {{ "status": "full", "warnings": [] }}
+}}"##
+    );
+    fs::write(&input, big_output).expect("agent output");
+    let human_out = run(&[
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(
+        code(&human_out),
+        6,
+        "stdout={} stderr={}",
+        stdout(&human_out),
+        stderr(&human_out)
+    );
+    let human_text = stdout(&human_out);
+    let mut human_lines = human_text.lines();
+    let line0 = human_lines.next().expect("human line 0");
+    assert!(
+        line0.starts_with("show ")
+            && line0.contains(" chapters=1 dropped_refs=1 dropped_key_changes=1 export=")
+            && !line0.contains("synthetic_other")
+            && !line0.contains("dropped_ref "),
+        "human line 0 must be unchanged pre-F2 exit-6 format: {line0}"
+    );
+    let line1 = human_lines.next().expect("human detail line");
+    assert!(
+        line1.starts_with(
+            "dropped_ref chapter=chapter-1 file=file.rs side=additions 999-999 \
+             reason=out_of_hunk valid=1-"
+        ),
+        "human detail line: {line1}"
+    );
+    assert!(
+        !human_text.contains("Is the big change right?"),
+        "key-change content must stay out of human lines: {human_text}"
+    );
+    assert!(
+        dir.join(".openfox").join("openfox.sqlite").exists(),
+        "store written on degraded"
+    );
+    assert!(
+        dir.join(".openfox").join("review.html").exists(),
+        "export written on degraded"
+    );
+    let out = run(&[
+        "--json",
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(
+        code(&out),
+        6,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    assert_eq!(json["status"], "degraded", "json: {json}");
+    assert_eq!(json["dropped_refs"], 1, "json: {json}");
+    assert_eq!(json["dropped_key_changes"], 1, "json: {json}");
+    let details = json["dropped_ref_details"]
+        .as_array()
+        .expect("dropped_ref_details array");
+    assert_eq!(details.len(), 1, "json: {json}");
+    let detail = &details[0];
+    assert_eq!(detail["chapter_id"], "chapter-1", "detail: {detail}");
+    assert_eq!(
+        detail["key_change"], "Is the big change right?",
+        "detail: {detail}"
+    );
+    assert_eq!(detail["file_path"], "file.rs", "detail: {detail}");
+    assert_eq!(detail["side"], "additions", "detail: {detail}");
+    assert_eq!(detail["start_line"], 999, "detail: {detail}");
+    assert_eq!(detail["end_line"], 999, "detail: {detail}");
+    assert_eq!(detail["reason"], "out_of_hunk", "detail: {detail}");
+    let valid_ranges = detail["valid_ranges"]
+        .as_array()
+        .expect("valid_ranges array");
+    assert!(
+        valid_ranges.len() == 1
+            && valid_ranges[0]
+                .as_str()
+                .is_some_and(|range| range.starts_with("1-")),
+        "detail: {detail}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn show_overwrites_authored_file_counts_from_snapshot() {
     let (dir, base, head) = make_repo();
     let input = dir.join("agent.json");
