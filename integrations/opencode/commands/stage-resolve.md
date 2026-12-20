@@ -15,8 +15,12 @@ is required): `repository` is `{"owner": "", "name": "local", "id": 0}`
 `pull_request` is `{"number": 0, "url": ""}` (`pull_request.number` `0`,
 `pull_request.url` the empty string). `base_sha` and `head_sha` are the full SHAs the scope
 refs resolve to (`git rev-parse <ref>`; for `auto`/`work` scope, `base_sha` is the
-merge-base of the detected base vs HEAD and `head_sha` is HEAD). `review_id` is `review_`
-plus 16 hex characters of your choosing (deterministic from the scope is fine).
+merge-base of the detected base vs HEAD and `head_sha` is HEAD). Mint `review_id` with the exact recipe
+`review_id="review_$(printf '%s' "$base$head$stamp" | sha256sum | cut -c1-16)"`
+(fallback `shasum -a 256` if `sha256sum` is unavailable; `$base`/`$head` are the full
+`git rev-parse` SHAs and `$stamp` is the `generated_at` value, `date -u +%Y-%m-%dT%H:%M:%SZ`).
+After any stored run, every re-show (coverage repair, degraded tighten, delta correction) mints a
+FRESH stamp+id via this recipe — never reuse a stored run's `review_id`.
 `generated_at` is the current UTC time in RFC3339 format, stamped when you write the
 JSON in step 6 — not captured at prep time.
 Re-judge the current diff on its own merits: a concern named in $ARGUMENTS is resolved
@@ -90,7 +94,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
 
 0. **Prerequisites — stop now if any check fails.** Run these steps sequentially
    in ONE bash call, in this order: (1) launcher resolution, (2) prerequisite
-   probes, (3) the sequential combined call — a `PATH=...` prefix is shell-local
+   probes, (3) the sequential combined call, (4) the feedback preamble — a `PATH=...` prefix is shell-local
    and does not persist into a separate bash call, so do NOT run the probes in
    parallel in a single round or in separate calls (probing before resolution can
    test a stale global binary, and separate rounds lose the prefix).
@@ -116,6 +120,22 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    do not fall back to authoring blind. Combine (1)–(2) sequentially in the one
    bash call above instead of separate single-purpose rounds, which multiply
    wall-clock latency and lose the shell-local PATH prefix.
+   (4) **Feedback preamble (openfox-resolve only), in this same sequential call.**
+   Snapshot the scope-matched prior `.openfox/agent-output.json` into your
+   working notes BEFORE step 6 overwrites it (match rule in step 1). If
+   `.openfox/feedback.json` exists, run
+   `openfox feedback validate --input .openfox/feedback.json --expected-review-id <prior snapshot review_id> --expected-head-sha <git rev-parse HEAD> --repository-id 0 --pull-request-number 0`.
+   Take the expected `review_id` only from the scope-matched prior agent-output
+   snapshot (its `base_sha`/`head_sha` equal the current prep scope's base/head);
+   if there is no scope-matched snapshot, run schema-only validate instead (the
+   same command without the `--expected-*` flags) plus a manual compare of the
+   feedback head against `git rev-parse HEAD`, and report the source used
+   (scope-matched snapshot vs schema-only + manual head compare). NEVER copy
+   expected values from `feedback.json` itself. Decision table: exit 0 → ingest,
+   cite `target.finding_id` when non-null; exit 8 → do NOT ingest, proceed, and
+   report stale; exit 4 → do NOT ingest, proceed, and report schema failure.
+   Read entries directly from `.openfox/feedback.json` only when validate exits
+   0 — direct entry reads are gated on exit 0.
 1. **Run `openfox prep` and read its artifact.** From the project root run
    `openfox prep --scope <scope>` (committed: `--scope committed --base REF --head REF`;
    omit scope for auto — a dirty tree reviews the whole worktree including untracked
@@ -134,11 +154,22 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    exact scope arguments — step 6 repeats them verbatim — and **do not modify the
    working tree between prep and show** (`show` recomputes the diff independently and
    rejects drift). `base_sha`/`head_sha` for the JSON are the full SHAs those refs
-   resolve to (`git rev-parse`). Run prep, identity lookups, and hunk enumeration
+   resolve to (`git rev-parse`). Before `prep`, in that same combined call, run a
+   base-ref enumeration loop over the candidates `origin/HEAD`, `main`, `master`,
+   `origin/main`, `origin/master` (`git rev-parse --verify` each); the first
+   resolvable candidate feeds `prep --base` and is repeated verbatim to `show`
+   (for `auto`/`work` the base is still the merge-base derived from it). Run prep,
+   identity lookups, and hunk enumeration
    in ONE bash call — after the step-0 PATH prefix, before any grouping prose —
    in this exact form (adapt the scope arguments and refs to the resolved scope;
    for auto/work the base is the merge-base):
-   `art=$(openfox prep --scope <scope>); echo "$art"; grep "^=== File:" "$art"; git rev-parse <base> <head> && git merge-base <base> <head>`
+   `base_ref=""; for c in origin/HEAD main master origin/main origin/master; do git rev-parse --verify "$c" >/dev/null 2>&1 && { base_ref="$c"; break; }; done; art=$(openfox prep --scope <scope> --base "$base_ref" --head <head>); echo "$art"; grep "^=== File:" "$art"; git rev-parse <base> <head> && git merge-base <base> <head>`
+   Immediately after prep — and always BEFORE step 6 overwrites
+   `.openfox/agent-output.json` — if a prior `.openfox/agent-output.json` exists
+   and its `base_sha`/`head_sha` match the current prep scope, snapshot it into
+   your working notes: each finding's id+title+file (`file_path`) plus
+   `review_id`+`base_sha`/`head_sha`. That scope-matched pre-write snapshot is
+   the source for the step-0 expected `review_id` and for the step-6 delta.
    Read the artifact at the path `echo` prints, and build the hunk_refs list from
    that enumeration — copy each `(file_path, old_start)` tuple verbatim; never
    retype an oldStart value from memory (a single misread tuple fails coverage at
@@ -165,7 +196,11 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    no consumer of it appears in the diff (consumed-enum test: if any hunk in the
    diff references its values/types, it is consumed and must not stand alone; a
    standalone enum/schema chapter placed after its consumers violates
-   foundation-first). The files array lists
+   foundation-first). Unconsumed-enum rule: an enum/schema with no consumer in
+   the diff joins the nearest module-family chapter in the diff (the chapter
+   owning its module family / sibling schema-API files); make it standalone
+   ONLY if no family chapter exists in the diff, and never dump it into
+   Other/support merely because it is unconsumed. The files array lists
    every changed file exactly once (counts are machine-owned at `show`; copy the prep header counts), and every file belongs to exactly one chapter's
    `file_paths`; every non-ignored hunk appears in exactly one chapter's `hunk_refs`
    (`{"file_path", "old_start"}`). Ignored files (the artifact's IGNORED FILES section)
@@ -298,7 +333,17 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    code silently coerced → `warning` finding quoting the throw line, stating
    old-vs-new behavior (+ key-change question only if intent genuinely open);
    ✗ question-only "should this throw?" with no finding when the throw line is
-   quotable. Evidence economy: prep dual columns already give addition-side
+   quotable. Absence-finding carve-out (the exception to “no quotable line =
+   drop”, e.g. a missing test for new behavior): `evidence[]` quotes the
+   repository-universe enumeration you actually ran — the `git ls-files` output
+   plus the grep patterns and their results, with the searched scope stated —
+   the finding anchors to the uncovered implementation hunk, the title is
+   absence-phrased (e.g. “No test covers …”), confidence is 0.7-0.8, and files
+   that are docs/config/generated/binary/ignored are excluded. One ✓/✗ pair:
+   ✓ implementation hunk adds behavior and the quoted enumeration shows no
+   test for it in the searched scope → absence finding anchored there;
+   ✗ an absence claim with no enumeration quoted → drop it (or a key-change
+   question if a judgment call remains). Evidence economy: prep dual columns already give addition-side
    content and line numbers; do not re-read added files to confirm them. Read
    base (old-side) files only when a finding needs old-side behavior the
    artifact does not show (e.g. what the old code did with invalid input),
@@ -332,20 +377,30 @@ evidence (not question-only), and no decision is asked twice across chapters
    satisfy the floor — see step 2). Write it to
    `.openfox/agent-output.json` in the project (create `.openfox/` if needed). Stamp
    `generated_at` last: run `date -u +%Y-%m-%dT%H:%M:%SZ` as the last bash call
-   immediately before writing the file and use that value — never reuse a
-   prep-time (or any earlier) capture. Do not emit
+   immediately before writing the file and use that value as `$stamp` to mint
+   `review_id` via the identity-step recipe — never reuse a
+   prep-time (or any earlier) capture. On every re-show after a stored run,
+   re-stamp and mint a fresh stamp+id; never reuse a stored `review_id`.
+   Do not emit
    the JSON to chat, and never use the chapter id `chapter-other-changes` (reserved:
    `show` synthesizes that chapter). Before the first `show`, run a local parse-and-shape gate and fix locally (at most two repair rounds, feeding yourself the exact error): quietly load the file and assert `chapters`, `files`, `findings`, `quality` are top-level keys (never nested inside `summary`) — e.g. `python3 -c "import json; d=json.load(open('.openfox/agent-output.json')); assert all(k in d for k in ('chapters','files','findings','quality')), sorted(d)"` (no output on success; parse errors surface here, before any side effect). If no python3 is available, use the equivalent `node -e` load+assert; if no parser is available, say so and proceed to `show`. `show` remains the semantic validator; this gate only catches malformed/nested JSON before the side-effecting call. Escape `"`, `\`, and control characters in every string value you hand-write (inner quotes in quoted code are the classic break). If the gate reports a parse error, fix exactly the reported location: surface its
 line/column first, and fix the offending value at its source before rewriting —
 never hand-insert `\"` escapes into the broken file (at most two repair rounds,
 then report). An EOF error points at end-of-file, not at the last content line:
 check closing braces/brackets from the end of the file first before touching
-earlier values. Then, from the project root, run
-   `openfox show .openfox/agent-output.json --scope <the exact step-1 scope arguments>`.
+   earlier values. Then, from the project root, run
+   `openfox show .openfox/agent-output.json --scope <the exact step-1 scope arguments> --json`.
+   Prefix every bash call — including this `show` call and every re-show — with
+   `PATH="$PWD/.tools/bin:$PATH"` when the project launcher is present; the
+   prefix is shell-local and does not persist into the next call.
    `show` recomputes the diff independently and hard-fails with exit 4 (nothing stored,
    any prior export untouched) listing Missing/Extra/Duplicate hunks unless every
    non-ignored hunk is covered exactly once — fix `hunk_refs` from that list and re-run
-   `show` (do not re-run prep; do not touch the tree). Key-change refs outside their
+   `show` (do not re-run prep; do not touch the tree). Collision branch: if
+   `show` exits 4 for a `review_id` collision (same id, different content; prior
+   run untouched), regenerate a fresh stamp+id via the recipe (new
+   `date -u +%Y-%m-%dT%H:%M:%SZ` stamp, recomputed `review_id`), rewrite only
+   `generated_at`/`review_id`, and re-show once — never reuse the collided id. Key-change refs outside their
    chapter's hunks are dropped and named in the output (`dropped_ref_details` carries
    chapter, file, side, range, reason, and valid ranges) — re-anchor from those
    details and re-show. On success the run
@@ -371,8 +426,19 @@ earlier values. Then, from the project root, run
    config such as `.toml`/`.yaml`/`.json` is NOT exempt) need no such key change:
    never invent a meta/tooling question (about review/fixture/tooling mechanics,
    e.g. `.gitignore`/`dist`/fixture/`.tools` intent) to satisfy the floor —
-   exit-6 degradation on a non-exempt chapter is honest output. Report only the
-   written paths and the show result in your reply. Copy every count you report
+   exit-6 degradation on a non-exempt chapter is honest output. Read
+   `prior_finding_ids` (`[{id,title,file_path}]`) from the `show --json` outcome
+   when present (absent on a first show; present on success and degraded runs) and
+   cross-check it against the pre-write snapshot. Compute the delta with python3
+   set arithmetic over the snapshot ids vs the new JSON finding ids
+   (`.openfox/agent-output.json`): preserved = snapshot ∩ new, new = new −
+   snapshot, gone = snapshot − new. Correction loop: if the delta shows a
+   renamed still-present defect (the same file/defect re-reported under a new id
+   or renamed title), restore the prior ID, mint a fresh stamp+id, and re-show
+   once. Report only the
+   written paths and the show result in your reply, including the delta table
+   (preserved/new/gone) copied from the computed sets and the feedback-validate
+   exit/source (and cited `target.finding_id` when ingested). Copy every count you report
    (chapters, findings per chapter, dropped refs) from the `show` outcome and the
    JSON `finding_ids` lengths — never recount from memory.
 

@@ -212,6 +212,92 @@ fn agent_output(base: &str, head: &str, hunk_refs_json: &str, extra_kc_refs: &st
     )
 }
 
+fn finding_value(id: &str, title: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "severity": "warning",
+        "title": title,
+        "body": "The changed line needs review.",
+        "file_path": "file.rs",
+        "start_line": 2,
+        "end_line": 2,
+        "side": "RIGHT",
+        "confidence": 0.9,
+        "evidence": ["CHANGED"]
+    })
+}
+
+fn review_value_with_findings(
+    base: &str,
+    head: &str,
+    review_id: &str,
+    findings: serde_json::Value,
+) -> serde_json::Value {
+    let mut value: serde_json::Value = serde_json::from_str(&agent_output(
+        base,
+        head,
+        r##"[{ "file_path": "file.rs", "old_start": 1 }]"##,
+        "",
+    ))
+    .expect("agent output json");
+    value["review_id"] = serde_json::json!(review_id);
+    let finding_ids: Vec<serde_json::Value> = findings
+        .as_array()
+        .expect("findings array")
+        .iter()
+        .map(|finding| finding["id"].clone())
+        .collect();
+    value["findings"] = findings;
+    value["chapters"][0]["finding_ids"] = serde_json::Value::Array(finding_ids);
+    value
+}
+
+fn big_review_value(base: &str, head: &str, review_id: &str) -> serde_json::Value {
+    let text = format!(
+        r##"{{
+  "schema_version": "2",
+  "review_id": "{review_id}",
+  "repository": {{ "owner": "", "name": "local", "id": 0 }},
+  "pull_request": {{ "number": 0, "url": "" }},
+  "base_sha": "{base}",
+  "head_sha": "{head}",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "summary": {{
+    "title": "Show big test review",
+    "prologue": {{ "outcome": "20 lines changed", "motivation": null, "root_cause": null, "diagram": null, "key_changes": [], "focus_areas": [], "complexity": null }},
+    "risk_context": "larger change"
+  }},
+  "chapters": [{{
+    "id": "chapter-1",
+    "title": "Change 20 lines",
+    "summary": "summary of the big change",
+    "file_paths": ["file.rs"],
+    "hunk_refs": [{{ "file_path": "file.rs", "old_start": 1 }}],
+    "key_changes": [],
+    "risk": "low",
+    "risk_reasons": ["trivial"],
+    "finding_ids": [],
+    "checked_clear": "Checked the changed lines and found them clear."
+  }}],
+  "files": [
+    {{ "path": "file.rs", "status": "modified", "additions": 20, "deletions": 20 }}
+  ],
+  "findings": [],
+  "quality": {{ "status": "full", "warnings": [] }}
+}}"##
+    );
+    serde_json::from_str(&text).expect("big review json")
+}
+
+fn stored_run_at(dir: &Path, scope_key: &str) -> openfox_store::StoredRun {
+    let db_path = dir.join(".openfox").join("openfox.sqlite");
+    openfox_store::Store::open(&db_path)
+        .expect("store opens")
+        .get_run(scope_key)
+        .expect("get run")
+        .expect("run present")
+}
+
 #[test]
 fn prep_committed_writes_dual_number_artifact() {
     let (dir, _base, _head) = make_repo();
@@ -975,6 +1061,373 @@ fn show_finding_on_real_file_omitted_from_authored_files_passes() {
         "stdout={} stderr={}",
         stdout(&out),
         stderr(&out)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_same_review_id_different_findings_collides_and_preserves_prior() {
+    let (dir, base, head) = make_repo();
+    let first = review_value_with_findings(
+        &base,
+        &head,
+        "review_collision1",
+        serde_json::json!([finding_value("finding_a", "First finding title")]),
+    );
+    let out1 = run_show_floor(&dir, &first.to_string());
+    assert_eq!(
+        code(&out1),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out1),
+        stderr(&out1)
+    );
+    let json1: serde_json::Value =
+        serde_json::from_str(stdout(&out1).trim()).expect("json outcome");
+    let scope_key = json1["scope_key"].as_str().expect("scope_key").to_owned();
+    let html_path = dir.join(".openfox").join("review.html");
+    let html_before = fs::read(&html_path).expect("export html");
+    let stored_before = stored_run_at(&dir, &scope_key);
+
+    let second = review_value_with_findings(
+        &base,
+        &head,
+        "review_collision1",
+        serde_json::json!([finding_value("finding_a", "Second finding title")]),
+    );
+    let out2 = run_show_floor(&dir, &second.to_string());
+    assert_eq!(
+        code(&out2),
+        4,
+        "stdout={} stderr={}",
+        stdout(&out2),
+        stderr(&out2)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out2).trim()).expect("json error");
+    assert_eq!(json["code"], 4, "json: {json}");
+    assert_eq!(json["error"], "schema", "json: {json}");
+    let message = json["message"].as_str().expect("error message");
+    assert!(
+        message.contains("review_id collision"),
+        "message: {message}"
+    );
+    assert!(message.contains("review_collision1"), "message: {message}");
+    assert!(
+        message.contains("regenerate review_id from scope+stamp and re-show; prior run untouched"),
+        "message: {message}"
+    );
+    assert_eq!(
+        fs::read(&html_path).expect("export html after collision"),
+        html_before,
+        "prior HTML bytes must be unchanged on collision"
+    );
+    assert_eq!(
+        stored_run_at(&dir, &scope_key),
+        stored_before,
+        "prior DB row must be unchanged on collision"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_same_review_id_generated_at_only_diff_passes() {
+    let (dir, base, head) = make_repo();
+    let first = review_value_with_findings(&base, &head, "review_genonly1", serde_json::json!([]));
+    let out1 = run_show_floor(&dir, &first.to_string());
+    assert_eq!(
+        code(&out1),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out1),
+        stderr(&out1)
+    );
+    let mut second = first.clone();
+    second["generated_at"] = serde_json::json!("2026-01-02T00:00:00Z");
+    let out2 = run_show_floor(&dir, &second.to_string());
+    assert_eq!(
+        code(&out2),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out2),
+        stderr(&out2)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out2).trim()).expect("json outcome");
+    assert_eq!(json["status"], "ok", "json: {json}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_same_review_id_warnings_only_diff_passes() {
+    let (dir, base, head) = make_repo();
+    let first = review_value_with_findings(&base, &head, "review_warnonly1", serde_json::json!([]));
+    let out1 = run_show_floor(&dir, &first.to_string());
+    assert_eq!(
+        code(&out1),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out1),
+        stderr(&out1)
+    );
+    let mut second = first.clone();
+    second["quality"]["warnings"] = serde_json::json!(["advisory only"]);
+    let out2 = run_show_floor(&dir, &second.to_string());
+    assert_eq!(
+        code(&out2),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out2),
+        stderr(&out2)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out2).trim()).expect("json outcome");
+    assert_eq!(json["status"], "ok", "json: {json}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_same_review_id_summary_only_diff_collides() {
+    let (dir, base, head) = make_repo();
+    let first =
+        review_value_with_findings(&base, &head, "review_summaryonly1", serde_json::json!([]));
+    let out1 = run_show_floor(&dir, &first.to_string());
+    assert_eq!(
+        code(&out1),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out1),
+        stderr(&out1)
+    );
+    let mut second = first.clone();
+    second["summary"]["title"] = serde_json::json!("Different summary title");
+    let out2 = run_show_floor(&dir, &second.to_string());
+    assert_eq!(
+        code(&out2),
+        4,
+        "stdout={} stderr={}",
+        stdout(&out2),
+        stderr(&out2)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out2).trim()).expect("json error");
+    assert_eq!(json["code"], 4, "json: {json}");
+    let message = json["message"].as_str().expect("error message");
+    assert!(
+        message.contains("review_id collision"),
+        "message: {message}"
+    );
+    assert!(
+        message.contains("review_summaryonly1"),
+        "message: {message}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_identical_reshow_passes_with_prior_finding_ids() {
+    let (dir, base, head) = make_repo();
+    let text = review_value_with_findings(
+        &base,
+        &head,
+        "review_identical1",
+        serde_json::json!([finding_value("finding_a", "First finding title")]),
+    )
+    .to_string();
+    let out1 = run_show_floor(&dir, &text);
+    assert_eq!(
+        code(&out1),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out1),
+        stderr(&out1)
+    );
+    let json1: serde_json::Value =
+        serde_json::from_str(stdout(&out1).trim()).expect("json outcome");
+    assert!(
+        json1.get("prior_finding_ids").is_none(),
+        "first show must omit prior_finding_ids: {json1}"
+    );
+    let out2 = run_show_floor(&dir, &text);
+    assert_eq!(
+        code(&out2),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out2),
+        stderr(&out2)
+    );
+    let json2: serde_json::Value =
+        serde_json::from_str(stdout(&out2).trim()).expect("json outcome");
+    assert_eq!(
+        json2["prior_finding_ids"],
+        serde_json::json!([{
+            "id": "finding_a",
+            "title": "First finding title",
+            "file_path": "file.rs"
+        }]),
+        "json: {json2}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_prior_finding_ids_absent_first_present_second_success() {
+    let (dir, base, head) = make_repo();
+    let first = review_value_with_findings(
+        &base,
+        &head,
+        "review_priorok1",
+        serde_json::json!([
+            finding_value("finding_b", "Beta finding title"),
+            finding_value("finding_a", "Alpha finding title")
+        ]),
+    );
+    let out1 = run_show_floor(&dir, &first.to_string());
+    assert_eq!(
+        code(&out1),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out1),
+        stderr(&out1)
+    );
+    let json1: serde_json::Value =
+        serde_json::from_str(stdout(&out1).trim()).expect("json outcome");
+    assert!(
+        json1.get("prior_finding_ids").is_none(),
+        "first show must omit prior_finding_ids: {json1}"
+    );
+    let mut second = first.clone();
+    second["review_id"] = serde_json::json!("review_priorok2");
+    let out2 = run_show_floor(&dir, &second.to_string());
+    assert_eq!(
+        code(&out2),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out2),
+        stderr(&out2)
+    );
+    let json2: serde_json::Value =
+        serde_json::from_str(stdout(&out2).trim()).expect("json outcome");
+    assert_eq!(json2["status"], "ok", "json: {json2}");
+    assert_eq!(
+        json2["prior_finding_ids"],
+        serde_json::json!([
+            {
+                "id": "finding_a",
+                "title": "Alpha finding title",
+                "file_path": "file.rs"
+            },
+            {
+                "id": "finding_b",
+                "title": "Beta finding title",
+                "file_path": "file.rs"
+            }
+        ]),
+        "json: {json2}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_prior_finding_ids_absent_first_present_second_degraded() {
+    let (dir, base, head) = make_big_repo();
+    let mut first = big_review_value(&base, &head, "review_priorbig1");
+    first["findings"] = serde_json::json!([finding_value("finding_a", "Big finding title")]);
+    first["chapters"][0]["finding_ids"] = serde_json::json!(["finding_a"]);
+    let out1 = run_show_floor(&dir, &first.to_string());
+    assert_eq!(
+        code(&out1),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out1),
+        stderr(&out1)
+    );
+    let json1: serde_json::Value =
+        serde_json::from_str(stdout(&out1).trim()).expect("json outcome");
+    assert!(
+        json1.get("prior_finding_ids").is_none(),
+        "first show must omit prior_finding_ids: {json1}"
+    );
+    let second = big_review_value(&base, &head, "review_priorbig2");
+    let out2 = run_show_floor(&dir, &second.to_string());
+    assert_eq!(
+        code(&out2),
+        6,
+        "stdout={} stderr={}",
+        stdout(&out2),
+        stderr(&out2)
+    );
+    let json2: serde_json::Value =
+        serde_json::from_str(stdout(&out2).trim()).expect("json outcome");
+    assert_eq!(json2["status"], "degraded", "json: {json2}");
+    assert_eq!(
+        json2["prior_finding_ids"],
+        serde_json::json!([{
+            "id": "finding_a",
+            "title": "Big finding title",
+            "file_path": "file.rs"
+        }]),
+        "json: {json2}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_corrupt_prior_review_json_exits_4() {
+    let (dir, base, head) = make_repo();
+    let text = review_value_with_findings(
+        &base,
+        &head,
+        "review_corrupt1",
+        serde_json::json!([finding_value("finding_a", "First finding title")]),
+    )
+    .to_string();
+    let out1 = run_show_floor(&dir, &text);
+    assert_eq!(
+        code(&out1),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out1),
+        stderr(&out1)
+    );
+    let json1: serde_json::Value =
+        serde_json::from_str(stdout(&out1).trim()).expect("json outcome");
+    let scope_key = json1["scope_key"].as_str().expect("scope_key").to_owned();
+    let html_path = dir.join(".openfox").join("review.html");
+    let html_before = fs::read(&html_path).expect("export html");
+
+    let db_path = dir.join(".openfox").join("openfox.sqlite");
+    let store = openfox_store::Store::open(&db_path).expect("store opens");
+    let stored = store
+        .get_run(&scope_key)
+        .expect("get run")
+        .expect("run present");
+    let mut run = stored.run.clone();
+    run.review_json = "{ not json".to_owned();
+    store
+        .insert_run(&run, &stored.chapters)
+        .expect("rewrite run with corrupt review_json");
+
+    let out2 = run_show_floor(&dir, &text);
+    assert_eq!(
+        code(&out2),
+        4,
+        "stdout={} stderr={}",
+        stdout(&out2),
+        stderr(&out2)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out2).trim()).expect("json error");
+    assert_eq!(json["code"], 4, "json: {json}");
+    let message = json["message"].as_str().expect("error message");
+    assert!(
+        message.contains("prior stored review_json is unparseable"),
+        "message: {message}"
+    );
+    assert_eq!(
+        fs::read(&html_path).expect("export html after corrupt prior"),
+        html_before,
+        "prior HTML bytes must be unchanged when prior is corrupt"
+    );
+    assert_eq!(
+        stored_run_at(&dir, &scope_key).run.review_json,
+        "{ not json",
+        "corrupt prior row must be untouched by the failed show"
     );
     let _ = fs::remove_dir_all(&dir);
 }

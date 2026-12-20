@@ -161,7 +161,12 @@ pub fn build_prompt(
          so emit the complete skeleton below in one pass.\n\
          - Every finding must reference a listed file and a line range inside that file's hunks \
          for its side (\"LEFT\" for deletions/base lines, \"RIGHT\" for additions/head lines). \
-          Binary files must have no findings. Finding \"severity\" is \
+           Binary files must have no findings. Absence findings are the exception: \
+          \"evidence\" quotes a repository enumeration (`git ls-files` plus grep patterns \
+          and results, with the searched scope stated), anchored to the uncovered \
+          implementation hunk, with an absence-phrased title and confidence 0.7-0.8; \
+          do not file absence findings for docs/config/generated/binary/ignored files. \
+           Finding \"severity\" is \
           \"critical\"|\"warning\"|\"info\".\n\
          - Output ONLY this JSON object - no markdown fences, no commentary, no extra or missing \
          keys; summary and files are required top-level keys.\n\

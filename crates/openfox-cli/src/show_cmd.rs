@@ -681,6 +681,19 @@ pub(crate) fn run_prep(args: &PrepArgs) -> Result<CmdOutcome, CliError> {
     })
 }
 
+/// Clone-normalize a review for the R-B collision compare: clear
+/// `generated_at` and `quality.warnings` only (`quality.status` counts),
+/// sort findings by id, then serialize to a `Value` for whole-document
+/// equality (chapters stay order-sensitive as array elements).
+fn normalized_review_value(review: &Review) -> Result<serde_json::Value, CliError> {
+    let mut normalized = review.clone();
+    normalized.generated_at.clear();
+    normalized.quality.warnings.clear();
+    normalized.findings.sort_by(|a, b| a.id.cmp(&b.id));
+    serde_json::to_value(&normalized)
+        .map_err(|e| CliError::General(format!("serialize review for comparison: {e}")))
+}
+
 pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
     let text = std::fs::read_to_string(&args.chapters).map_err(|e| CliError::InputUnreadable {
         path: args.chapters.clone(),
@@ -854,6 +867,44 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
             .collect(),
     };
 
+    // R-B collision guard + R-A prior snapshot, before insert_run replaces
+    // the stored run: a prior run under this scope key must parse
+    // (fail-closed), and the same review_id with any normalized
+    // difference is a hard collision with nothing stored.
+    let prior_run = store.get_run(&key).map_err(store_err)?;
+    let mut prior_finding_ids: Option<serde_json::Value> = None;
+    if let Some(prior) = &prior_run {
+        let prior_review = Review::parse(&prior.run.review_json).map_err(|e| {
+            CliError::SchemaClass(format!("prior stored review_json is unparseable: {e}"))
+        })?;
+        let mut prior_findings = prior_review.findings.clone();
+        prior_findings.sort_by(|a, b| a.id.cmp(&b.id));
+        prior_finding_ids = Some(serde_json::Value::Array(
+            prior_findings
+                .iter()
+                .map(|finding| {
+                    serde_json::json!({
+                        "id": finding.id,
+                        "title": finding.title,
+                        "file_path": finding.file_path,
+                    })
+                })
+                .collect(),
+        ));
+        if prior_review.review_id == review.review_id {
+            let prior_normalized = normalized_review_value(&prior_review)?;
+            let current_normalized = normalized_review_value(&review)?;
+            if prior_normalized != current_normalized {
+                return Err(CliError::SchemaClass(format!(
+                    "review_id collision: {} was already stored for this scope with \
+                     different content; regenerate review_id from scope+stamp and \
+                     re-show; prior run untouched",
+                    review.review_id
+                )));
+            }
+        }
+    }
+
     let review_json = serde_json::to_string(&review)
         .map_err(|e| CliError::General(format!("serialize review: {e}")))?;
     let run_record = RunRecord {
@@ -951,22 +1002,25 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
             dropped_kcs
         );
         human.push_str(&dropped_suffix);
+        let mut value = serde_json::json!({
+            "status": "degraded", "code": 6, "error": "degraded_quality",
+            "message": "review quality degraded",
+            "quality": review.quality,
+            "scope_key": key,
+            "chapters": review.chapters.len(),
+            "dropped_refs": dropped_refs,
+            "dropped_key_changes": dropped_kcs,
+            "dropped_ref_details": dropped_ref_details,
+            "synthetic_other": has_synthetic,
+            "export": export_path.as_ref().map(|p| p.display().to_string()),
+            "store": db_path.display().to_string(),
+        });
+        if let Some(ids) = &prior_finding_ids {
+            value["prior_finding_ids"] = ids.clone();
+        }
         return Ok(CmdOutcome {
             human,
-            json: serde_json::json!({
-                "status": "degraded", "code": 6, "error": "degraded_quality",
-                "message": "review quality degraded",
-                "quality": review.quality,
-                "scope_key": key,
-                "chapters": review.chapters.len(),
-                "dropped_refs": dropped_refs,
-                "dropped_key_changes": dropped_kcs,
-                "dropped_ref_details": dropped_ref_details,
-                "synthetic_other": has_synthetic,
-                "export": export_path.as_ref().map(|p| p.display().to_string()),
-                "store": db_path.display().to_string(),
-            })
-            .to_string(),
+            json: value.to_string(),
             exit_code: 6,
         });
     }
@@ -978,20 +1032,23 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
         has_synthetic
     );
     human.push_str(&dropped_suffix);
+    let mut value = serde_json::json!({
+        "status": "ok", "code": 0, "error": "success",
+        "scope_key": key,
+        "chapters": review.chapters.len(),
+        "dropped_refs": dropped_refs,
+        "dropped_key_changes": dropped_kcs,
+        "dropped_ref_details": dropped_ref_details,
+        "synthetic_other": has_synthetic,
+        "export": export_path.as_ref().map(|p| p.display().to_string()),
+        "store": db_path.display().to_string(),
+    });
+    if let Some(ids) = &prior_finding_ids {
+        value["prior_finding_ids"] = ids.clone();
+    }
     Ok(CmdOutcome {
         human,
-        json: serde_json::json!({
-            "status": "ok", "code": 0, "error": "success",
-            "scope_key": key,
-            "chapters": review.chapters.len(),
-            "dropped_refs": dropped_refs,
-            "dropped_key_changes": dropped_kcs,
-            "dropped_ref_details": dropped_ref_details,
-            "synthetic_other": has_synthetic,
-            "export": export_path.as_ref().map(|p| p.display().to_string()),
-            "store": db_path.display().to_string(),
-        })
-        .to_string(),
+        json: value.to_string(),
         exit_code: 0,
     })
 }

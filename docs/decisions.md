@@ -345,6 +345,19 @@ The older hosted Cycle 1 register (D1 through D15) is superseded for v1 wherever
   - Exemption is degrade-only (exit 6 semantics unchanged for non-exempt chapters); coverage hard-fail behavior is untouched.
   - Evidence: predicate unit tests (`openfox-diff`), Mode A `show_prep` docs-only/solo-exempt full + mixed/`.toml`/blank degraded, Mode B `review` twins, schema diagnostic cases (missing bracket/EOF, unterminated string, trailing chars, control char) with the unknown-field regression green; workspace tests green.
 
+## 🧪 ADR-0024: Review-id collision guard, prior-finding continuity in show outcome, and resolve feedback ingestion
+
+- **Status:** Accepted (extends ADR-0023; openfox-resolve regression loop iteration 1, 2026-12-19)
+- **Context:** A baseline openfox-resolve comparison (Stage edits code and resolves comment threads; OpenFox resolve is a read-only re-judge of prior feedback on the current diff) exposed three continuity defects: the skill's "deterministic from scope" review_id recipe reproduced the prior run's id for an unchanged scope while the store silently replaced the prior run by scope_key; finding-ID preservation across re-reviews rested solely on author convention with the prior state destroyed by overwrite; and the resolve workflow never ingested `.openfox/feedback.json` (no validate/freshness step), so reviewer decisions traveled as prose in $ARGUMENTS.
+- **Decision:**
+  - `openfox show` loads the prior stored review for the same scope before inserting. Same `review_id` with different normalized content (whole document excluding `generated_at` and `quality.warnings`; findings compared sorted by id) hard-fails exit 4 with a remedy message, storing nothing. Identical-content re-show stays idempotent (store replace-by-scope semantics unchanged; no schema/store change). Unparseable prior stored review fails closed exit 4. Declared limit: the guard keys on scope, so cross-scope review_id reuse is not detected.
+  - `show` outcome JSON (success and degraded) carries `prior_finding_ids` (`{id, title, file_path}`, sorted) when a prior run exists, absent on first show. Additive outcome-only field; Review IR v2 untouched.
+  - The openfox-resolve skill gains a feedback preamble: validate `.openfox/feedback.json` with all four expected flags (values from the scope-matched prior snapshot, never copied from the feedback file itself), gate direct entry reads on exit 0, and treat exit 8 (stale) / exit 4 (schema) as do-not-ingest. Skill recipe for review_id becomes scope+stamp-derived in all four prompt copies; absence findings (missing tests) gain a repo-enumeration evidence carve-out at confidence 0.7–0.8.
+- **Consequences:**
+  - Reusing a review_id with changed content is now loud instead of silent; the remedy (fresh stamp-derived id) is named in the error and in both command twins' recovery steps.
+  - Finding continuity becomes auditable from outcome JSON plus the skill's pre-write snapshot delta table, though preservation remains author-enforced (no machine continuity check) — recorded as the known prose-compliance residue.
+  - Evidence: `show_prep` collision/generated_at-only/warnings-only/summary-only/identical/corrupt-prior tests plus prior_finding_ids presence-absence in both branches; workspace tests green.
+
 [^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
 [^pulldown-cmark]: [pulldown-cmark on GitHub](https://github.com/raphlinus/pulldown-cmark)
 [^structured-validation]: MLflow, “Enforce, Validate, Observe: 3 LLM Structured Output Patterns” — validate before the side-effecting step, bound repair attempts, feed the exact validator error. https://mlflow.org/articles/structured-outputs-llm

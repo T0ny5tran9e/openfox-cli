@@ -219,7 +219,17 @@ problem) = finding; pattern-match without a shown failure = question; no quotabl
 line = drop. ✓ new code throws on input the old silently coerced → `warning` finding
 quoting the throw line, stating old-vs-new (+ question only if intent genuinely
 open); ✗ question-only "should this throw?" with no finding when the throw line is
-quotable. Evidence economy: the diff (prep dual columns when present) already
+quotable. Absence-finding carve-out (the exception to “no quotable line =
+drop”, e.g. a missing test for new behavior): `evidence[]` quotes the
+repository-universe enumeration you actually ran — the `git ls-files` output
+plus the grep patterns and their results, with the searched scope stated —
+the finding anchors to the uncovered implementation hunk, the title is
+absence-phrased (e.g. “No test covers …”), confidence is 0.7-0.8, and files
+that are docs/config/generated/binary/ignored are excluded. One ✓/✗ pair:
+✓ implementation hunk adds behavior and the quoted enumeration shows no
+test for it in the searched scope → absence finding anchored there;
+✗ an absence claim with no enumeration quoted → drop it (or a key-change
+question if a judgment call remains). Evidence economy: the diff (prep dual columns when present) already
 gives addition-side content and line numbers; do not re-read added files to
 confirm them. Read base (old-side) files only when a finding needs old-side
 behavior the diff does not show (e.g. what the old code did with invalid input),
@@ -235,8 +245,10 @@ output channel. No Markdown fences, no commentary before or after, no trailing p
 Top-level fields (no others; unknown fields are rejected):
 
 - `schema_version`: `"2"`
-- `review_id`: caller-stamped, or `review_` plus 16 hex characters of your choosing when
-  the caller leaves it to you (deterministic from the scope is fine)
+- `review_id`: caller-stamped, or — when the caller leaves it to you — mint it with
+  `review_id="review_$(printf '%s' "$base$head$stamp" | sha256sum | cut -c1-16)"`
+  (fallback `shasum -a 256` if `sha256sum` is unavailable; `$base`/`$head` are the full
+  `git rev-parse` SHAs and `$stamp` is the `generated_at` value, `date -u +%Y-%m-%dT%H:%M:%SZ`)
 - `repository`: stamp exactly `{"owner": "", "name": "local", "id": 0}` — `owner` is the
   empty string, `name` is `local`, and numeric `id` is `0`; do not copy identity values
   from caller context
