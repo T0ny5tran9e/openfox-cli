@@ -1,11 +1,11 @@
 ---
 name: openfox-review
-description: Review a git diff and emit one canonical OpenFox Review JSON document (schema_version 1) with summary prologue and risk context, files grouped into chapters, and findings carrying severity, evidence, file_path, and line range. Read-only; never modify, commit, or push source.
+description: Review a git diff and emit one canonical OpenFox Review JSON document (schema_version 2) with a structured summary prologue and risk context, hunks grouped into causal chapters with key-change questions, and findings carrying severity, evidence, file_path, and line range. Read-only; never modify, commit, or push source.
 ---
 
 # OpenFox review
 
-Produce a single OpenFox Review JSON document (Review IR, `schema_version` `"1"`) for a
+Produce a single OpenFox Review JSON document (Review IR, `schema_version` `"2"`) for a
 git diff. This skill is host-portable: it assumes only read access to a git working tree
 and the ability to emit JSON on stdout. It does not assume any provider-specific command,
 plugin, or extension API.
@@ -33,29 +33,62 @@ plugin, or extension API.
 2. List the changed files with per-file status and addition/deletion counts; these become
    the `files` array. Every changed file in the diff must appear exactly once.
 3. Read the unified diff for those files, plus enough surrounding context in each changed
-   file to judge correctness. Note the line ranges of each diff hunk on both sides so
-   findings can be anchored accurately.
+   file to judge correctness. Note each hunk's identity — `{file_path, old_start}`, where
+   `old_start` is the number after `@@ -` in the hunk header (`0` for an added file) — and
+   its line ranges on both sides, so findings and key-change refs anchor accurately. Do
+   not invent hunks.
 4. Skip binary files: list them in `files` if required by the caller context, but attach no
    findings to them.
 
 ## 📑 Group changes into chapters
 
-- Group the changed files into logical **chapters** by area of change (for example one
-  chapter per subsystem, module, or coherent concern). Exactly one chapter per changed
-  file: every changed file belongs to exactly one chapter, and each chapter lists its
-  `file_paths`.
-- Give each chapter a stable `id` (`chapter_001`, `chapter_002`, …), a short `title`, a
-  `summary` of what that group changes, a `risk` value (free-form text such as `low`,
-  `medium`, or `high`), and `finding_ids` referencing exactly the findings located in its
-  files.
-- Prefer few, meaningful chapters over one chapter per file. Split a group when its files
-  change for unrelated reasons; merge groups that make one logical change together.
+- Group hunks into **chapters** by causal relationship: chapters tell one story arc
+  (foundation first, core changes next, integration last), and changes that enable later
+  changes belong with them. Tests stay with the implementation they cover; a move/refactor
+  (code removed in one file, added in another) is one chapter; put docs, lockfiles,
+  generated noise, and ignore-filtered files in a single Other/support chapter. Split only
+  when a reviewer could understand one part without knowing the other. Prefer few,
+  meaningful chapters over one chapter per file.
+- Exactly one chapter per changed file: every changed file belongs to exactly one chapter,
+  listed in that chapter's `file_paths`; every non-ignored hunk appears in exactly one
+  chapter's `hunk_refs` (`{"file_path", "old_start"}`). Ignored files and zero-hunk files
+  (binary, pure rename/move) go in `file_paths` only, with no `hunk_refs` entries — the
+  store synthesizes their Other-changes refs (`chapter-other-changes` is a reserved id;
+  never author it).
+- Give each chapter a stable `id` (`chapter_001`, `chapter_002`, …), an action-phrase
+  `title` (at most 8 words), a `summary` of 2–4 sentences leading with the impact and
+  linking causally to what the change enables or prevents (a fenced mermaid block after
+  the prose only when the chapter spans components in data/control flow, under 10 nodes —
+  most chapters need none), a `risk` of `"low"`, `"medium"`, or `"high"` (the consequence
+  if a reviewer missed a problem in this chapter, not a guess that the code is buggy) with
+  plain-English `risk_reasons`, and `finding_ids` referencing exactly the findings located
+  in its files.
+- `key_changes` are judgment-call **questions** only a human reviewer can make — skip what
+  linters, type checkers, or bots would catch, and return `[]` rather than inventing items.
+  Each carries `content` (one sentence) and `line_refs`
+  (`{"file_path", "side": "additions"|"deletions", "start_line", "end_line"}`) naming one
+  tight range inside the chapter's hunks on that side. A substantive chapter (at least 20
+  changed lines or at least 3 files) with no finding and no key change must instead set
+  `checked_clear` to a short attestation of what you checked and found clear — silence
+  reads as not reviewed.
 
 ## 📝 Write the summary: prologue and risk context
 
 - `summary.title` — one-line name for the whole review.
-- `summary.prologue` — what changed and why, in plain language a maintainer can scan in
-  under a minute. Name the main moves, not every file.
+- `summary.prologue` — a structured object a maintainer can scan in under a minute:
+  `motivation` (one sentence, or `null` unless grounded in the commit messages or the diff
+  — never assert a guess as fact), `root_cause` (1–2 sentences on the mechanism, only for
+  a bug fix whose cause is evident; otherwise `null` — never speculate), `outcome`
+  (non-empty, one sentence on what got better, not how it was implemented), `diagram`
+  (Mermaid source without fences, or `null`; most changes need none), `key_changes` (2–5
+  outcome-focused `{"summary", "description"}` entries — outcomes, not implementation
+  steps), `focus_areas` (1–5, always: `{"type", "severity", "title", "description",
+  "locations"}` with type one of `security`, `breaking-change`, `high-complexity`,
+  `data-integrity`, `new-pattern`, `architecture`, `performance`, `testing-gap`; severity
+  `critical`, `high`, `medium`, or `info` — never `"warning"`, that word belongs only to
+  findings; description states why it matters plus a confirm/verify/check action), and
+  `complexity` (`{"level", "reasoning"}` with level `low`, `medium`, `high`, or
+  `very-high`, judged from churn and file count).
 - `summary.risk_context` — the areas requiring attention: the riskiest changes, the
   invariants they touch (auth, billing, parsing, concurrency, …), and what a reviewer
   should look at first. Keep it factual and tied to the diff.
@@ -87,7 +120,8 @@ Severity guidance:
 
 Anchor every finding inside a real diff hunk on its named side. For a defect visible because
 a guard was removed, attach the finding to the `LEFT` side at the removed lines. Quote the
-offending code verbatim in `evidence`; do not paraphrase evidence you did not read.
+offending code verbatim in `evidence` — it is rendered as code under the finding; do not
+paraphrase evidence you did not read.
 
 ## 🧾 Emit canonical OpenFox Review JSON
 
@@ -96,7 +130,7 @@ output channel. No Markdown fences, no commentary before or after, no trailing p
 
 Top-level fields (no others; unknown fields are rejected):
 
-- `schema_version`: `"1"`
+- `schema_version`: `"2"`
 - `review_id`: caller-stamped, or `review_` followed by 16 hex characters when the caller
   leaves it to you
 - `repository`: stamp the local zeroed defaults, `owner` is the empty string, `name` is
@@ -105,11 +139,13 @@ Top-level fields (no others; unknown fields are rejected):
   empty string
 - `base_sha`, `head_sha`: the revisions actually reviewed, preserved exactly
 - `generated_at`: RFC 3339 timestamp of generation
-- `summary`: `title`, `prologue`, `risk_context`
-- `chapters`: array of `{id, title, summary, file_paths, risk, finding_ids}`
+- `summary`: `title`, structured `prologue` object (see above), `risk_context`
+- `chapters`: array of `{id, title, summary, file_paths, hunk_refs, key_changes, risk,
+  risk_reasons, finding_ids, checked_clear}`
 - `files`: array of `{path, status, additions, deletions}` covering every changed file
 - `findings`: array as described above; every finding `id` is referenced by exactly one
   chapter's `finding_ids`, and every chapter `finding_id` resolves to a finding
+- `quality`: `{"status": "full", "warnings": []}` (the pipeline recomputes the tier)
 
 Do not add fields, rename fields, or change types to "improve" the shape. Do not copy
 identity values from caller context. Stamp the local zeroed defaults from `docs/spec.md`
@@ -122,7 +158,11 @@ request identity.
 
 Re-read your draft against this checklist and fix every failure before output:
 
-- Valid JSON, one object, only the fields listed above, `schema_version` is `"1"`.
+- Valid JSON, one object, only the fields listed above, `schema_version` is `"2"`.
+- Prologue `outcome` is non-empty; `focus_areas` holds 1–5 entries with closed type and
+  severity sets; every non-ignored hunk appears in exactly one chapter's `hunk_refs`
+  (ignored/zero-hunk files: `file_paths` only), and
+  every key-change `line_ref` falls inside a hunk of its own chapter on its named side.
 - `files` covers every changed file exactly once, with correct status and counts.
 - Every chapter `file_paths` entry exists in `files`; every changed file is in exactly
   one chapter.

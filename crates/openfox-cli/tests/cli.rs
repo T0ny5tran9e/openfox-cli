@@ -155,8 +155,8 @@ fn render_valid_fixture_writes_one_html_file_and_exits_zero() {
     assert_no_panic(&output);
 
     let html = fs::read_to_string(&rendered).expect("rendered file exists");
-    assert!(html.starts_with("<!doctype html>"));
-    assert!(html.contains("id=\"review-data\""), "IR JSON embedded");
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("id=\"run-data\""), "run-data JSON embedded");
     assert!(html.contains("example/project"), "header from fixture");
     // Todo 18 added the feedback capture script beside IR +
     // interaction scripts; the exact tag count is render-owned.
@@ -572,7 +572,10 @@ fn render_embeds_sibling_diff_sidecar() {
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
     let html = fs::read_to_string(&rendered).expect("rendered file exists");
     assert!(html.contains("SIDECAR_TOKEN_LINE"), "sibling diff embedded");
-    assert!(html.contains("id=\"diff-data\""), "diff data block present");
+    assert!(
+        html.contains("id=\"run-data\""),
+        "diff embedded in run-data block"
+    );
     assert_no_panic(&output);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -625,8 +628,8 @@ fn render_diff_flag_wins_over_stale_sibling_and_stale_sibling_falls_through() {
         "stale sibling not embedded"
     );
     assert!(
-        html.contains("No diff data embedded"),
-        "no-diff render still works"
+        html.contains("id=\"run-data\"") && !html.contains("EXPLICIT_TOKEN_LINE"),
+        "no-diff render still works: run-data without patch content"
     );
     assert_no_panic(&output);
     let _ = fs::remove_dir_all(&dir);

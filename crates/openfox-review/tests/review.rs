@@ -655,12 +655,40 @@ async fn qa_sanitizes_unknown_keys_and_rescues_chapter_files() {
         .expect("finding_ids array")
         .push(json!("finding_002"));
 
+    value["summary"]["prologue"]["focus_areas"] = json!([
+        {
+            "type": "correctness",
+            "severity": "warning",
+            "title": "Invented focus type must be dropped",
+            "description": "Not a stage focus-area type.",
+            "locations": ["a.txt"]
+        },
+        {
+            "type": "data-integrity",
+            "severity": "warning",
+            "title": "Check the schema rules",
+            "description": "Validation now rejects bad input.",
+            "locations": ["a.txt"]
+        }
+    ]);
+
     let provider = FakeProvider::responding(value.to_string());
     let input = input(repo.path(), "main", "feature/review-example");
 
     let outcome = run_review(&provider, &input)
         .await
         .expect("sanitized model output must pass strict parse");
+
+    assert_eq!(
+        outcome.review.summary.prologue.focus_areas.len(),
+        1,
+        "unknown focus-area type must be dropped, not reject the review"
+    );
+    assert_eq!(
+        outcome.review.summary.prologue.focus_areas[0].severity,
+        openfox_schema::FocusAreaSeverity::Medium,
+        "finding-vocab warning must alias to focus-vocab medium"
+    );
 
     assert_eq!(
         outcome.review.chapters[0].file_paths,
@@ -752,7 +780,7 @@ async fn qa_degraded_substantive_chapter_without_content_warns_but_emits_ir() {
 }
 
 #[tokio::test]
-async fn qa_degraded_empty_review_and_unreferenced_hunks_warn() {
+async fn qa_unreferenced_hunks_reject_coverage_hard_fail() {
     let (repo, base_sha, head_sha) = three_file_fixture();
     let mut value = canned_review(&base_sha, &head_sha);
     value["findings"] = json!([]);
@@ -766,30 +794,16 @@ async fn qa_degraded_empty_review_and_unreferenced_hunks_warn() {
     let provider = FakeProvider::responding(value.to_string());
     let input = input(repo.path(), "main", "feature/review-example");
 
-    let outcome = run_review(&provider, &input)
+    let err = run_review(&provider, &input)
         .await
-        .expect("degraded quality tier still emits IR");
-    assert_eq!(outcome.review.quality.status, QualityStatus::Degraded);
-    let warnings = &outcome.review.quality.warnings;
+        .expect_err("unreferenced hunks reject the whole review");
+    let message = err.to_string();
     assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.contains("no findings")),
-        "warnings: {warnings:?}"
+        message.contains("Hunk coverage validation failed."),
+        "error: {message}"
     );
-    assert_eq!(
-        warnings
-            .iter()
-            .filter(|warning| warning.contains("not referenced"))
-            .count(),
-        1,
-        "warnings: {warnings:?}"
-    );
-    assert!(
-        warnings.iter().any(|warning| warning.contains("3 hunk")),
-        "warnings: {warnings:?}"
-    );
-    assert_eq!(outcome.state.status, ReviewStatus::Complete);
+    assert!(message.contains("Missing hunks (3)"), "error: {message}");
+    assert!(message.contains("filePath:"), "error: {message}");
 }
 
 #[test]

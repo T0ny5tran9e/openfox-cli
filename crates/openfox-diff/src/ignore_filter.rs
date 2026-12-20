@@ -139,3 +139,13 @@ pub(crate) fn is_ignored(matcher: &Gitignore, path: &str) -> bool {
     }
     test_parent(matcher, path, false)
 }
+
+/// Mark every file in `files` ignored when the layered matcher for `repo`
+/// matches its path. Shared by [`crate::acquire`] and scope resolution.
+pub(crate) fn mark_ignored(repo: &Path, files: &mut [crate::ChangedFile]) -> Result<(), DiffError> {
+    let matcher = build_matcher(repo)?;
+    for file in files {
+        file.ignored = is_ignored(&matcher, &file.path);
+    }
+    Ok(())
+}

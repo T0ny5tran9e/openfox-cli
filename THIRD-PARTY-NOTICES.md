@@ -18,9 +18,11 @@ Vocabulary (see plan Todo 2 / D15):
 Pins are fixed in `docs/upstream-references.lock` (resolved 2026-12-14). The
 short repository SHAs below are the full 40-hex pins from that file.
 
-**Copy policy:** no upstream file has been copied into this repository as of
-this audit. Only behavior may be reimplemented; MIT-licensed items that are
-later copied verbatim must reproduce the notice text shown for that item.
+**Copy policy:** no upstream file was copied into this repository as of the
+initial audit, except the vendored mermaid bundle recorded below (ADR-0014,
+added later) and the stage-derived template asset recorded under ADR-0013.
+Only behavior may be reimplemented; MIT-licensed items copied verbatim must
+reproduce the notice text shown for that item.
 
 ---
 
@@ -97,6 +99,18 @@ The upstream `THIRD-PARTY-NOTICES.md` is recorded as an observation only (it is 
 | `bench-browser/published-results/**/agent_output.txt` and `bench-github/published-results/**` | `24e24dc5d14ed74bdb1b4caa92bb2c78655c202f` | unknown (captured third-party web/agent text) | blocked-do-not-copy | Benchmark outputs that embed third-party content of unknown provenance. Do not copy; not needed for OpenFox. |
 
 No bundled font files exist; nested license files are the root `LICENSE` and `packages/openfox-sdk-js/LICENSE` only.
+
+---
+
+## Mermaid (vendored browser bundle)
+
+- Vendored file: `crates/openfox-render/assets/mermaid.min.js` (mermaid 11.15.0, UMD bundle, 3,312,967 bytes), with the upstream license copied to `crates/openfox-render/assets/mermaid-LICENSE.txt`.
+- License: MIT — `Copyright (c) 2014 - 2022 Knut Sveidqvist` (see the copied license file).
+- Status: clean (MIT); injected inline into exported HTML only when a review carries a Mermaid diagram (ADR-0014), under the hash-locked CSP. Diagram sources reach it as text only.
+
+| Source path | Version | License | Status | Required notice / observed behavior |
+|---|---|---|---|---|
+| `assets/mermaid.min.js` (vendored in this repo) | 11.15.0 | MIT | clean | Include the copyright line above; license text copied alongside the bundle |
 
 ---
 

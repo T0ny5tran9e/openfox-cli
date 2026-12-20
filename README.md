@@ -1,6 +1,6 @@
 # OpenFox
 
-OpenFox is a local-first Rust tool for chapter-based code review. It turns a local Git diff into a validated review document and renders it as one self-contained offline HTML file. Files and processes stay local (model inference goes to your configured provider unless local model); it writes local files and exits. There is no hosted service, no pull request automation, and no database.
+OpenFox is a local-first Rust tool for chapter-based code review. It turns a local Git diff into a validated review document and renders it as one self-contained offline HTML file. Files and processes stay local (model inference goes to your configured provider unless local model); it writes local files and exits. There is no hosted service and no pull request automation; the only database is the local SQLite store under `.openfox/` written by `openfox show`.
 
 > **Status: v1-beta (not done).** Live-model full chapters run recorded PASS on attempt 5 (single flash model, dummy project; 4 earlier attempts failed differently - see acceptance ledger in `docs/acceptance-checklist.md`).
 > Guided-review refinement (Review IR v2, quality tiers, embedded diff viewer) landed with cargo and browser suites green (2026-12-15). Mode A in-session execution unverified; online scans NOT RUN; live-model guided run not yet re-verified.
@@ -94,11 +94,11 @@ Other agent CLIs are not claimed in v1. --agent also accepts claude-code/pi/dire
 - No automatic commit, push, or merge.
 - No global config installs. OpenFox writes inside your project and nowhere else by default.
 - No required direct LLM API. Your agent CLI and its own auth handle the model side.
-- No database and no server process. State lives in `.openfox/` files.
+- No hosted database and no server process beyond the operator-started loopback `openfox serve`. State lives in `.openfox/` (JSON files plus the `openfox.sqlite` run store).
 
 ## 📚 Documentation
 
-The specification[^spec] governs v1 behavior. Architecture[^architecture] maps the eight crates. Decisions[^decisions] records why local-first won. Testing[^testing] lists the checks that prove a build.
+The specification[^spec] governs v1 behavior. Architecture[^architecture] maps the nine crates. Decisions[^decisions] records why local-first won. Testing[^testing] lists the checks that prove a build.
 
 [^spec]: [OpenFox v1 specification](docs/spec.md)
 [^architecture]: [OpenFox architecture](docs/architecture.md)

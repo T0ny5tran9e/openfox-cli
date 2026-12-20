@@ -1,0 +1,314 @@
+//! Binary-level tests for the Stage pipeline surface: `prep` dual-number
+//! artifact, `show` hard coverage validation + sanitize + synthetic
+//! Other chapter + SQLite store + single-HTML export, and `serve`.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args(args)
+        .output()
+        .expect("openfox binary runs")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn code(output: &Output) -> i32 {
+    output.status.code().expect("process exits with a code")
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// Repo with main commit (file.rs + Cargo.lock), feature branch changing
+/// line2 of file.rs and Cargo.lock. Returns (dir, base_sha, head_sha).
+fn make_repo() -> (PathBuf, String, String) {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("openfox-show-test-{}-{n}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("repo dir");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    fs::write(dir.join("file.rs"), "line1\nline2\nline3\n").expect("base file.rs");
+    fs::write(dir.join("Cargo.lock"), "version = 1\n").expect("base lock");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "base"]);
+    let base = git(&dir, &["rev-parse", "HEAD"]);
+    git(&dir, &["checkout", "-q", "-b", "feat"]);
+    fs::write(dir.join("file.rs"), "line1\nCHANGED\nline3\n").expect("feat file.rs");
+    fs::write(dir.join("Cargo.lock"), "version = 2\n").expect("feat lock");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "feat: change line2"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    (dir, base, head)
+}
+
+fn agent_output(base: &str, head: &str, hunk_refs_json: &str, extra_kc_refs: &str) -> String {
+    format!(
+        r##"{{
+  "schema_version": "2",
+  "review_id": "review_showtest1",
+  "repository": {{ "owner": "", "name": "local", "id": 0 }},
+  "pull_request": {{ "number": 0, "url": "" }},
+  "base_sha": "{base}",
+  "head_sha": "{head}",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "summary": {{
+    "title": "Show test review",
+    "prologue": {{ "outcome": "line2 changed", "motivation": null, "root_cause": null, "diagram": null, "key_changes": [], "focus_areas": [], "complexity": null }},
+    "risk_context": "small change"
+  }},
+  "chapters": [{{
+    "id": "chapter-1",
+    "title": "Change line2",
+    "summary": "summary line1\\nline2 after unescape",
+    "file_paths": ["file.rs"],
+    "hunk_refs": {hunk_refs_json},
+    "key_changes": [{{
+      "content": "Is CHANGED the right replacement?",
+      "line_refs": [
+        {{ "file_path": "file.rs", "side": "additions", "start_line": 2, "end_line": 2 }}{extra_kc_refs}
+      ]
+    }}],
+    "risk": "low",
+    "risk_reasons": ["trivial"],
+    "finding_ids": []
+  }}],
+  "files": [
+    {{ "path": "Cargo.lock", "status": "modified", "additions": 1, "deletions": 1 }},
+    {{ "path": "file.rs", "status": "modified", "additions": 1, "deletions": 1 }}
+  ],
+  "findings": [],
+  "quality": {{ "status": "full", "warnings": [] }}
+}}"##
+    )
+}
+
+#[test]
+fn prep_committed_writes_dual_number_artifact() {
+    let (dir, _base, _head) = make_repo();
+    let out = run(&[
+        "prep",
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+        "--scope",
+        "committed",
+        "--base",
+        "main",
+        "--head",
+        "HEAD",
+    ]);
+    assert_eq!(code(&out), 0, "prep failed: {}", stderr(&out));
+    let path_text = stdout(&out).trim().to_owned();
+    let artifact = fs::read_to_string(&path_text).expect("prep artifact readable");
+    assert!(artifact.contains("=== HUNKS ==="), "artifact:\n{artifact}");
+    assert!(
+        artifact.contains("filePath: \"file.rs\", oldStart: 1"),
+        "artifact:\n{artifact}"
+    );
+    assert!(artifact.contains(" |+CHANGED"), "artifact:\n{artifact}");
+    assert!(artifact.contains(" |-line2"), "artifact:\n{artifact}");
+    // Ignored lockfile is inventoried, not hunked.
+    assert!(artifact.contains("Cargo.lock"), "artifact:\n{artifact}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_missing_hunk_fails_hard_and_writes_nothing() {
+    let (dir, base, head) = make_repo();
+    let input = dir.join("agent.json");
+    fs::write(&input, agent_output(&base, &head, "[]", "")).expect("agent output");
+    let out = run(&[
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(
+        code(&out),
+        4,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("Missing hunks (1)"),
+        "stderr: {}",
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("filePath: \"file.rs\", oldStart: 1"),
+        "stderr: {}",
+        stderr(&out)
+    );
+    assert!(
+        !dir.join(".openfox").join("openfox.sqlite").exists(),
+        "store must not be created on coverage failure"
+    );
+    assert!(
+        !dir.join(".openfox").join("review.html").exists(),
+        "export must not be written on coverage failure"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn show_success_sanitizes_stores_and_exports_with_other_chapter() {
+    let (dir, base, head) = make_repo();
+    let input = dir.join("agent.json");
+    // Valid KC ref line 2 + bogus ref line 999 (dropped by sanitize).
+    let extra = r##", { "file_path": "file.rs", "side": "additions", "start_line": 999, "end_line": 999 }"##;
+    fs::write(
+        &input,
+        agent_output(
+            &base,
+            &head,
+            r##"[{ "file_path": "file.rs", "old_start": 1 }]"##,
+            extra,
+        ),
+    )
+    .expect("agent output");
+    let out = run(&[
+        "--json",
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    assert_eq!(json["dropped_refs"], 1, "json: {json}");
+    assert_eq!(json["synthetic_other"], true, "json: {json}");
+    assert_eq!(json["chapters"], 2, "json: {json}");
+
+    let db = dir.join(".openfox").join("openfox.sqlite");
+    assert!(db.exists() && fs::metadata(&db).expect("db meta").len() > 0);
+    let html_path = dir.join(".openfox").join("review.html");
+    let html = fs::read_to_string(&html_path).expect("export html");
+    assert!(
+        html.contains("Other changes"),
+        "html missing synthetic chapter"
+    );
+    assert!(html.contains("CHANGED"), "html missing diff code");
+    // Literal \n in authored summary was unescaped to a real newline in
+    // the stored/exported chapter text (run-data JSON escapes it as \\n).
+    assert!(
+        html.contains("line1\\nline2 after unescape"),
+        "unescaped summary not found in export"
+    );
+
+    // Serve smoke: export run is live behind the loopback server.
+    let scope_key = json["scope_key"].as_str().expect("scope_key").to_owned();
+    let mut child = spawn_serve(&dir);
+    let url = read_url_line(&mut child);
+    let port = url
+        .trim()
+        .trim_end_matches('/')
+        .rsplit(':')
+        .next()
+        .expect("port in url")
+        .to_owned();
+    let page = http_get(&port, "/");
+    assert!(page.contains("200 OK"), "GET / response:\n{page}");
+    assert!(page.contains("Change line2"), "GET / missing chapter");
+    let patch = http_get(&port, &format!("/api/runs/{scope_key}/diff.patch"));
+    assert!(patch.contains("200 OK"), "diff.patch:\n{patch}");
+    assert!(
+        patch.contains("CHANGED"),
+        "diff.patch missing code:\n{patch}"
+    );
+    let bad = http_post(
+        &port,
+        &format!("/api/runs/{scope_key}/view-state"),
+        r#"{"checkedKeyChangeIds":["bogus-id"]}"#,
+    );
+    assert!(bad.contains("400"), "view-state bogus id must 400:\n{bad}");
+    child.kill().expect("kill serve");
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn spawn_serve(dir: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args([
+            "serve",
+            "--repo",
+            dir.to_str().expect("utf8 dir"),
+            "--port",
+            "0",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("serve spawns")
+}
+
+fn read_url_line(child: &mut Child) -> String {
+    let stdout = child.stdout.take().expect("serve stdout");
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("url line");
+    line
+}
+
+fn http_exchange(port: &str, request: &str) -> String {
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).expect("connect serve");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .expect("timeout");
+    stream.write_all(request.as_bytes()).expect("write request");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("read response");
+    response
+}
+
+fn http_get(port: &str, path: &str) -> String {
+    http_exchange(
+        port,
+        &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+    )
+}
+
+fn http_post(port: &str, path: &str, body: &str) -> String {
+    http_exchange(
+        port,
+        &format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+}
