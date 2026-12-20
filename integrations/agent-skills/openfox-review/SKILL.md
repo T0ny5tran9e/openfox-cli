@@ -30,7 +30,7 @@ plugin, or extension API.
 0. Confirm you are inside a git work tree: `git rev-parse --is-inside-work-tree` must
    print `true`. Otherwise fail closed (see Safety rules) and emit nothing. This is the
    only prerequisite: the skill is host-portable and emit-only, so the `openfox` CLI is
-   optional and is not required here.
+   optional and is not required here. When the downstream workflow will run `openfox prep`/`show` and the project has a launcher at `.tools/bin/openfox`, prefix those invocations with `PATH="$PWD/.tools/bin:$PATH"` (or invoke the launcher directly) so the project-pinned binary is used, not a global install; when no CLI runs downstream, this workflow makes no CLI requirement.
 1. Determine the base and head revisions from the caller-supplied context (for example a
    base ref/sha and a head ref/sha). If the caller gave explicit SHAs, preserve them exactly
    in `base_sha` and `head_sha`. Otherwise `base_sha`/`head_sha` are the full SHAs the
@@ -46,7 +46,7 @@ plugin, or extension API.
 3. Read the unified diff for those files, plus only the surrounding context needed for findings in each changed file (base-version reads follow the evidence-economy bound in Write findings: one targeted read per finding/region via `git show <base>:<path>`). Note each hunk's identity — `{file_path, old_start}`, where
    `old_start` is the number after `@@ -` in the hunk header (`0` for an added file) — and
    its line ranges on both sides, so findings and key-change refs anchor accurately. Do
-   not invent hunks.
+   not invent hunks. Before grouping, enumerate every hunk header mechanically — `grep "^=== File:" <prep-artifact>` when a prep artifact is in context, otherwise the `@@` hunk headers already read — and build the hunk_refs list from that enumeration (inspection only; counts and refs are still authored by you, not script-generated). Copy each `(file_path, old_start)` tuple verbatim, skip headers with no following hunks (binary/zero-hunk files), and never retype an oldStart value from memory.
 4. Skip binary files: list them in `files` if required by the caller context, but attach no
    findings to them.
 
@@ -69,7 +69,7 @@ plugin, or extension API.
   utility/formatting/config files whose hunks carry no feature behavior go to the
   authored support chapter with their `hunk_refs`, while utility code implementing part
   of a feature stays with that feature's chapter; never duplicate a file or hunk
-  across chapters. The Other/support rule covers docs, lockfiles,
+  across chapters. Files in the same module family implementing one concern — e.g. two sorting modules, or a schema and the enum it introduces — stay in ONE chapter unless a reviewer would decide them separately. The Other/support rule covers docs, lockfiles,
   generated noise, and ignore-filtered files only — feature hunks never dump into Other.
 - Exactly one chapter per changed file: every changed file belongs to exactly one chapter,
   listed in that chapter's `file_paths`; every non-ignored hunk appears in exactly one
@@ -79,7 +79,7 @@ plugin, or extension API.
   never author it). Added files DO have hunks (oldStart 0) and renamed-with-hunks files keep their real prep oldStart; both must be referenced
   like any other hunk.
 - Give each chapter a stable `id` (`chapter_001`, `chapter_002`, …), an action-phrase
-  `title` (at most 8 words), a `summary` of 2–4 sentences leading with the impact and
+  `title` (at most 8 words — words, not characters, no character cap), a `summary` of 2–4 sentences leading with the impact and
   linking causally to what the change enables or prevents — Bad: "Adds X, updates Y, and
   documents Z." (changelog list); Good: impact-first causal sentence; support/Other chapters follow the same rule:
   lead with what the support change enables or prevents, not a list of files touched (a fenced mermaid block after
@@ -95,7 +95,7 @@ plugin, or extension API.
   if a reviewer missed a problem in this chapter, not a guess that the code is buggy) with
   plain-English `risk_reasons`, and `finding_ids` referencing exactly the findings located
   in its files. Chapters have no `diagram` field: a diagram belongs only in
-  `summary.prologue.diagram` or as a fenced mermaid block inside a chapter `summary`. Risk rubric: score the chapter, not the whole change; highest applicable
+  `summary.prologue.diagram` or as a fenced mermaid block inside a chapter `summary`. Prefer `graph TD` for linear chains in the prologue (it fits the narrow side panel vertically); reserve `graph LR` for genuinely wide topologies. Risk rubric: score the chapter, not the whole change; highest applicable
   category wins; do not use file count or lines changed as the main signal. Medium includes
   business logic/validation/parsing/formatting affecting users, frontend behavior in
   important user flows, and non-destructive query/filter/sort changes. Low is only
@@ -181,6 +181,8 @@ a restatement of the chapter summary. Every finding carries all of:
 | `confidence` | number from 0 to 1 reflecting how certain the finding is |
 | `evidence` | array of quoted code or diff lines that prove the finding |
 
+Anchor confidence to evidence class: 0.9-1.0 only when you reproduced or executed a check of the failure; 0.7-0.85 when quoted-and-traced from the diff alone; below 0.7 is pattern-match without a shown failure — make it a key-change question, not a finding. At most one finding per review may be ≥0.95 unless each was reproduced (uniform 1.0 carries no information).
+
 Severity guidance:
 
 - `critical` — exploitable or data-loss class defects: authentication bypasses, unchecked
@@ -204,7 +206,7 @@ quotable. Evidence economy: the diff (prep dual columns when present) already
 gives addition-side content and line numbers; do not re-read added files to
 confirm them. Read base (old-side) files only when a finding needs old-side
 behavior the diff does not show (e.g. what the old code did with invalid input),
-one targeted read per finding/region, batched in parallel when several are needed — read the BASE version via `git show <base>:<path>` (the on-disk file is the head version).
+one targeted read per finding/region, batched in parallel when several are needed — read the BASE version via `git show <base>:<path>` (the on-disk file is the head version). Budget: at most one batched base read per finding that needs old-side behavior (at most 4 files total unless findings justify more); never read base versions of docs, gitignore, or lockfiles — their diff hunks already show everything.
 Pure judgment calls with no defect are key changes only, not
 findings. Do not file findings for style.
 
@@ -283,7 +285,7 @@ The emitted document itself still carries no Markdown fences:
 }
 ```
 
-Downstream `openfox show` applies the same `checked_clear` floor described above, and it
+Before emitting, self-check the draft shape: it must be one JSON object with `chapters`, `files`, `findings`, `quality` at top level (never nested inside `summary`). When a shell with python3 or node is available, run the same quiet load+assert gate on the written draft (at most two local repair rounds, feeding yourself the exact error); when no parser is available, verify the shape by inspection and proceed. Downstream `openfox show` applies the same `checked_clear` floor described above, and it
 validates the exported HTML structurally (leftover injection tokens, malformed run-data
 block, missing app mount, truncated document) — it exits non-zero naming every problem
 instead of writing a broken export. Do not start a server just to verify a review: if you
@@ -304,6 +306,7 @@ request identity.
 
 Re-read your draft against this checklist and fix every failure before output:
 
+- Apply only constraints stated in this workflow and enforced by `show` — titles are capped at 8 words (no character cap); do not invent stricter limits or extra validators. If a self-check you devised conflicts with this workflow, this workflow wins.
 - Valid JSON, one object, only the fields listed above, `schema_version` is `"2"`.
 - Prologue `outcome` is non-empty; `focus_areas` holds 1–5 entries with closed type and
   severity sets (not all-`info` when any chapter risk is `medium`/`high`); a diagram

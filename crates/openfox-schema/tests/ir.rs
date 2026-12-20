@@ -237,6 +237,26 @@ fn v1_unknown_risk_fails_closed() {
 }
 
 #[test]
+fn v1_nested_chapters_inside_summary_reports_shape_hint() {
+    let mut value: Value = serde_json::from_str(V1_MINIMAL).expect("v1 fixture parses as JSON");
+    let chapters = value
+        .as_object_mut()
+        .expect("object")
+        .remove("chapters")
+        .expect("v1 chapters present");
+    value["summary"]
+        .as_object_mut()
+        .expect("summary object")
+        .insert("chapters".to_owned(), chapters);
+    let doc = value.to_string();
+    let err = Review::parse(&doc).expect_err("nested v1 chapters rejected");
+    assert!(
+        err.to_string().contains("nested inside"),
+        "hint names the nesting mistake: {err}"
+    );
+}
+
+#[test]
 fn v2_unknown_enum_values_fail_closed() {
     let mut value = fixture_value();
     value["chapters"][0]["risk"] = Value::from("extreme");
@@ -306,6 +326,29 @@ fn unknown_schema_version_fails_closed() {
             found: "3".to_owned(),
             expected: "2".to_owned(),
         })
+    );
+}
+
+#[test]
+fn nested_chapters_inside_summary_reports_shape_hint() {
+    let mut value = fixture_value();
+    let chapters = value
+        .as_object_mut()
+        .expect("object")
+        .remove("chapters")
+        .expect("fixture chapters");
+    value["summary"]["chapters"] = chapters;
+    let err = parse_review(&value).expect_err("nested chapters must fail");
+    assert!(
+        err.to_string().contains("nested inside"),
+        "error must name the nesting mistake, got: {err}"
+    );
+    assert_eq!(
+        err,
+        SchemaError::MalformedJson(
+            "chapters/files/findings/quality nested inside `summary`; move them to the top level"
+                .to_owned()
+        )
     );
 }
 

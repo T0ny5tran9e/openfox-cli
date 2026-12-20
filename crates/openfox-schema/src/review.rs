@@ -338,6 +338,9 @@ impl Review {
         let peek: VersionPeek = serde_json::from_str(input).map_err(SchemaError::from_serde)?;
         match peek.schema_version.as_str() {
             SCHEMA_VERSION => {
+                if let Some(err) = Self::nested_summary_hint(input) {
+                    return Err(err);
+                }
                 let review: Self = serde_json::from_str(input).map_err(SchemaError::from_serde)?;
                 review.validate()?;
                 Ok(review)
@@ -350,10 +353,35 @@ impl Review {
         }
     }
 
+    /// Shape hint for the common authoring mistake of nesting
+    /// `chapters`/`files`/`findings`/`quality` inside `summary`.
+    /// Returns `None` for non-object or already-top-level documents so
+    /// downstream errors stay accurate. Checked in both version arms
+    /// after dispatch, so unsupported versions still report as such.
+    fn nested_summary_hint(input: &str) -> Option<SchemaError> {
+        let value: serde_json::Value = serde_json::from_str(input).ok()?;
+        if value.get("chapters").is_some() {
+            return None;
+        }
+        let summary = value.get("summary")?.as_object()?;
+        ["chapters", "files", "findings", "quality"]
+            .iter()
+            .any(|key| summary.contains_key(*key))
+            .then(|| {
+                SchemaError::MalformedJson(
+                    "chapters/files/findings/quality nested inside `summary`; move them to the top level"
+                        .to_owned(),
+                )
+            })
+    }
+
     /// Migrate a v1 document to v2. The v1 prologue prose is preserved as
     /// `prologue.outcome`; motivation, root cause, and diagram stay absent
     /// because a v1 document never asserted them.
     fn migrate_v1(input: &str) -> Result<Self, SchemaError> {
+        if let Some(err) = Self::nested_summary_hint(input) {
+            return Err(err);
+        }
         let v1: ReviewV1 = serde_json::from_str(input).map_err(SchemaError::from_serde)?;
         debug_assert_eq!(v1.schema_version, V1_SCHEMA_VERSION);
         let mut chapters = Vec::with_capacity(v1.chapters.len());
