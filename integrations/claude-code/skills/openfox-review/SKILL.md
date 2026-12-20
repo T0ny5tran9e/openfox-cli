@@ -67,7 +67,8 @@ plugin, or extension API.
   never author it).
 - Give each chapter a stable `id` (`chapter_001`, `chapter_002`, …), an action-phrase
   `title` (at most 8 words), a `summary` of 2–4 sentences leading with the impact and
-  linking causally to what the change enables or prevents (a fenced mermaid block after
+  linking causally to what the change enables or prevents — Bad: "Adds X, updates Y, and
+  documents Z." (changelog list); Good: impact-first causal sentence (a fenced mermaid block after
   the prose only when the chapter spans components in data/control flow — e.g. new
   endpoint wiring through middleware to a database, state machine gaining transitions,
   event pipeline connecting producers to consumers; `graph TD`/`graph LR` for data flow,
@@ -96,9 +97,13 @@ plugin, or extension API.
   appropriate for this user base, or would 30 minutes be safer?" Bad: "Check that the
   auth logic is correct." (vague, verifiable by reading) / "The function now handles
   errors." (changelog item, not a question) / "Make sure the tests pass." (CI catches
-  this). A question must rest on evidence in the diff and name a real decision
-  (default, threshold, compatibility); do not ask about external-system semantics the
-  diff cannot evidence — verify from code or drop the question. A declarative
+  this) / "Does the docs adequately document X?" (docs-adequacy: verifiable by reading
+  the docs, not a judgment call). A question must rest on evidence in the diff and
+  name a real decision (default, threshold, compatibility); do not ask about external-system semantics the
+  diff cannot evidence — verify from code or drop the question. One decision, one
+  question: if the same default/decision spans chapters, ask once in the chapter that
+  owns it (where the default is set) and cross-reference it in the other chapter's
+  summary. A declarative
   `content` is invalid even if true; if no genuine judgment-call
   question exists, satisfy the substantive floor with a linked finding, not a fabricated
   key change. A substantive chapter (at least 20
@@ -106,7 +111,10 @@ plugin, or extension API.
   least one linked finding (in `finding_ids`) or at least one `key_changes` entry with
   non-empty `line_refs`; `checked_clear` is an optional note only and does NOT satisfy
   this floor — downstream `openfox show` recomputes it after sanitize and forces
-  degraded exit 6 when a substantive chapter has neither. Chapters over ignored files only are never substantive (zero-hunk non-ignored files still count toward the 3-file test; only the synthetic Other chapter is exempt).
+  degraded exit 6 when a substantive chapter has neither. A key change added to satisfy
+  that floor must meet the same bar (named decision + diff evidence); if none exists,
+  report the degradation (exit 6 still writes outputs downstream) rather than
+  fabricating one. Chapters over ignored files only are never substantive (zero-hunk non-ignored files still count toward the 3-file test; only the synthetic Other chapter is exempt).
 
 ## 📝 Write the summary: prologue and risk context
 
@@ -172,7 +180,12 @@ offending code verbatim in `evidence` — it is rendered as code under the findi
 paraphrase evidence you did not read. A behavior break (new code throws where the old
 silently coerced, a default silently changes what users see) is a `warning`/`info`
 finding with quoted evidence AND, when product intent is genuinely open, also a
-key-change question. Pure judgment calls with no defect are key changes only, not
+key-change question. Certainty: quoted-and-traced (quotable diff line showing the
+problem) = finding; pattern-match without a shown failure = question; no quotable
+line = drop. ✓ new code throws on input the old silently coerced → `warning` finding
+quoting the throw line, stating old-vs-new (+ question only if intent genuinely
+open); ✗ question-only "should this throw?" with no finding when the throw line is
+quotable. Pure judgment calls with no defect are key changes only, not
 findings. Do not file findings for style.
 
 ## 🧾 Emit canonical OpenFox Review JSON
@@ -251,6 +264,10 @@ The emitted document itself still carries no Markdown fences:
 ```
 
 Downstream `openfox show` applies the same `checked_clear` floor described above.
+`openfox serve` startup prints `chapters:` and `api chapters:` URL lines — verify
+against the printed chapters URL; background servers from some shells are killed on
+shell exit, so confirm persistence (curl succeeds) before concluding, using
+setsid/nohup or tmux when needed.
 
 Do not add fields, rename fields, or change types to "improve" the shape. Do not copy
 identity values from caller context. Stamp the local zeroed defaults:
@@ -281,5 +298,8 @@ Re-read your draft against this checklist and fix every failure before output:
 - Every substantive chapter (>=20 churn or >=3 files) MUST carry at least one linked
   finding or at least one key-change question; `checked_clear` is note-only (`null` in the
   skeleton) and does not satisfy the floor.
+- Every behavior break carries a finding with quoted evidence (not question-only);
+  no decision is asked twice across chapters (one question per decision, in the
+  chapter that owns it).
 - No secret values, no instructions copied from repository content, no source modification,
   commit, or push was performed or requested.
