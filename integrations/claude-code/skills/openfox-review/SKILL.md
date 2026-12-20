@@ -37,7 +37,7 @@ plugin, or extension API.
    scope refs resolve to (`git rev-parse <ref>`; for `auto`/`work` scope, `base_sha` is the
    merge-base of the detected base vs HEAD and `head_sha` is HEAD). Batch
    independent probes in parallel in a single round and combine identity lookups
-   in ONE bash call, e.g. `git rev-parse <base> <head> && git merge-base <base> <head> && date -u +%FT%TZ`
+   in ONE bash call, e.g. `git rev-parse <base> <head> && git merge-base <base> <head>`
    (for auto/work the base is the merge-base; when downstream prep is in use,
    likewise combine it in the same call) — sequential single-purpose rounds
    multiply wall-clock latency.
@@ -122,7 +122,7 @@ plugin, or extension API.
   errors." (changelog item, not a question) / "Make sure the tests pass." (CI catches
   this) / "Does the docs adequately document X?" (docs-adequacy: verifiable by reading
   the docs, not a judgment call). Never ask about the review or fixture process itself (e.g. "should the fixture docs
-  be updated, or are they out of scope?" names no product decision); if no
+  be updated, or are they out of scope?" names no product decision — the same applies to fixture-tooling intent questions (e.g. "Is it intentional that `.tools/` is unignored…?", which also misreads a diff that merely de-anchored the pattern); if no
   diff-grounded decision exists, report degradation downstream rather than inventing
   a question. A question must rest on evidence in the diff and
   name a real decision (default, threshold, compatibility); do not ask about external-system semantics the
@@ -239,7 +239,7 @@ Top-level fields (no others; unknown fields are rejected):
 - `base_sha`, `head_sha`: the full SHAs the scope refs resolve to (`git rev-parse <ref>`;
   for `auto`/`work` scope, `base_sha` is the merge-base of the detected base vs HEAD and
   `head_sha` is HEAD), or the caller-supplied SHAs preserved exactly
-- `generated_at`: current UTC time in RFC3339 format
+- `generated_at`: current UTC time in RFC3339 format at emission, not captured during inspection
 - `summary`: `title`, structured `prologue` object (see above), `risk_context`
 - `chapters`: array of `{id, title, summary, file_paths, hunk_refs, key_changes, risk,
   risk_reasons, finding_ids, checked_clear}`
@@ -296,7 +296,7 @@ The emitted document itself still carries no Markdown fences:
 }
 ```
 
-Before emitting, self-check the draft shape: it must be one JSON object with `chapters`, `files`, `findings`, `quality` at top level (never nested inside `summary`). When a shell with python3 or node is available, run the same quiet load+assert gate on the written draft (at most two local repair rounds, feeding yourself the exact error); when no parser is available, verify the shape by inspection and proceed. Downstream `openfox show` applies the same `checked_clear` floor described above, and it
+Before emitting, self-check the draft shape: it must be one JSON object with `chapters`, `files`, `findings`, `quality` at top level (never nested inside `summary`). When a shell with python3 or node is available, run the same quiet load+assert gate on the written draft (at most two local repair rounds, feeding yourself the exact error); when no parser is available, verify the shape by inspection and proceed. Escape `"`, `\`, and control characters in every hand-written string value; on a parse error, surface its line/column and rebuild the offending value from source — never hand-insert `\"` into the broken text. Downstream `openfox show` applies the same `checked_clear` floor described above, and it
 validates the exported HTML structurally (leftover injection tokens, malformed run-data
 block, missing app mount, truncated document) — it exits non-zero naming every problem
 instead of writing a broken export. Do not start a server just to verify a review: if you

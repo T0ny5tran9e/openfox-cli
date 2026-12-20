@@ -17,8 +17,8 @@ self-contained; no external doc is required): `repository` is
 `base_sha` and `head_sha` are the full SHAs the scope refs resolve to (`git rev-parse <ref>`;
 for `auto`/`work` scope, `base_sha` is the merge-base of the detected base vs HEAD and
 `head_sha` is HEAD). `review_id` is `review_` plus 16 hex characters of your choosing
-(deterministic from the scope is fine). `generated_at` is the current UTC time in RFC3339
-format.
+(deterministic from the scope is fine). `generated_at` is the current UTC time in
+RFC3339 format, stamped when you write the JSON in step 6 — not captured at prep time.
 
 Scope resolution (`openfox prep --scope`, repeated verbatim to `openfox show`):
 
@@ -118,7 +118,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    rejects drift). `base_sha`/`head_sha` for the JSON are the full SHAs those refs
    resolve to (`git rev-parse`). Combine the prep invocation with identity
    lookups in ONE bash call, e.g.
-   `openfox prep --scope <scope> && git rev-parse <base> <head> && git merge-base <base> <head> && date -u +%FT%TZ`
+   `openfox prep --scope <scope> && git rev-parse <base> <head> && git merge-base <base> <head>`
    (adapt refs to the resolved scope; for auto/work the base is the merge-base).
    Attach findings to no binary files. Before grouping, enumerate every hunk header mechanically (`grep "^=== File:" <artifact>`) and build the hunk_refs list from that enumeration — copy each `(file_path, old_start)` tuple verbatim; never retype an oldStart value from memory (a single misread tuple fails coverage at `show`); skip headers with no following hunks (binary/zero-hunk files keep the file_paths-only rule below).
 2. **Group hunks into chapters by causal relationship.** Chapters tell one story arc:
@@ -192,7 +192,11 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    not a judgment call). Never ask about the review or fixture process itself —
    e.g. "Should the fixture documentation be updated alongside feature code, or are
    these files out of scope?" names no product decision, and inventing it to satisfy
-   the floor is exactly the fabrication banned above; report degradation instead.
+   the floor is exactly the fabrication banned above; report degradation instead. The
+   same applies to fixture-tooling intent questions (e.g. "Is it intentional that
+   `.tools/` is unignored while `.omo/` is newly ignored?") — mechanics of the review
+   area itself, not a product decision (and check the premise: `.tools/` remained
+   ignored; only its anchoring changed).
    A question must rest on evidence in the diff and name a real decision (default,
    threshold, compatibility); do not ask about external-system semantics the diff
    cannot evidence — verify from code or drop the question. One decision, one question:
@@ -288,13 +292,15 @@ evidence (not question-only), and no decision is asked twice across chapters
    `.openfox/agent-output.json` in the project (create `.openfox/` if needed). For a scoped
    run, that file still holds exactly the one chapter for the named scope, with its files and
    findings. Do not emit the JSON to chat, and never use the chapter id
-   `chapter-other-changes` (reserved: `show` synthesizes that chapter). Before the first `show`, run a local parse-and-shape gate and fix locally (at most two repair rounds, feeding yourself the exact error): quietly load the file and assert `chapters`, `files`, `findings`, `quality` are top-level keys (never nested inside `summary`) — e.g. `python3 -c "import json; d=json.load(open('.openfox/agent-output.json')); assert all(k in d for k in ('chapters','files','findings','quality')), sorted(d)"` (no output on success; parse errors surface here, before any side effect). If no python3 is available, use the equivalent `node -e` load+assert; if no parser is available, say so and proceed to `show`. `show` remains the semantic validator; this gate only catches malformed/nested JSON before the side-effecting call. Then, from the
+   `chapter-other-changes` (reserved: `show` synthesizes that chapter). Before the first `show`, run a local parse-and-shape gate and fix locally (at most two repair rounds, feeding yourself the exact error): quietly load the file and assert `chapters`, `files`, `findings`, `quality` are top-level keys (never nested inside `summary`) — e.g. `python3 -c "import json; d=json.load(open('.openfox/agent-output.json')); assert all(k in d for k in ('chapters','files','findings','quality')), sorted(d)"` (no output on success; parse errors surface here, before any side effect). If no python3 is available, use the equivalent `node -e` load+assert; if no parser is available, say so and proceed to `show`. `show` remains the semantic validator; this gate only catches malformed/nested JSON before the side-effecting call. Escape `"`, `\`, and control characters in every string value you hand-write (inner quotes in quoted code are the classic break). If the gate reports a parse error, surface its line/column, fix the offending value at its source, and rewrite it — never hand-insert `\"` escapes into the broken file (at most two repair rounds, then report). Then, from the
    project root, run `openfox show .openfox/agent-output.json --scope <the exact step-1
    scope arguments>`. `show` recomputes the diff independently and hard-fails with exit 4
    (nothing stored, any prior export untouched) listing Missing/Extra/Duplicate hunks
    unless every non-ignored hunk is covered exactly once — fix `hunk_refs` from that list
    and re-run `show` (do not re-run prep; do not touch the tree). Key-change refs outside
-   their chapter's hunks are dropped silently (count reported in the output). On success
+   their chapter's hunks are dropped and named in the output (`dropped_ref_details`
+   carries chapter, file, side, range, reason, and valid ranges) — re-anchor from
+   those details and re-show. On success
    the run is stored in `.openfox/openfox.sqlite` and the single-file review is exported
    to `.openfox/review.html`; serve it any time with `openfox serve` for human review.
    Do NOT start a server just to verify: `show` already validates the exported HTML
@@ -312,7 +318,9 @@ evidence (not question-only), and no decision is asked twice across chapters
    must meet the same bar (named decision + diff evidence); if none exists,
    report the degradation rather than fabricating one (exit 6 still writes
    outputs). Report only the written paths, the show result,
-   and the verified URL in your reply.
+   and the verified URL in your reply. Copy every count you report (chapters,
+   findings per chapter, dropped refs) from the `show` outcome and the JSON
+   `finding_ids` lengths — never recount from memory.
 
 ## 🛡️ Safety rules
 

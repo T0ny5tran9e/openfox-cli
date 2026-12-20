@@ -107,6 +107,7 @@ test("loads as one offline file with chapters, findings, and diff", async ({
   ).toHaveText("3");
   await expect(page.locator("#runmeta")).toContainText("project");
   await expect(page.locator("#runmeta")).toContainText("3 files");
+  await expect(page.locator("#runmeta")).toContainText("review_browser1");
   await expect(page.locator("#sb-left")).toHaveText("NORMAL");
 
   // Overview route is the default visible section.

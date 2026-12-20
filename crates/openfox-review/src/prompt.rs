@@ -139,7 +139,7 @@ pub fn build_prompt(
          \"old_start\"} pair must name a listed file and that file's real hunk old_start \
          (0 is allowed for an added or renamed file); a dangling reference rejects the whole \
          review. \"key_changes\" are judgment questions for the reviewer, each with \"line_refs\" \
-         ([{\"file_path\", \"side\": \"additions\"|\"deletions\", \"start_line\", \"end_line\"}]). All line numbers are absolute file line numbers on the named side (additions = new-side numbers from the hunk headers; never positions counted inside a hunk).\n\
+         ([{\"file_path\", \"side\": \"additions\"|\"deletions\", \"start_line\", \"end_line\"}]). All line numbers are absolute file line numbers on the named side (additions = new-side numbers from the hunk headers; never positions counted inside a hunk). Escape double quotes and backslashes in string values; numbers must be finite; copy identity fields exactly as supplied, including generated_at.\n\
          - QUALITY FLOOR (disclosed, checked after generation): a substantive chapter (at \
          least 20 changed lines across its files, or at least 3 files) needs at least one \
          linked finding or at least one key-change question; \"checked_clear\" may record \
