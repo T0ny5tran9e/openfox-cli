@@ -12,6 +12,7 @@ node_modules/
 .omo/
 .ua/
 .sisyphus/
+.regression-loop/
 
 # ── OpenCode framework / regeneratable caches ────────────────
 .opencode/*
