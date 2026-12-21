@@ -59,7 +59,7 @@ enum Command {
     Chapter(Box<ChapterArgs>),
     /// Show the changed-file inventory for a diff (no agent).
     Diff(DiffArgs),
-    /// Render a review document to a single HTML file.
+    /// Render a review document to a single HTML or markdown file.
     Render(RenderArgs),
     /// Write the deterministic prep artifact for a diff scope (path only on stdout).
     Prep(PrepArgs),
@@ -166,9 +166,12 @@ struct RenderArgs {
     /// Path to a Review IR JSON document.
     #[arg(long)]
     input: PathBuf,
-    /// Output path for the single rendered HTML file. Required.
+    /// Output path for the single rendered file. Required.
     #[arg(long)]
     output: PathBuf,
+    /// Output format: html (default) or md (GitHub-flavored markdown).
+    #[arg(long, value_parser = ["html", "md"], default_value = "html")]
+    format: String,
     /// Explicit diff snapshot JSON (a `diff.json` sidecar) to embed.
     /// Takes precedence over the sibling sidecar and --project.
     #[arg(long)]
@@ -370,8 +373,8 @@ fn resolve_render_diff(
 }
 
 /// `render` flow: read `--input` (never stdin), parse as Review IR,
-/// resolve the diff (see [`resolve_render_diff`]), render via
-/// `render_with_diff` (no-diff when nothing resolvable), then write
+/// resolve the diff (see [`resolve_render_diff`]), render in the
+/// requested `--format` (no-diff when nothing resolvable), then write
 /// exactly the `--output` file. Unreadable file and parse failure are
 /// both exit 4 (see [`CliError::InputUnreadable`]); credential-shaped
 /// IR is a security refusal (exit 9, matched secret never echoed); an
@@ -382,6 +385,7 @@ fn resolve_render_diff(
 fn run_render(
     input: &Path,
     output: &Path,
+    format: &str,
     diff: Option<&Path>,
     project: Option<&Path>,
 ) -> Result<openfox_schema::QualityReport, CliError> {
@@ -391,15 +395,26 @@ fn run_render(
     })?;
     let review = openfox_schema::Review::parse(&text)?;
     let snapshot = resolve_render_diff(&review, input, diff, project)?;
-    let html = openfox_render::render_with_diff(&review, snapshot.as_ref(), None).map_err(
-        |err| match err {
-            openfox_render::RenderError::CredentialLike { .. } => {
-                CliError::SecurityRefusal(err.to_string())
-            }
-            other => CliError::General(other.to_string()),
-        },
-    )?;
-    fs::write(output, html).map_err(|err| {
+    let rendered = if format == "md" {
+        openfox_render::render_md_with_diff(&review, snapshot.as_ref()).map_err(
+            |err| match err {
+                openfox_render::RenderError::CredentialLike { .. } => {
+                    CliError::SecurityRefusal(err.to_string())
+                }
+                other => CliError::General(other.to_string()),
+            },
+        )?
+    } else {
+        openfox_render::render_with_diff(&review, snapshot.as_ref(), None).map_err(
+            |err| match err {
+                openfox_render::RenderError::CredentialLike { .. } => {
+                    CliError::SecurityRefusal(err.to_string())
+                }
+                other => CliError::General(other.to_string()),
+            },
+        )?
+    };
+    fs::write(output, rendered).map_err(|err| {
         CliError::General(format!(
             "failed to write rendered output '{}': {err}",
             output.display()
@@ -504,6 +519,7 @@ async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
             let quality = run_render(
                 &args.input,
                 &args.output,
+                &args.format,
                 args.diff.as_deref(),
                 args.project.as_deref(),
             )?;

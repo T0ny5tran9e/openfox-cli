@@ -168,6 +168,53 @@ fn render_valid_fixture_writes_one_html_file_and_exits_zero() {
 }
 
 #[test]
+fn render_format_md_writes_one_markdown_file_and_exits_zero() {
+    let fixture = valid_review_fixture();
+    let rendered = temp_output("valid.md");
+    let output = run(&[
+        "render",
+        "--input",
+        fixture.to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+        "--format",
+        "md",
+        "--json",
+    ]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_no_panic(&output);
+
+    let md = fs::read_to_string(&rendered).expect("rendered file exists");
+    assert!(md.starts_with("---\ntitle: \"Review summary\"\nreview_id: review_2873449c0ed7dde9\n"));
+    assert!(md.contains("# Review summary\n"));
+    assert!(md.contains("### 1. Data model changes"));
+    assert!(md.contains("### Potential invalid state"));
+    assert!(md.contains("> [!WARNING]"));
+    assert!(!md.contains("<!DOCTYPE html>"));
+    assert!(!md.contains("@@OVERVIEW@@"));
+    let _ = fs::remove_file(&rendered);
+}
+
+#[test]
+fn render_unknown_format_exits_two() {
+    let fixture = valid_review_fixture();
+    let rendered = temp_output("bad-format.md");
+    let output = run(&[
+        "render",
+        "--input",
+        fixture.to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+        "--format",
+        "pdf",
+    ]);
+    assert_eq!(code(&output), 2, "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "", "usage errors never pollute stdout");
+    assert!(!rendered.exists(), "rejected format writes no output file");
+    assert_no_panic(&output);
+}
+
+#[test]
 fn render_credential_shaped_input_exits_nine_and_writes_nothing() {
     const SECRET: &str = "ghp_1234567890abcdefghij";
     let fixture_text = fs::read_to_string(valid_review_fixture()).expect("fixture readable");

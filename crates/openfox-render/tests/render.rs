@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use openfox_diff::{ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind};
 use openfox_render::{
-    FileContents, RenderError, RenderViewState, render, render_with_diff,
-    render_with_diff_and_contents, validate_html_document,
+    FileContents, RenderError, RenderViewState, render, render_md, render_md_with_diff,
+    render_with_diff, render_with_diff_and_contents, validate_html_document,
 };
 use openfox_schema::{
     Chapter, Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FocusArea,
@@ -1421,4 +1421,103 @@ fn rendered_document_has_no_new_html_conform_findings() {
              update the documented allowlist deliberately"
         );
     }
+}
+
+#[test]
+fn markdown_renders_frontmatter_overview_chapters_findings_and_files() {
+    let md = render_md(&fixture()).expect("fixture renders markdown");
+
+    assert!(md.starts_with("---\ntitle: \"Review summary\"\nreview_id: review_test123\n"));
+    assert!(md.contains("repository: example/project\n"));
+    assert!(md.contains("totals:\n  files: 3\n  chapters: 2\n"));
+    assert_eq!(
+        md.matches("\n# ").count() + usize::from(md.starts_with("# ")),
+        1
+    );
+    assert!(md.contains("# Review summary\n"));
+    for token in [
+        "@@TITLE@@",
+        "@@TOC@@",
+        "@@OVERVIEW@@",
+        "@@CHAPTERS@@",
+        "@@FINDINGS@@",
+        "@@FILES@@",
+        "@@RAW_DIFF@@",
+    ] {
+        assert!(!md.contains(token), "unfilled token {token}");
+    }
+
+    assert!(md.contains("What changed and why"));
+    assert!(md.contains("Users lose data when the cache goes stale"));
+    assert!(md.contains("The cache was not invalidated on write"));
+    assert!(md.contains("- **Pill styling** — Adds **risk pills** to chapters"));
+    assert!(md.contains("- **Check auth paths** (critical, security)"));
+    assert!(md.contains("```mermaid\ngraph TD\n    accTitle: Overview diagram\n"));
+    assert!(md.contains("**medium** — Touches three modules"));
+
+    assert!(md.contains("### 1. Data model changes"));
+    assert!(md.contains("- [ ] Is ordering preserved? — `src/model.rs`:2 (additions)"));
+    assert!(md.contains("- Data loss if migration fails"));
+    assert!(md.contains("> [!TIP]\n> Checked clear: Checked callers; no issues found"));
+
+    assert!(md.contains("### Potential invalid state"));
+    assert!(md.contains("> [!WARNING]\n> severity: warning · `src/model.rs`:10–12 · confidence 90% · id: `finding_1`"));
+    assert!(md.contains(
+        "<details>\n<summary>Evidence</summary>\n\n```rust\nevidence line\n```\n\n</details>"
+    ));
+
+    assert!(md.contains("| File | Status | + | − |\n| :--- | :--- | ---: | ---: |"));
+    assert!(md.contains("[`src/model.rs`](#srcmodelrs)"));
+    assert!(md.contains("_No patch available (IR-only render)._"));
+    assert!(!md.contains("renderedHtml"));
+    assert!(md.ends_with('\n') && !md.ends_with("\n\n"));
+}
+
+#[test]
+fn markdown_with_diff_embeds_each_patch_once_with_rename_and_binary_notes() {
+    let md = render_md_with_diff(&fixture(), Some(&diff_fixture()))
+        .expect("fixture renders markdown with diff");
+
+    assert_eq!(
+        md.matches("diff --git a/src/old_model.rs b/src/model.rs")
+            .count(),
+        1
+    );
+    assert!(md.contains("```diff\ndiff --git a/src/old_model.rs b/src/model.rs"));
+    assert!(md.contains("renamed · +1 −1 · renamed from `src/old_model.rs`"));
+    assert!(md.contains("-    old_code();"));
+    assert!(md.contains("+    new_code();"));
+    assert!(md.contains("_Binary file — no patch._"));
+}
+
+#[test]
+fn markdown_summary_mermaid_gains_accessibility_and_loses_init_directive() {
+    let mut review = fixture();
+    review.chapters[0].summary =
+        "Intro.\n\n```mermaid\n%%{init: {'theme':'dark'}}%%\ngraph TD\n    A-->B\n```".to_owned();
+    let md = render_md(&review).expect("renders markdown");
+    assert!(md.contains("Intro."));
+    assert!(md.contains("accTitle: Chapter 1 diagram"));
+    assert!(md.contains("accDescr: Diagram for chapter 1: Data model changes"));
+    assert!(!md.contains("%%{init}"));
+    assert_eq!(md.matches("```mermaid").count(), 2);
+}
+
+#[test]
+fn markdown_credential_shaped_strings_are_refused_without_echoing_them() {
+    let mut review = fixture();
+    review.findings[0].body = "token ghp_1234567890abcdefghij here".to_owned();
+    let err = render_md(&review).expect_err("credential-shaped IR must be refused");
+    assert!(matches!(err, RenderError::CredentialLike { .. }));
+    assert!(!err.to_string().contains("ghp_1234567890abcdefghij"));
+}
+
+#[test]
+fn markdown_title_is_yaml_quoted_and_token_like_text_is_not_rescanned() {
+    let mut review = fixture();
+    review.summary.title = "T: @@OVERVIEW@@".to_owned();
+    let md = render_md(&review).expect("renders markdown");
+    assert!(md.contains("title: \"T: @@OVERVIEW@@\"\n"));
+    assert!(md.contains("# T: @@OVERVIEW@@\n"));
+    assert!(md.contains("### Why"));
 }

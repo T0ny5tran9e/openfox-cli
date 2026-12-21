@@ -59,7 +59,7 @@ Mode A in-session execution is operator-verified; its machine validation is `ope
 | `openfox chapter --id x` | Generate one chapter by its stable ID |
 | `openfox review` | Diff to validated Review IR JSON on stdout, or to `--output <path>` plus a sibling `diff.json` |
 | `openfox diff --project --base --head --json` | Print the diff inventory as JSON, no agent call |
-| `openfox render --input .openfox/review.json --output .openfox/review.html` | Render one offline HTML file, embedding the diff when resolvable via `--diff`, a sibling `diff.json`, or `--project` |
+| `openfox render --input .openfox/review.json --output .openfox/review.html` | Render one offline HTML file (or `--format md` for GitHub-flavored markdown), embedding the diff when resolvable via `--diff`, a sibling `diff.json`, or `--project` |
 | `openfox feedback inspect` | Show what a feedback file targets |
 | `openfox feedback validate` | Check schema, generation, and head SHA |
 | `openfox doctor` | Report local readiness, install nothing |

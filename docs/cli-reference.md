@@ -98,22 +98,24 @@ openfox diff --project ./p --base main --head HEAD
 
 ## 🎨 `openfox render`
 
-Renders a validated review document to one offline HTML file.
+Renders a validated review document to one offline HTML file, or — with `--format md` — to a GitHub-flavored markdown file built from the same run-data document (frontmatter, overview, chapters, findings, files table, and one `diff` block per file; see `docs/md-export-experiment.md`).
 
 ```bash
 openfox render --input .openfox/review.json --output .openfox/review.html
 openfox render --input .openfox/review.json --output .openfox/review.html --diff .openfox/diff.json
 openfox render --input .openfox/review.json --output .openfox/review.html --project ./p
+openfox render --input .openfox/review.json --output .openfox/review.md --format md
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--input <path>` | Review IR JSON to render. Required |
-| `--output <path>` | HTML destination. Required |
+| `--output <path>` | Destination file (HTML or markdown, per `--format`). Required |
+| `--format <html\|md>` | Output format. Default: `html` |
 | `--diff <path>` | Explicit diff snapshot JSON (a `diff.json` sidecar) to embed. Takes precedence over the sibling sidecar and `--project`. Read, parse, or SHA mismatch failures are exit `5` |
 | `--project <path>` | Repository worktree to re-acquire the diff from, by the review base and head SHAs, when no diff file resolves. Alias: `--repo` |
 
-- The output file is self-contained: CSS, JavaScript, and assets are inlined, and the page makes no network calls.
+- The HTML output file is self-contained: CSS, JavaScript, and assets are inlined, and the page makes no network calls. The markdown output is a single plain-text file with no external references.
 - Credential-shaped input is refused before any bytes are written (exit `9`).
 - Rendering an invalid document fails validation (exit `4`) and writes nothing.
 - Diff resolution order is `--diff`, then a sibling `diff.json` next to `--input` whose base and head SHAs match the review, then `--project` re-acquisition by the review SHAs, then no diff. A corrupt, stale, or mismatched sibling sidecar falls through silently, a failed `--project` re-acquisition falls through to a no-diff render, and only an explicit `--diff` failure is an error (exit `5`). The resolved diff, when any, is embedded in the HTML and is the source of truth; the sidecar is only a cache.

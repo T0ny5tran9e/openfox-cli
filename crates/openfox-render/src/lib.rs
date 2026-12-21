@@ -42,6 +42,11 @@
 //! [`RenderError::CredentialLike`] without emitting a document and
 //! without echoing the matched value.
 
+//! The markdown renderer (`md` module, `assets/review-template.md`)
+//! consumes the same run-data document and applies the same
+//! credential refusal, so HTML and MD exports cannot disagree on
+//! content.
+
 use std::collections::BTreeMap;
 
 use openfox_diff::DiffSnapshot;
@@ -52,6 +57,7 @@ mod credentials;
 mod diff_html;
 mod escaping;
 mod html_check;
+mod md;
 mod run_data;
 
 pub use html_check::validate_html_document;
@@ -60,6 +66,7 @@ use credentials::credential_pattern;
 use escaping::{escape_html, neutralize_json, sha256_base64};
 
 const TEMPLATE: &str = include_str!("../assets/review-template.html");
+const MD_TEMPLATE: &str = include_str!("../assets/review-template.md");
 const FEEDBACK_SCRIPT: &str = include_str!("../assets/feedback.js");
 /// Vendored mermaid bundle (mermaid 11.15.0, MIT — see
 /// `assets/mermaid-LICENSE.txt`). It assigns `globalThis.mermaid`, so
@@ -125,6 +132,47 @@ pub fn render(review: &Review) -> Result<String, RenderError> {
     render_with_diff(review, None, None)
 }
 
+/// Render `review` as a GitHub-flavored markdown document (IR only).
+/// Consumes the same run-data document as the HTML renderer; see
+/// [`render_md_with_diff_and_contents`].
+pub fn render_md(review: &Review) -> Result<String, RenderError> {
+    render_md_with_diff(review, None)
+}
+
+/// Render `review` as markdown with an optional diff snapshot (patch
+/// text feeds the Raw diff section; without one, files fall back to
+/// the IR inventory with no patch text).
+pub fn render_md_with_diff(
+    review: &Review,
+    diff: Option<&DiffSnapshot>,
+) -> Result<String, RenderError> {
+    render_md_with_diff_and_contents(review, diff, None, None)
+}
+
+/// Render `review` as markdown with optional diff snapshot, per-file
+/// contents, and reviewer view state. The contents/view-state inputs
+/// are accepted for signature parity with the HTML renderer (they
+/// shape run-data totals identically); the markdown document itself
+/// does not render chapter file views or view state.
+pub fn render_md_with_diff_and_contents(
+    review: &Review,
+    diff: Option<&DiffSnapshot>,
+    contents: Option<&BTreeMap<String, FileContents>>,
+    view_state: Option<&RenderViewState>,
+) -> Result<String, RenderError> {
+    let run_data = run_data::build(review, diff, contents, view_state)?;
+    check_credentials(&run_data)?;
+    md::render_markdown(&run_data, MD_TEMPLATE)
+}
+
+fn check_credentials(run_data: &serde_json::Value) -> Result<(), RenderError> {
+    let json = serde_json::to_string(run_data)?;
+    if let Some(pattern) = credential_pattern(&json) {
+        return Err(RenderError::CredentialLike { pattern });
+    }
+    Ok(())
+}
+
 /// Render `review` with an optional diff snapshot and generation.
 ///
 /// The snapshot feeds the run-data `files[]` entries (patch text and
@@ -163,10 +211,8 @@ pub fn render_with_diff_and_contents(
     view_state: Option<&RenderViewState>,
 ) -> Result<String, RenderError> {
     let run_data = run_data::build(review, diff, contents, view_state)?;
+    check_credentials(&run_data)?;
     let json = serde_json::to_string(&run_data)?;
-    if let Some(pattern) = credential_pattern(&json) {
-        return Err(RenderError::CredentialLike { pattern });
-    }
     let include_mermaid = review.summary.prologue.diagram.is_some()
         || review
             .chapters
@@ -228,10 +274,7 @@ pub fn run_data_value(
     view_state: Option<&RenderViewState>,
 ) -> Result<serde_json::Value, RenderError> {
     let run_data = run_data::build(review, diff, contents, view_state)?;
-    let json = serde_json::to_string(&run_data)?;
-    if let Some(pattern) = credential_pattern(&json) {
-        return Err(RenderError::CredentialLike { pattern });
-    }
+    check_credentials(&run_data)?;
     Ok(run_data)
 }
 
