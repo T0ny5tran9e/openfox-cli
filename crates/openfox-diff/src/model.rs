@@ -188,7 +188,7 @@ impl DiffSnapshot {
 }
 
 /// Whether one path is exempt from the substantive quality floor
-/// (docs-only/support chapters): case-insensitive `.md` / `.markdown` /
+/// (docs-only/support segments): case-insensitive `.md` / `.markdown` /
 /// `.rst` / `.adoc`, `LICENSE*` / `CHANGELOG*` basename prefixes, or
 /// `.gitignore` / `.gitattributes` / `.editorconfig`. Everything else is
 /// not exempt — semantic config (`.toml`, `.yaml`, `.json`, ...),
@@ -219,12 +219,12 @@ pub fn is_floor_exempt_path(path: &str) -> bool {
     }
 }
 
-/// Whether a chapter is floor-exempt: at least one resolved non-ignored
+/// Whether a segment is floor-exempt: at least one resolved non-ignored
 /// snapshot file, every such file exempt per [`is_floor_exempt_path`],
 /// and no unknown paths. An empty resolved set is not exempt (guards a
 /// vacuous `.all()` over no files).
 #[must_use]
-pub fn chapter_floor_exempt<'a>(
+pub fn segment_floor_exempt<'a>(
     file_paths: impl IntoIterator<Item = &'a str>,
     by_path: &BTreeMap<&str, &ChangedFile>,
 ) -> bool {
@@ -311,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn chapter_wrapper_guards() {
+    fn segment_wrapper_guards() {
         let docs = file("README.md", false);
         let code = file("src/main.rs", false);
         let ignored_lock = file("Cargo.lock", true);
@@ -323,14 +323,14 @@ mod tests {
         .into_iter()
         .collect();
 
-        assert!(chapter_floor_exempt(["README.md"], &by_path));
-        assert!(chapter_floor_exempt(["README.md", "Cargo.lock"], &by_path));
-        assert!(!chapter_floor_exempt(
+        assert!(segment_floor_exempt(["README.md"], &by_path));
+        assert!(segment_floor_exempt(["README.md", "Cargo.lock"], &by_path));
+        assert!(!segment_floor_exempt(
             ["README.md", "src/main.rs"],
             &by_path
         ));
-        assert!(!chapter_floor_exempt(["README.md", "ghost.md"], &by_path));
-        assert!(!chapter_floor_exempt(Vec::<&str>::new(), &by_path));
-        assert!(!chapter_floor_exempt(["Cargo.lock"], &by_path));
+        assert!(!segment_floor_exempt(["README.md", "ghost.md"], &by_path));
+        assert!(!segment_floor_exempt(Vec::<&str>::new(), &by_path));
+        assert!(!segment_floor_exempt(["Cargo.lock"], &by_path));
     }
 }

@@ -86,8 +86,8 @@ pub fn resolve_ref(repo: &Path, reference: &str) -> Result<String, DiffError> {
     Ok(sha)
 }
 
-/// Maximum bytes captured from one `git diff` invocation: the Stage
-/// `maxBuffer: 50 * 1024 * 1024` equivalent. Output beyond the cap is a
+/// Maximum bytes captured from one `git diff` invocation
+/// (50 * 1024 * 1024). Output beyond the cap is a
 /// [`DiffError::GitFailed`], never a silently truncated snapshot.
 const MAX_DIFF_OUTPUT_BYTES: usize = 50 * 1024 * 1024;
 
@@ -207,7 +207,7 @@ pub(crate) fn merge_base(repo: &Path, left: &str, right: &str) -> Result<String,
     Ok(sha)
 }
 
-/// Default-base detection (Stage `detectBaseRef`): the first of
+/// Default-base detection: the first of
 /// `origin/HEAD`, `main`, `master`, `origin/main`, `origin/master` that
 /// verifies via `git rev-parse --verify <ref>^{commit}`.
 pub(crate) fn detect_base_ref(repo: &Path) -> Result<String, DiffError> {
@@ -233,8 +233,7 @@ pub(crate) fn detect_base_ref(repo: &Path) -> Result<String, DiffError> {
     })
 }
 
-/// Whether `git status --porcelain` reports any change (Stage
-/// `hasUncommittedChanges`).
+/// Whether `git status --porcelain` reports any change.
 pub(crate) fn has_uncommitted_changes(repo: &Path) -> Result<bool, DiffError> {
     if !repo.is_dir() {
         return Err(invalid_repo(repo));
@@ -301,8 +300,7 @@ pub(crate) fn untracked_patch(repo: &Path, file: &str) -> Result<Vec<u8>, DiffEr
     }
 }
 
-/// `git log --oneline <merge_base>..<head>`, trimmed (Stage
-/// `getCommitMessages`).
+/// `git log --oneline <merge_base>..<head>`, trimmed.
 pub(crate) fn log_oneline(
     repo: &Path,
     merge_base_sha: &str,

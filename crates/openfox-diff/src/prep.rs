@@ -1,14 +1,13 @@
 //! Deterministic prep artifact (Wave-1 Track B): the canonical single
 //! text format consumed by the Mode A agent and the Mode B provider.
-//! Section order and hunk rendering port openfox `prep.ts` and
-//! `format-diff.ts`; paths keep snapshot (Git) order and are never
+//! Section order and hunk rendering follow the canonical prep format;
+//! paths keep snapshot (Git) order and are never
 //! re-sorted, so determinism comes from Git itself.
 //!
-//! Three deliberate deviations from Stage, all documented at their sites:
-//! ignored files get their own inventory section (Stage omits them),
-//! binary files get a `[binary]` marker (Stage emits nothing for them
-//! because its parser yields no hunks), and per-file headers carry
-//! `+A/-D` counts (Stage headers carry no counts).
+//! Design notes, all documented at their sites: ignored files get
+//! their own inventory section, binary files get a `[binary]` marker
+//! (their parser yields no hunks), and per-file headers carry
+//! `+A/-D` counts.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -28,7 +27,7 @@ fn decimal_digits(value: u32) -> usize {
     digits
 }
 
-/// Column width for one hunk, per Stage `formatHunkDiffWithLineNumbers`:
+/// Column width for one hunk:
 /// the wider of the two side ends (`start + count - 1`, with a zero count
 /// ending at its start), at least one digit.
 fn column_width(hunk: &Hunk) -> usize {
@@ -49,12 +48,11 @@ fn hunk_header(hunk: &Hunk) -> String {
 
 fn file_header(file: &ChangedFile, old_start: u32) -> String {
     format!(
-        "=== File: {} ({}) +{}/-{} | filePath: \"{}\", oldStart: {} ===",
+        "--- {} [{}] +{}/-{} | base line {} ---",
         file.path,
         file.status.as_str(),
         file.additions,
         file.deletions,
-        file.path,
         old_start
     )
 }
@@ -62,14 +60,14 @@ fn file_header(file: &ChangedFile, old_start: u32) -> String {
 fn format_hunk_block(file: &ChangedFile, hunk: &Hunk) -> String {
     let width = column_width(hunk);
     let mut out = format!(
-        "{}\n=== Hunk @{}: {} ===\n",
+        "{}\n--- hunk @{}: {} ---\n",
         file_header(file, hunk.old_start),
         hunk.old_start,
         hunk_header(hunk)
     );
     for (index, line) in hunk.lines.iter().enumerate() {
-        // `\ No newline at end of file` markers are dropped, as Stage
-        // drops them: the typed line already carries the flag, and the
+        // `\ No newline at end of file` markers are dropped: the typed
+        // line already carries the flag, and the
         // marker is not content.
         if index > 0 {
             out.push('\n');
@@ -94,16 +92,15 @@ fn format_hunk_block(file: &ChangedFile, hunk: &Hunk) -> String {
 ///
 /// Sections, in order:
 ///
-/// 1. `=== STATS ===` over *all* snapshot files (ignored included):
+/// 1. `=== INVENTORY ===` over *all* snapshot files (ignored included):
 ///    counts, +/- totals, and sorted-unique extensions
 ///    (`Stats: N files, +A/-D lines (ext1, ext2)`; the parenthesised list
 ///    is omitted when no file has an extension).
-/// 2. `=== COMMIT MESSAGES ===` plus `git log --oneline
+/// 2. `=== HISTORY ===` plus `git log --oneline
 ///    <merge_base>..<head>` (empty body when merge-base equals head).
 /// 3. `=== IGNORED FILES ===`, one path per line — omitted when empty.
-///    OpenFox deviation: the IR inventory must cover ignored files, where
-///    Stage's prep omits them entirely.
-/// 4. `=== HUNKS ===`: per non-ignored file with hunks, per hunk a file
+///    The IR inventory must cover ignored files, so they are listed here.
+/// 4. `=== PATCH ===`: per non-ignored file with hunks, per hunk a file
 ///    header, a hunk header, and dual-number lines
 ///    (`{old:>w} {new:>w} |{prefix}{content}`, missing side blank-padded).
 ///    Non-ignored binary files emit the file header (with `oldStart: 0`,
@@ -155,8 +152,8 @@ pub fn format_prep(
         git::log_oneline(repo, &scope.merge_base_sha, &scope.head_sha)?
     };
 
-    // Deviation: Stage's prep filters ignored files out with no trace, but
-    // OpenFox's IR inventory must cover them, so they are listed here.
+    // The IR inventory must cover ignored files, so they are listed here
+    // instead of being filtered out with no trace.
     let ignored_paths: Vec<&str> = files
         .iter()
         .filter(|file| file.ignored)
@@ -169,8 +166,8 @@ pub fn format_prep(
             continue;
         }
         if file.binary {
-            // Deviation: Stage emits nothing for binary files (no hunks);
-            // the marker keeps them visible in the canonical artifact.
+            // Binary files have no hunks; the marker keeps them visible in
+            // the canonical artifact.
             hunk_blocks.push(format!("{}\n[binary]", file_header(file, 0)));
             continue;
         }
@@ -181,10 +178,10 @@ pub fn format_prep(
     let formatted_hunks = hunk_blocks.join("\n\n");
 
     let mut sections: Vec<String> = vec![
-        "=== STATS ===".to_owned(),
+        "=== INVENTORY ===".to_owned(),
         stats_line,
         String::new(),
-        "=== COMMIT MESSAGES ===".to_owned(),
+        "=== HISTORY ===".to_owned(),
         commit_messages,
         String::new(),
     ];
@@ -193,7 +190,7 @@ pub fn format_prep(
         sections.extend(ignored_paths.iter().map(|path| (*path).to_owned()));
         sections.push(String::new());
     }
-    sections.push("=== HUNKS ===".to_owned());
+    sections.push("=== PATCH ===".to_owned());
     sections.push(formatted_hunks);
 
     let mut content = sections.join("\n");

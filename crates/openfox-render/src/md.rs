@@ -26,12 +26,12 @@ const TOKENS: &[&str] = &[
     "@@SCHEMA_VERSION@@",
     "@@QUALITY@@",
     "@@FILE_COUNT@@",
-    "@@CHAPTER_COUNT@@",
+    "@@SEGMENT_COUNT@@",
     "@@ADDITIONS@@",
     "@@DELETIONS@@",
     "@@TOC@@",
     "@@OVERVIEW@@",
-    "@@CHAPTERS@@",
+    "@@SEGMENTS@@",
     "@@FINDINGS@@",
     "@@FILES@@",
     "@@RAW_DIFF@@",
@@ -86,14 +86,14 @@ pub(crate) fn render_markdown(run_data: &Value, skeleton: &str) -> Result<String
         ("@@QUALITY@@", b.quality()),
         ("@@FILE_COUNT@@", b.total_u64("files", b.files().len())),
         (
-            "@@CHAPTER_COUNT@@",
-            b.total_u64("chapters", b.chapters().len()),
+            "@@SEGMENT_COUNT@@",
+            b.total_u64("segments", b.segments().len()),
         ),
         ("@@ADDITIONS@@", b.total_u64("additions", 0)),
         ("@@DELETIONS@@", b.total_u64("deletions", 0)),
         ("@@TOC@@", b.toc()),
         ("@@OVERVIEW@@", b.overview()),
-        ("@@CHAPTERS@@", b.chapters_md()),
+        ("@@SEGMENTS@@", b.segments_md()),
         ("@@FINDINGS@@", b.findings_md()),
         ("@@FILES@@", b.files_table()),
         ("@@RAW_DIFF@@", b.raw_diff()),
@@ -306,11 +306,11 @@ impl Slugger {
 #[derive(Default)]
 struct Anchors {
     overview: String,
-    chapters: String,
+    segments: String,
     findings: String,
     files: String,
     raw_diff: String,
-    chapter: Vec<String>,
+    segment: Vec<String>,
     file: Vec<String>,
     file_by_path: HashMap<String, String>,
 }
@@ -352,14 +352,14 @@ impl<'a> Builder<'a> {
         if p.get("complexity").is_some_and(|c| !c.is_null()) {
             slugger.slug("Complexity");
         }
-        anchors.chapters = slugger.slug("Chapters");
-        for c in get_arr(d, "chapters") {
+        anchors.segments = slugger.slug("Segments");
+        for c in get_arr(d, "segments") {
             let heading = format!(
                 "{}. {}",
                 get_u64(c, "number"),
                 single_line(get_str(c, "title"))
             );
-            anchors.chapter.push(slugger.slug(&heading));
+            anchors.segment.push(slugger.slug(&heading));
         }
         anchors.findings = slugger.slug("Findings");
         for f in get_arr(d, "findings") {
@@ -386,8 +386,8 @@ impl<'a> Builder<'a> {
         Self::arr(self.d, "files")
     }
 
-    fn chapters(&self) -> &[Value] {
-        Self::arr(self.d, "chapters")
+    fn segments(&self) -> &[Value] {
+        Self::arr(self.d, "segments")
     }
 
     fn findings(&self) -> &[Value] {
@@ -475,8 +475,8 @@ impl<'a> Builder<'a> {
             String::new(),
             format!("- [Overview](#{})", self.anchors.overview),
         ];
-        for (i, c) in self.chapters().iter().enumerate() {
-            let anchor = self.anchors.chapter.get(i).map_or("", String::as_str);
+        for (i, c) in self.segments().iter().enumerate() {
+            let anchor = self.anchors.segment.get(i).map_or("", String::as_str);
             lines.push(format!(
                 "- [{}. {}](#{})",
                 get_u64(c, "number"),
@@ -569,7 +569,7 @@ impl<'a> Builder<'a> {
         join_trimmed(out)
     }
 
-    fn chapter_file_row(&self, path: &str) -> String {
+    fn segment_file_row(&self, path: &str) -> String {
         let anchor = self
             .anchors
             .file_by_path
@@ -587,12 +587,12 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn chapters_md(&self) -> String {
-        if self.chapters().is_empty() {
-            return "_No chapters._".to_owned();
+    fn segments_md(&self) -> String {
+        if self.segments().is_empty() {
+            return "_No segments._".to_owned();
         }
         let mut blocks: Vec<String> = Vec::new();
-        for c in self.chapters() {
+        for c in self.segments() {
             let mut out: Vec<String> = Vec::new();
             out.push(format!(
                 "### {}. {}",
@@ -615,9 +615,9 @@ impl<'a> Builder<'a> {
             if !get_str(c, "summary").is_empty() {
                 let summary = enhance_mermaid_in_text(
                     get_str(c, "summary").trim_end(),
-                    &format!("Chapter {} diagram", get_u64(c, "number")),
+                    &format!("Segment {} diagram", get_u64(c, "number")),
                     &format!(
-                        "Diagram for chapter {}: {}",
+                        "Diagram for segment {}: {}",
                         get_u64(c, "number"),
                         get_str(c, "title")
                     ),
@@ -625,10 +625,10 @@ impl<'a> Builder<'a> {
                 out.push(summary);
                 out.push(String::new());
             }
-            if !get_str(c, "checkedClear").is_empty() {
+            if !get_str(c, "clearanceNote").is_empty() {
                 out.push(alert_block(
                     "TIP",
-                    &format!("Checked clear: {}", get_str(c, "checkedClear")),
+                    &format!("Clearance note: {}", get_str(c, "clearanceNote")),
                 ));
                 out.push(String::new());
             }
@@ -678,7 +678,7 @@ impl<'a> Builder<'a> {
                 out.push(String::new());
                 for path in files {
                     if let Some(path) = path.as_str() {
-                        out.push(self.chapter_file_row(path));
+                        out.push(self.segment_file_row(path));
                     }
                 }
                 out.push(String::new());

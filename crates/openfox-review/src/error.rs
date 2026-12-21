@@ -18,7 +18,7 @@ pub enum ReviewError {
     /// acquired diff (exit code 4 class). Covers both
     /// `openfox_schema::Review::parse` failures and post-validation
     /// against the diff snapshot: SHA or identity mismatch, missing
-    /// chapter coverage, empty summary fields, findings on unknown
+    /// segment coverage, empty summary fields, findings on unknown
     /// or binary files, and finding lines outside their hunks.
     /// No IR is emitted when this variant is returned.
     #[error("invalid model output: {reason}")]

@@ -3,42 +3,45 @@
 //!
 //! Shape (consumed by `assets/review-template.html`):
 //! `{run:{id,repoName,repoFull,totals}, repoName, prologue:{why,rootCause,
-//! what,diagram,diagramHtml,keyChanges,focusAreas,complexity},
-//! chapters:[{number,id,title,summary,mermaid,diagramHtml,riskLevel,
-//! riskReasons,additions,deletions,files,fileViews,checkedClear,
+//! what,diagram,diagramSource,keyChanges,focusAreas,complexity},
+//! segments:[{number,id,title,summary,mermaid,diagramSource,riskLevel,
+//! riskReasons,additions,deletions,files,segmentHtml,clearanceNote,
 //! keyChanges:[{content,lineRefs}]}], files:[{path,status,previousPath,
 //! binary,additions,deletions,patchIndex,patch,renderedHtml}],
 //! findings:[{id,severity,title,body,filePath,startLine,endLine,confidence,
-//! evidence}], review:{threads:[]}, viewState:{chapterIds,keyChangeIds,
+//! evidence}], review:{threads:[]}, viewerState:{segmentIds,keyChangeIds,
 //! filePaths}, ir:<raw Review IR>}`.
 //!
+//! `viewerState` is echoed for the serve API; in the static template
+//! segment/file marks are ephemeral and key-change checks restore from
+//! localStorage (`ofx:checks:`).
+//!
 //! With a diff snapshot, `files` comes from the snapshot (patch text and
-//! Pierre-style rendered HTML generated per file); chapter addition /
+//! Pierre-style rendered HTML generated per file); segment addition /
 //! deletion totals sum the snapshot files they contain. Without one,
 //! `files` falls back to the IR file inventory with empty patches.
 //!
-//! `chapters[].mermaid` is the first ```mermaid fenced block extracted
-//! from the chapter summary (the summary itself is emitted unchanged);
-//! `diagramHtml` is always `null` in this wave — the template renders
-//! mermaid source client-side. `chapters[].fileViews` carries one
-//! `{path,renderedHtml}` per chapter file in hunk-ref first-appearance
-//! order: with per-file contents, non-chapter hunks are applied to the
-//! old content (openfox `filter-files-for-chapter` intermediate
-//! reconstruction) and the intermediate is diffed against the new
-//! content; without contents, the snapshot file is filtered to the
-//! chapter's hunks (whole-file when the chapter has no hunk ref for it).
+//! `segments[].mermaid` is the first ```mermaid fenced block extracted
+//! from the segment summary (the summary itself is emitted unchanged);
+//! `diagramSource` is always `null` from this producer — the template renders
+//! mermaid source client-side; its pre-rendered-SVG branches only engage for
+//! externally supplied run-data. `segments[].segmentHtml` carries one
+//! `{path,renderedHtml}` per segment file in hunk-ref first-appearance
+//! order: with per-file contents, non-segment hunks are applied to the
+//! old content, the intermediate is diffed against the new content; without contents, the snapshot file is filtered to the
+//! segment's hunks (whole-file when the segment has no hunk ref for it).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use openfox_diff::{ChangedFile, DiffLine, DiffSnapshot, Hunk, LineKind};
-use openfox_schema::{Chapter, Review};
+use openfox_schema::{Review, Segment};
 use serde::Serialize;
 use serde_json::{Value, json};
 use similar::{DiffTag, TextDiff};
 
 use crate::diff_html;
-use crate::{FileContents, RenderViewState};
+use crate::{FileContents, RenderViewerState};
 
 fn ser<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
@@ -81,9 +84,9 @@ pub(crate) fn extract_mermaid(summary: &str) -> Option<String> {
     None
 }
 
-/// Chapter hunk-ref old-starts for one path.
-fn chapter_old_starts(chapter: &Chapter, path: &str) -> HashSet<u64> {
-    chapter
+/// Segment hunk-ref old-starts for one path.
+fn segment_old_starts(segment: &Segment, path: &str) -> HashSet<u64> {
+    segment
         .hunk_refs
         .iter()
         .filter(|reference| reference.file_path == path)
@@ -91,21 +94,21 @@ fn chapter_old_starts(chapter: &Chapter, path: &str) -> HashSet<u64> {
         .collect()
 }
 
-/// Apply `file`'s non-chapter hunks to `old` content bottom-up
+/// Apply `file`'s non-segment hunks to `old` content bottom-up
 /// (descending `old_start`), splicing at `old_start - 1` (or
 /// `old_start` when `old_count == 0`); `+` and context lines are kept,
-/// `-` lines dropped. Chapter hunks are excluded so the result is the
-/// base against which only this chapter's changes remain.
+/// `-` lines dropped. Segment hunks are excluded so the result is the
+/// base against which only this segment's changes remain.
 fn reconstruct_intermediate(
     old: &str,
     file: &ChangedFile,
-    chapter_starts: &HashSet<u64>,
+    segment_starts: &HashSet<u64>,
 ) -> Vec<String> {
     let mut lines: Vec<String> = old.lines().map(ToOwned::to_owned).collect();
     let mut hunks: Vec<&Hunk> = file
         .hunks
         .iter()
-        .filter(|hunk| !chapter_starts.contains(&u64::from(hunk.old_start)))
+        .filter(|hunk| !segment_starts.contains(&u64::from(hunk.old_start)))
         .collect();
     hunks.sort_by_key(|hunk| Reverse(hunk.old_start));
     for hunk in hunks {
@@ -229,13 +232,13 @@ fn as_u32(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-/// Rendered HTML for one chapter file view: intermediate reconstruction
+/// Rendered HTML for one segment file view: intermediate reconstruction
 /// when contents are available for a hunk-referenced path, otherwise
-/// the snapshot file filtered to the chapter's hunks (whole file when
-/// the chapter carries no hunk ref for the path).
+/// the snapshot file filtered to the segment's hunks (whole file when
+/// the segment carries no hunk ref for the path).
 fn file_view_html(
     path: &str,
-    chapter: &Chapter,
+    segment: &Segment,
     snapshot: Option<&DiffSnapshot>,
     contents: Option<&BTreeMap<String, FileContents>>,
 ) -> String {
@@ -248,7 +251,7 @@ fn file_view_html(
     if file.binary || file.hunks.is_empty() {
         return String::new();
     }
-    let starts = chapter_old_starts(chapter, path);
+    let starts = segment_old_starts(segment, path);
     if !starts.is_empty()
         && let Some(entry) = contents.and_then(|contents| contents.get(path))
     {
@@ -273,10 +276,10 @@ fn file_view_html(
     diff_html::rendered_html(&temp)
 }
 
-/// `chapters[].fileViews`: hunk-ref files in first-appearance order,
-/// then any remaining chapter files; empty without a snapshot.
+/// `segments[].segmentHtml`: hunk-ref files in first-appearance order,
+/// then any remaining segment files; empty without a snapshot.
 fn file_views(
-    chapter: &Chapter,
+    segment: &Segment,
     diff: Option<&DiffSnapshot>,
     contents: Option<&BTreeMap<String, FileContents>>,
 ) -> Vec<Value> {
@@ -285,12 +288,12 @@ fn file_views(
     }
     let mut seen: HashSet<&str> = HashSet::new();
     let mut paths: Vec<&str> = Vec::new();
-    for reference in &chapter.hunk_refs {
+    for reference in &segment.hunk_refs {
         if seen.insert(reference.file_path.as_str()) {
             paths.push(reference.file_path.as_str());
         }
     }
-    for path in &chapter.file_paths {
+    for path in &segment.file_paths {
         if seen.insert(path.as_str()) {
             paths.push(path.as_str());
         }
@@ -300,7 +303,7 @@ fn file_views(
         .map(|path| {
             json!({
                 "path": path,
-                "renderedHtml": file_view_html(path, chapter, diff, contents),
+                "renderedHtml": file_view_html(path, segment, diff, contents),
             })
         })
         .collect()
@@ -353,7 +356,7 @@ pub(crate) fn build(
     review: &Review,
     diff: Option<&DiffSnapshot>,
     contents: Option<&BTreeMap<String, FileContents>>,
-    view_state: Option<&RenderViewState>,
+    viewer_state: Option<&RenderViewerState>,
 ) -> Result<Value, serde_json::Error> {
     let files = files_json(review, diff);
     let mut totals_by_path: HashMap<&str, (u64, u64)> = HashMap::new();
@@ -369,31 +372,31 @@ pub(crate) fn build(
     }
 
     let prologue = &review.summary.prologue;
-    let chapters: Vec<Value> = review
-        .chapters
+    let segments: Vec<Value> = review
+        .segments
         .iter()
         .enumerate()
-        .map(|(index, chapter)| {
+        .map(|(index, segment)| {
             let (additions, deletions) =
-                chapter.file_paths.iter().fold((0u64, 0u64), |acc, path| {
+                segment.file_paths.iter().fold((0u64, 0u64), |acc, path| {
                     let (a, d) = totals_by_path.get(path.as_str()).copied().unwrap_or((0, 0));
                     (acc.0 + a, acc.1 + d)
                 });
             json!({
                 "number": index + 1,
-                "id": chapter.id,
-                "title": chapter.title,
-                "summary": chapter.summary,
-                "mermaid": extract_mermaid(&chapter.summary),
-                "diagramHtml": Value::Null,
-                "riskLevel": chapter.risk.as_ref().map(ser).unwrap_or(Value::Null),
-                "riskReasons": chapter.risk_reasons,
+                "id": segment.id,
+                "title": segment.title,
+                "summary": segment.summary,
+                "mermaid": extract_mermaid(&segment.summary),
+                "diagramSource": Value::Null,
+                "riskLevel": segment.risk.as_ref().map(ser).unwrap_or(Value::Null),
+                "riskReasons": segment.risk_reasons,
                 "additions": additions,
                 "deletions": deletions,
-                "files": chapter.file_paths,
-                "fileViews": file_views(chapter, diff, contents),
-                "checkedClear": chapter.checked_clear,
-                "keyChanges": chapter.key_changes.iter().map(|change| json!({
+                "files": segment.file_paths,
+                "segmentHtml": file_views(segment, diff, contents),
+                "clearanceNote": segment.clearance_note,
+                "keyChanges": segment.key_changes.iter().map(|change| json!({
                     "content": change.content,
                     "lineRefs": change.line_refs.iter().map(|line| json!({
                         "filePath": line.file_path,
@@ -424,14 +427,14 @@ pub(crate) fn build(
         })
         .collect();
 
-    let view_state_json = match view_state {
+    let viewer_state_json = match viewer_state {
         Some(state) => json!({
-            "chapterIds": state.chapter_ids,
+            "segmentIds": state.segment_ids,
             "keyChangeIds": state.key_change_ids,
             "filePaths": state.file_paths,
         }),
         None => json!({
-            "chapterIds": [],
+            "segmentIds": [],
             "keyChangeIds": [],
             "filePaths": [],
         }),
@@ -446,7 +449,7 @@ pub(crate) fn build(
                 "additions": total_additions,
                 "deletions": total_deletions,
                 "files": files.len(),
-                "chapters": review.chapters.len(),
+                "segments": review.segments.len(),
             },
         },
         "repoName": review.repository.name,
@@ -455,7 +458,7 @@ pub(crate) fn build(
             "rootCause": prologue.root_cause,
             "what": prologue.outcome,
             "diagram": prologue.diagram,
-            "diagramHtml": Value::Null,
+            "diagramSource": Value::Null,
             "keyChanges": prologue.key_changes.iter().map(|change| json!({
                 "summary": change.summary,
                 "description": change.description,
@@ -472,11 +475,11 @@ pub(crate) fn build(
                 "reasoning": complexity.reasoning,
             })),
         },
-        "chapters": chapters,
+        "segments": segments,
         "files": files,
         "findings": findings,
         "review": { "threads": [] },
-        "viewState": view_state_json,
+        "viewerState": viewer_state_json,
         "ir": serde_json::to_value(review)?,
     }))
 }

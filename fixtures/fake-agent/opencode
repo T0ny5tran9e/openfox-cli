@@ -6,7 +6,7 @@ $FAKE_OPENCODE_LOG (default /tmp/openfox-fake-opencode.log), and emits
 one NDJSON text event whose text is a snapshot-valid v2 Review IR
 built from the prompt's IDENTITY block and file inventory: real
 files, real hunk old_starts as hunk_refs, a finding per text file,
-and a key-change question (or checked_clear) per chapter, so the
+and a key-change question (or clearance_note) per segment, so the
 canned review satisfies every quality floor.
 
 Modes via $FAKE_OPENCODE_MODE: ok (default), fail (exit 3), sleep.
@@ -71,9 +71,9 @@ for line in prompt.splitlines():
                           "additions": 0, "deletions": 0})
             hunk_old_starts.setdefault(path, [])
         continue
-    m = re.match(r'=== File: (.+) \((\S+)\)(?: \+(\d+)/-(\d+))? \| filePath: "(.+)", oldStart: (\d+) ===', line)
+    m = re.match(r'^--- (.+) \[(\S+)\](?: \+(\d+)/-(\d+))? \| base line (\d+) ---', line)
     if m:
-        cur_path = m.group(5)
+        cur_path = m.group(1)
         cur_new = None
         if m.group(3) is not None:
             counts[cur_path] = [int(m.group(3)), int(m.group(4))]
@@ -89,7 +89,7 @@ for line in prompt.splitlines():
     if line.startswith("[binary]") and cur_path:
         binary_paths.add(cur_path)
         continue
-    h = re.match(r"=== Hunk @(\d+): ", line)
+    h = re.match(r"--- hunk @(\d+): ", line)
     if h:
         if cur_path:
             hunk_old_starts.setdefault(cur_path, []).append(int(h.group(1)))
@@ -130,18 +130,18 @@ for f in files:
     f["additions"] = add
     f["deletions"] = dele
 
-chapters, findings, by_stem = [], [], {}
+segments, findings, by_stem = [], [], {}
 for f in files:
     stem = os.path.splitext(os.path.basename(f["path"]))[0]
     ch = by_stem.get(stem)
     if ch is None:
-        ch = {"id": f"chapter_{stem}", "title": stem,
+        ch = {"id": f"segment_{stem}", "title": stem,
               "summary": f"Changes in {stem}", "file_paths": [],
               "hunk_refs": [], "key_changes": [],
               "risk": "medium", "risk_reasons": [],
-              "finding_ids": [], "checked_clear": None}
+              "finding_ids": [], "clearance_note": None}
         by_stem[stem] = ch
-        chapters.append(ch)
+        segments.append(ch)
     ch["file_paths"].append(f["path"])
     for old_start in hunk_old_starts.get(f["path"], []):
         ch["hunk_refs"].append({"file_path": f["path"], "old_start": old_start})
@@ -160,16 +160,16 @@ for f in files:
     ch["finding_ids"].append(fid)
 
 by_path = {f["path"]: f for f in files}
-for ch in chapters:
+for ch in segments:
     paths = ch["file_paths"]
     churn = sum(by_path[p]["additions"] + by_path[p]["deletions"] for p in paths)
     ch["summary"] = (
-        f"Impact first: `{paths[0]}` and the rest of this chapter change "
+        f"Impact first: `{paths[0]}` and the rest of this segment change "
         f"behavior worth a reviewer's eye. Files: {', '.join(paths)}."
     )
     ch["risk"] = "high" if churn >= 50 else ("medium" if churn > 0 else "low")
     ch["risk_reasons"] = [
-        f"If this chapter is missed, changes in {', '.join(paths)} go unreviewed."
+        f"If this segment is missed, changes in {', '.join(paths)} go unreviewed."
     ]
     for p in paths:
         if p in binary_paths or p in ignored_paths or p not in first_right:
@@ -184,15 +184,15 @@ for ch in chapters:
         }]
         break
     if not ch["finding_ids"] and not ch["key_changes"]:
-        ch["checked_clear"] = (
+        ch["clearance_note"] = (
             "Checked and clear: binary or ignore-filtered files in this "
-            "chapter needed no findings."
+            "segment needed no findings."
         )
 
 total_churn = sum(f["additions"] + f["deletions"] for f in files)
 level = "high" if total_churn >= 20 else ("medium" if total_churn > 0 else "low")
 review = {
-    "schema_version": "2",
+    "schema_version": "3",
     "review_id": review_id,
     "repository": {"owner": owner, "name": name, "id": repo_id},
     "pull_request": {"number": pr_number, "url": pr_url},
@@ -218,7 +218,7 @@ review = {
                     },
                 },
                 "risk_context": "Test fixture."},
-    "chapters": chapters, "files": files, "findings": findings,
+    "segments": segments, "files": files, "findings": findings,
     "quality": {"status": "full", "warnings": []},
 }
 print(json.dumps({"type": "text", "part": {"type": "text",

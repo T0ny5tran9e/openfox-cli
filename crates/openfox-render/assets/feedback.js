@@ -1,8 +1,8 @@
 "use strict";
 // OpenFox feedback capture (Todo 17; wired into the page by Todo 18).
 //
-// Reimplements, in vanilla JS, the annotation behaviors the spec points at
-// in OpenFox (spec section 5.2: element/text selection annotations, feedback
+// Implements, in vanilla JS, the annotation behaviors the spec defines
+// (spec section 5.2: element/text selection annotations, feedback
 // serialization) — no upstream code is executed or shelled out to.
 //
 // Safety/correctness rules honored here (spec sections 8.3, 11.3-11.5):

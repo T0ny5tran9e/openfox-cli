@@ -9,14 +9,14 @@ use std::collections::BTreeMap;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use openfox_diff::{ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind};
 use openfox_render::{
-    FileContents, RenderError, RenderViewState, render, render_md, render_md_with_diff,
+    FileContents, RenderError, RenderViewerState, render, render_md, render_md_with_diff,
     render_with_diff, render_with_diff_and_contents, validate_html_document,
 };
 use openfox_schema::{
-    Chapter, Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FocusArea,
-    FocusAreaSeverity, FocusAreaType, HunkRef, KeyChange, LineRef, LineRefSide, Prologue,
-    PrologueKeyChange, PullRequest, QualityReport, QualityStatus, Repository, Review, RiskLevel,
-    Severity, Summary,
+    Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FocusArea, FocusAreaSeverity,
+    FocusAreaType, HunkRef, KeyChange, LineRef, LineRefSide, Prologue, PrologueKeyChange,
+    PullRequest, QualityReport, QualityStatus, Repository, Review, RiskLevel, Segment, Severity,
+    Summary,
 };
 use sha2::{Digest, Sha256};
 
@@ -35,10 +35,10 @@ fn finding(id: &str, title: &str, body: &str, file_path: &str) -> Finding {
     }
 }
 
-/// Fixture per plan QA happy path: 2 chapters, 3 files, 4 findings.
+/// Fixture per plan QA happy path: 2 segments, 3 files, 4 findings.
 fn fixture() -> Review {
     Review {
-        schema_version: "2".to_owned(),
+        schema_version: "3".to_owned(),
         review_id: "review_test123".to_owned(),
         repository: Repository {
             owner: "example".to_owned(),
@@ -61,7 +61,7 @@ fn fixture() -> Review {
                 diagram: Some("graph TD\n    A-->B".to_owned()),
                 key_changes: vec![PrologueKeyChange {
                     summary: "Pill styling".to_owned(),
-                    description: "Adds **risk pills** to chapters".to_owned(),
+                    description: "Adds **risk pills** to segments".to_owned(),
                 }],
                 focus_areas: vec![
                     FocusArea {
@@ -72,7 +72,7 @@ fn fixture() -> Review {
                         locations: vec!["src/auth.rs".to_owned()],
                     },
                     FocusArea {
-                        r#type: FocusAreaType::TestingGap,
+                        r#type: FocusAreaType::MissingTestCoverage,
                         severity: FocusAreaSeverity::Info,
                         title: "Info area shown as point of interest".to_owned(),
                         description: "Info-level areas stay in review focus".to_owned(),
@@ -86,9 +86,9 @@ fn fixture() -> Review {
             },
             risk_context: "Areas requiring attention".to_owned(),
         },
-        chapters: vec![
-            Chapter {
-                id: "chapter_1".to_owned(),
+        segments: vec![
+            Segment {
+                id: "segment_1".to_owned(),
                 title: "Data model changes".to_owned(),
                 summary: "Introduces the new model".to_owned(),
                 file_paths: vec!["src/model.rs".to_owned()],
@@ -108,10 +108,10 @@ fn fixture() -> Review {
                 risk: Some(RiskLevel::Medium),
                 risk_reasons: vec!["Data loss if migration fails".to_owned()],
                 finding_ids: vec!["finding_1".to_owned(), "finding_2".to_owned()],
-                checked_clear: None,
+                clearance_note: None,
             },
-            Chapter {
-                id: "chapter_2".to_owned(),
+            Segment {
+                id: "segment_2".to_owned(),
                 title: "Call sites".to_owned(),
                 summary: "Updates callers".to_owned(),
                 file_paths: vec!["src/main.rs".to_owned(), "src/lib.rs".to_owned()],
@@ -120,7 +120,7 @@ fn fixture() -> Review {
                 risk: Some(RiskLevel::Low),
                 risk_reasons: vec![],
                 finding_ids: vec!["finding_3".to_owned(), "finding_4".to_owned()],
-                checked_clear: Some("Checked callers; no issues found".to_owned()),
+                clearance_note: Some("Checked callers; no issues found".to_owned()),
             },
         ],
         quality: QualityReport {
@@ -296,10 +296,10 @@ fn shell_renders_template_chrome_noscript_and_matching_csp_hashes() {
         "template-v2 has no theme toggle: {body}"
     );
 
-    // Noscript fallback: escaped plain-text title, chapter list, outcome.
+    // Noscript fallback: escaped plain-text title, segment list, outcome.
     let noscript = between(body, "<noscript>", "</noscript>");
     assert!(noscript.contains("<h1>Review summary</h1>"), "{noscript}");
-    assert!(noscript.contains("<ol>"), "chapter list: {noscript}");
+    assert!(noscript.contains("<ol>"), "segment list: {noscript}");
     assert!(
         noscript.contains("<li>Data model changes</li>"),
         "{noscript}"
@@ -312,7 +312,7 @@ fn shell_renders_template_chrome_noscript_and_matching_csp_hashes() {
 
     // No server-rendered review sections: prose lives only in run-data.
     for forbidden in [
-        "chapter-summary",
+        "segment-summary",
         "review-header",
         "id=\"diff-viewer\"",
         "id=\"finding-detail\"",
@@ -342,7 +342,7 @@ fn shell_renders_template_chrome_noscript_and_matching_csp_hashes() {
     assert_eq!(value["run"]["totals"]["additions"], 35);
     assert_eq!(value["run"]["totals"]["deletions"], 5);
     assert_eq!(value["run"]["totals"]["files"], 3);
-    assert_eq!(value["run"]["totals"]["chapters"], 2);
+    assert_eq!(value["run"]["totals"]["segments"], 2);
     assert_eq!(
         value["prologue"]["what"], "What changed and why",
         "outcome maps to prologue.what"
@@ -353,18 +353,18 @@ fn shell_renders_template_chrome_noscript_and_matching_csp_hashes() {
         "Pill styling"
     );
     assert_eq!(value["prologue"]["focusAreas"][0]["severity"], "critical");
-    let chapter = &value["chapters"][0];
-    assert_eq!(chapter["number"], 1);
-    assert_eq!(chapter["riskLevel"], "medium");
-    assert_eq!(chapter["additions"], 12);
-    assert_eq!(chapter["deletions"], 4);
-    assert_eq!(chapter["files"][0], "src/model.rs");
-    let line_ref = &chapter["keyChanges"][0]["lineRefs"][0];
+    let segment = &value["segments"][0];
+    assert_eq!(segment["number"], 1);
+    assert_eq!(segment["riskLevel"], "medium");
+    assert_eq!(segment["additions"], 12);
+    assert_eq!(segment["deletions"], 4);
+    assert_eq!(segment["files"][0], "src/model.rs");
+    let line_ref = &segment["keyChanges"][0]["lineRefs"][0];
     assert_eq!(line_ref["filePath"], "src/model.rs");
     assert_eq!(line_ref["side"], "additions");
     assert_eq!(line_ref["startLine"], 2);
     assert_eq!(
-        value["chapters"][1]["checkedClear"],
+        value["segments"][1]["clearanceNote"],
         "Checked callers; no issues found"
     );
     assert_eq!(value["findings"][0]["filePath"], "src/model.rs");
@@ -400,7 +400,7 @@ fn shell_renders_template_chrome_noscript_and_matching_csp_hashes() {
 fn noscript_and_title_escape_ir_text_as_plain_text() {
     let mut review = fixture();
     review.summary.title = "<script>alert(1)</script>".to_owned();
-    review.chapters[0].title = "<img src=x onerror=alert(2)>".to_owned();
+    review.segments[0].title = "<img src=x onerror=alert(2)>".to_owned();
     review.summary.prologue.outcome = Some("**bold** <script>alert(3)</script>".to_owned());
 
     let html = render(&review).expect("malicious text still renders, as inert text");
@@ -417,7 +417,7 @@ fn noscript_and_title_escape_ir_text_as_plain_text() {
     );
     assert!(
         noscript.contains("&lt;img src=x onerror=alert(2)&gt;"),
-        "noscript chapter title escaped: {noscript}"
+        "noscript segment title escaped: {noscript}"
     );
     assert!(
         noscript.contains("<p>**bold** &lt;script&gt;alert(3)&lt;/script&gt;</p>"),
@@ -435,7 +435,7 @@ fn noscript_and_title_escape_ir_text_as_plain_text() {
 fn malicious_finding_text_cannot_break_out_of_run_data() {
     let mut review = fixture();
     review.findings[0].id = "\"><script>alert(1)</script>".to_owned();
-    review.chapters[0].finding_ids[0] = review.findings[0].id.clone();
+    review.segments[0].finding_ids[0] = review.findings[0].id.clone();
     review.findings[0].title = "<script>alert(1)</script>".to_owned();
     review.findings[0].body =
         "body </script><script>alert(2)</script> javascript:alert(3)".to_owned();
@@ -560,8 +560,8 @@ fn render_with_diff_embeds_patch_and_rendered_html_in_run_data() {
     assert_eq!(value["run"]["totals"]["additions"], 1);
     assert_eq!(value["run"]["totals"]["deletions"], 1);
     assert_eq!(
-        value["chapters"][0]["additions"], 1,
-        "chapter totals from diff"
+        value["segments"][0]["additions"], 1,
+        "segment totals from diff"
     );
     let renamed = &value["files"][0];
     assert_eq!(renamed["previousPath"], "src/old_model.rs");
@@ -640,7 +640,7 @@ fn diff_absent_falls_back_to_ir_files_and_empty_snapshot_stays_empty() {
         0,
         "explicit empty snapshot stays empty"
     );
-    assert_eq!(value["chapters"][0]["additions"], 0);
+    assert_eq!(value["segments"][0]["additions"], 0);
     assert_eq!(html.matches("</script>").count(), 5);
 }
 
@@ -692,7 +692,7 @@ fn degraded_quality_lives_in_run_data_ir_only() {
     let mut review = fixture();
     review.quality = QualityReport {
         status: QualityStatus::Degraded,
-        warnings: vec!["substantive chapter has no finding".to_owned()],
+        warnings: vec!["substantive segment has no finding".to_owned()],
     };
     let html = render(&review).expect("renders");
     assert!(
@@ -703,7 +703,7 @@ fn degraded_quality_lives_in_run_data_ir_only() {
     assert_eq!(value["ir"]["quality"]["status"], "degraded");
     assert_eq!(
         value["ir"]["quality"]["warnings"][0],
-        "substantive chapter has no finding"
+        "substantive segment has no finding"
     );
     let body = body_markup(&html);
     assert!(
@@ -711,7 +711,7 @@ fn degraded_quality_lives_in_run_data_ir_only() {
         "quality badge is not server-rendered: {body}"
     );
     assert!(
-        !body.contains("substantive chapter has no finding"),
+        !body.contains("substantive segment has no finding"),
         "warnings live only in run-data: {body}"
     );
     assert!(body.contains("<main id=\"app\"><div class=\"loading\">"));
@@ -720,7 +720,7 @@ fn degraded_quality_lives_in_run_data_ir_only() {
 #[test]
 fn empty_ir_still_renders_template_with_empty_run_data() {
     let mut review = fixture();
-    review.chapters.clear();
+    review.segments.clear();
     review.findings.clear();
     review.files.clear();
     review.summary.prologue.outcome = None;
@@ -729,13 +729,13 @@ fn empty_ir_still_renders_template_with_empty_run_data() {
     assert!(body.contains("<main id=\"app\"><div class=\"loading\">"));
     let noscript = between(body, "<noscript>", "</noscript>");
     assert!(noscript.contains("<h1>Review summary</h1>"), "{noscript}");
-    assert!(!noscript.contains("<li>"), "no chapter items: {noscript}");
+    assert!(!noscript.contains("<li>"), "no segment items: {noscript}");
     assert!(
         !noscript.contains("<p>"),
         "no outcome paragraph: {noscript}"
     );
     let value = run_data(&html);
-    assert_eq!(value["chapters"].as_array().expect("chapters").len(), 0);
+    assert_eq!(value["segments"].as_array().expect("segments").len(), 0);
     assert_eq!(value["findings"].as_array().expect("findings").len(), 0);
     assert_eq!(value["files"].as_array().expect("files").len(), 0);
     assert!(value["prologue"]["what"].is_null());
@@ -745,55 +745,55 @@ fn empty_ir_still_renders_template_with_empty_run_data() {
 const MERMAID_JS: &str = include_str!("../assets/mermaid.min.js");
 
 #[test]
-fn run_data_v2_keys_mermaid_extraction_and_empty_view_state() {
+fn run_data_v2_keys_mermaid_extraction_and_empty_viewer_state() {
     let mut review = fixture();
     let summary = "Before\n\n```mermaid\ngraph TD\n    A-->B\n```\n\n\
         ```mermaid\ngraph TD\n    C-->D\n```\n\nAfter";
-    review.chapters[0].summary = summary.to_owned();
+    review.segments[0].summary = summary.to_owned();
 
     let html = render(&review).expect("renders");
 
     let value = run_data(&html);
-    let chapter = &value["chapters"][0];
+    let segment = &value["segments"][0];
     assert_eq!(
-        chapter["summary"], summary,
+        segment["summary"], summary,
         "summary stays unchanged; mermaid is extracted alongside"
     );
     assert_eq!(
-        chapter["mermaid"], "graph TD\n    A-->B",
+        segment["mermaid"], "graph TD\n    A-->B",
         "first mermaid fence extracted exactly"
     );
     assert!(
-        chapter["diagramHtml"].is_null(),
-        "diagramHtml null this wave"
+        segment["diagramSource"].is_null(),
+        "diagramSource null this wave"
     );
     assert_eq!(
-        chapter["fileViews"],
+        segment["segmentHtml"],
         serde_json::json!([]),
         "no snapshot means no file views"
     );
     assert!(
-        value["chapters"][1]["mermaid"].is_null(),
+        value["segments"][1]["mermaid"].is_null(),
         "no fence means null"
     );
-    assert!(value["chapters"][1]["diagramHtml"].is_null());
-    assert!(value["prologue"]["diagramHtml"].is_null());
+    assert!(value["segments"][1]["diagramSource"].is_null());
+    assert!(value["prologue"]["diagramSource"].is_null());
     assert_eq!(
-        value["viewState"],
-        serde_json::json!({"chapterIds": [], "keyChangeIds": [], "filePaths": []}),
+        value["viewerState"],
+        serde_json::json!({"segmentIds": [], "keyChangeIds": [], "filePaths": []}),
         "view state defaults to empty lists"
     );
 }
 
 #[test]
-fn file_views_fallback_filters_snapshot_hunks_to_chapter() {
+fn file_views_fallback_filters_snapshot_hunks_to_segment() {
     let mut review = fixture();
-    review.chapters[0].hunk_refs = vec![HunkRef {
+    review.segments[0].hunk_refs = vec![HunkRef {
         file_path: "src/model.rs".to_owned(),
         old_start: 1,
     }];
-    review.chapters[1].file_paths = vec!["src/model.rs".to_owned()];
-    review.chapters[1].hunk_refs = vec![HunkRef {
+    review.segments[1].file_paths = vec!["src/model.rs".to_owned()];
+    review.segments[1].hunk_refs = vec![HunkRef {
         file_path: "src/model.rs".to_owned(),
         old_start: 10,
     }];
@@ -836,18 +836,18 @@ fn file_views_fallback_filters_snapshot_hunks_to_chapter() {
     let html = render_with_diff(&review, Some(&diff), None).expect("renders with diff");
     let value = run_data(&html);
 
-    let ch1_views = value["chapters"][0]["fileViews"]
+    let ch1_views = value["segments"][0]["segmentHtml"]
         .as_array()
-        .expect("ch1 fileViews");
+        .expect("ch1 segmentHtml");
     assert_eq!(ch1_views.len(), 1);
     assert_eq!(ch1_views[0]["path"], "src/model.rs");
     let ch1_html = ch1_views[0]["renderedHtml"].as_str().expect("ch1 html");
     assert!(ch1_html.contains("ch1 added line"), "{ch1_html}");
     assert!(!ch1_html.contains("ch2 added line"), "{ch1_html}");
 
-    let ch2_views = value["chapters"][1]["fileViews"]
+    let ch2_views = value["segments"][1]["segmentHtml"]
         .as_array()
-        .expect("ch2 fileViews");
+        .expect("ch2 segmentHtml");
     assert_eq!(ch2_views.len(), 1);
     let ch2_html = ch2_views[0]["renderedHtml"].as_str().expect("ch2 html");
     assert!(ch2_html.contains("ch2 added line"), "{ch2_html}");
@@ -857,14 +857,14 @@ fn file_views_fallback_filters_snapshot_hunks_to_chapter() {
 #[test]
 fn file_views_with_contents_reconstructs_intermediate() {
     let mut review = fixture();
-    for chapter in &mut review.chapters {
-        chapter.file_paths = vec!["src/model.rs".to_owned()];
+    for segment in &mut review.segments {
+        segment.file_paths = vec!["src/model.rs".to_owned()];
     }
-    review.chapters[0].hunk_refs = vec![HunkRef {
+    review.segments[0].hunk_refs = vec![HunkRef {
         file_path: "src/model.rs".to_owned(),
         old_start: 1,
     }];
-    review.chapters[1].hunk_refs = vec![HunkRef {
+    review.segments[1].hunk_refs = vec![HunkRef {
         file_path: "src/model.rs".to_owned(),
         old_start: 3,
     }];
@@ -917,12 +917,12 @@ fn file_views_with_contents_reconstructs_intermediate() {
         .expect("renders with contents");
     let value = run_data(&html);
 
-    // Stage semantics (filter-files-for-chapter.ts): non-chapter hunks
+    // Per-segment filtering semantics: non-segment hunks
     // are applied to the old content, then the intermediate is diffed
-    // against the new content. So chapter 1's base already carries
-    // chapter 2's line3 change: its OLD form is gone and the NEW form
-    // shows as context, while line1 is this chapter's own delta.
-    let ch1_html = value["chapters"][0]["fileViews"][0]["renderedHtml"]
+    // against the new content. So segment 1's base already carries
+    // segment 2's line3 change: its OLD form is gone and the NEW form
+    // shows as context, while line1 is this segment's own delta.
+    let ch1_html = value["segments"][0]["segmentHtml"][0]["renderedHtml"]
         .as_str()
         .expect("ch1 view html");
     assert!(ch1_html.contains("line1 NEW"), "{ch1_html}");
@@ -930,7 +930,7 @@ fn file_views_with_contents_reconstructs_intermediate() {
     assert!(!ch1_html.contains("line3 OLD"), "{ch1_html}");
     assert!(ch1_html.contains("line3 NEW"), "{ch1_html}");
 
-    let ch2_html = value["chapters"][1]["fileViews"][0]["renderedHtml"]
+    let ch2_html = value["segments"][1]["segmentHtml"][0]["renderedHtml"]
         .as_str()
         .expect("ch2 view html");
     assert!(ch2_html.contains("line3 NEW"), "{ch2_html}");
@@ -939,19 +939,19 @@ fn file_views_with_contents_reconstructs_intermediate() {
 }
 
 #[test]
-fn view_state_passes_through_to_run_data() {
-    let view_state = RenderViewState {
-        chapter_ids: vec!["chapter_1".to_owned()],
+fn viewer_state_passes_through_to_run_data() {
+    let viewer_state = RenderViewerState {
+        segment_ids: vec!["segment_1".to_owned()],
         key_change_ids: vec!["kc-1".to_owned()],
         file_paths: vec!["src/model.rs".to_owned()],
     };
-    let html = render_with_diff_and_contents(&fixture(), None, None, Some(&view_state))
+    let html = render_with_diff_and_contents(&fixture(), None, None, Some(&viewer_state))
         .expect("renders with view state");
     let value = run_data(&html);
     assert_eq!(
-        value["viewState"],
+        value["viewerState"],
         serde_json::json!({
-            "chapterIds": ["chapter_1"],
+            "segmentIds": ["segment_1"],
             "keyChangeIds": ["kc-1"],
             "filePaths": ["src/model.rs"],
         })
@@ -975,7 +975,7 @@ fn script_src_hash_count(html: &str) -> usize {
 fn mermaid_bundle_injected_with_csp_hash_only_when_diagram_present() {
     let mut with_fence = fixture();
     with_fence.summary.prologue.diagram = None;
-    with_fence.chapters[0].summary = "Intro\n\n```mermaid\ngraph TD\n    A-->B\n```".to_owned();
+    with_fence.segments[0].summary = "Intro\n\n```mermaid\ngraph TD\n    A-->B\n```".to_owned();
     let html = render(&with_fence).expect("renders with fence");
     assert!(
         html.contains(MERMAID_JS),
@@ -1371,7 +1371,7 @@ fn structural_validation_flags_tampered_rendered_documents() {
 /// - `parser.html5` "a control character in the input stream": a
 ///   single `0x01` byte inside the vendored `mermaid.min.js` bundle.
 /// - `schema.html5` "missing required content at ...": the static
-///   template's `<img id="tpl-logo" alt="OpenFox">` carries no `src`;
+///   template's `<img id="ofx-logo" alt="OpenFox">` carries no `src`;
 ///   the template script fills it from a data URI at runtime.
 /// - `csp.meta-enforcement` (Untested, not an error): the checker
 ///   does not evaluate hash-based CSP sources against inline scripts.
@@ -1424,12 +1424,12 @@ fn rendered_document_has_no_new_html_conform_findings() {
 }
 
 #[test]
-fn markdown_renders_frontmatter_overview_chapters_findings_and_files() {
+fn markdown_renders_frontmatter_overview_segments_findings_and_files() {
     let md = render_md(&fixture()).expect("fixture renders markdown");
 
     assert!(md.starts_with("---\ntitle: \"Review summary\"\nreview_id: review_test123\n"));
     assert!(md.contains("repository: example/project\n"));
-    assert!(md.contains("totals:\n  files: 3\n  chapters: 2\n"));
+    assert!(md.contains("totals:\n  files: 3\n  segments: 2\n"));
     assert_eq!(
         md.matches("\n# ").count() + usize::from(md.starts_with("# ")),
         1
@@ -1439,7 +1439,7 @@ fn markdown_renders_frontmatter_overview_chapters_findings_and_files() {
         "@@TITLE@@",
         "@@TOC@@",
         "@@OVERVIEW@@",
-        "@@CHAPTERS@@",
+        "@@SEGMENTS@@",
         "@@FINDINGS@@",
         "@@FILES@@",
         "@@RAW_DIFF@@",
@@ -1450,7 +1450,7 @@ fn markdown_renders_frontmatter_overview_chapters_findings_and_files() {
     assert!(md.contains("What changed and why"));
     assert!(md.contains("Users lose data when the cache goes stale"));
     assert!(md.contains("The cache was not invalidated on write"));
-    assert!(md.contains("- **Pill styling** — Adds **risk pills** to chapters"));
+    assert!(md.contains("- **Pill styling** — Adds **risk pills** to segments"));
     assert!(md.contains("- **Check auth paths** (critical, security)"));
     assert!(md.contains("```mermaid\ngraph TD\n    accTitle: Overview diagram\n"));
     assert!(md.contains("**medium** — Touches three modules"));
@@ -1458,7 +1458,7 @@ fn markdown_renders_frontmatter_overview_chapters_findings_and_files() {
     assert!(md.contains("### 1. Data model changes"));
     assert!(md.contains("- [ ] Is ordering preserved? — `src/model.rs`:2 (additions)"));
     assert!(md.contains("- Data loss if migration fails"));
-    assert!(md.contains("> [!TIP]\n> Checked clear: Checked callers; no issues found"));
+    assert!(md.contains("> [!TIP]\n> Clearance note: Checked callers; no issues found"));
 
     assert!(md.contains("### Potential invalid state"));
     assert!(md.contains("> [!WARNING]\n> severity: warning · `src/model.rs`:10–12 · confidence 90% · id: `finding_1`"));
@@ -1493,12 +1493,12 @@ fn markdown_with_diff_embeds_each_patch_once_with_rename_and_binary_notes() {
 #[test]
 fn markdown_summary_mermaid_gains_accessibility_and_loses_init_directive() {
     let mut review = fixture();
-    review.chapters[0].summary =
+    review.segments[0].summary =
         "Intro.\n\n```mermaid\n%%{init: {'theme':'dark'}}%%\ngraph TD\n    A-->B\n```".to_owned();
     let md = render_md(&review).expect("renders markdown");
     assert!(md.contains("Intro."));
-    assert!(md.contains("accTitle: Chapter 1 diagram"));
-    assert!(md.contains("accDescr: Diagram for chapter 1: Data model changes"));
+    assert!(md.contains("accTitle: Segment 1 diagram"));
+    assert!(md.contains("accDescr: Diagram for segment 1: Data model changes"));
     assert!(!md.contains("%%{init}"));
     assert_eq!(md.matches("```mermaid").count(), 2);
 }

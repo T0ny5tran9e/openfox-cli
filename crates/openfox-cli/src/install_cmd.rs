@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::error::CliError;
 use crate::{CmdOutcome, InstallArgs};
 
-const STAGE_CHAPTER: &str =
+const STAGE_SEGMENT: &str =
     include_str!("../../../integrations/opencode/commands/openfox-partition.md");
 const STAGE_RESOLVE: &str =
     include_str!("../../../integrations/opencode/commands/openfox-resolve.md");
@@ -105,7 +105,7 @@ pub(crate) fn run_install(args: &InstallArgs) -> Result<CmdOutcome, CliError> {
                 Target {
                     path: base.join("commands").join("openfox-partition.md"),
                     source: "integrations/opencode/commands/openfox-partition.md",
-                    content: STAGE_CHAPTER.to_owned(),
+                    content: STAGE_SEGMENT.to_owned(),
                 },
                 Target {
                     path: base.join("commands").join("openfox-resolve.md"),

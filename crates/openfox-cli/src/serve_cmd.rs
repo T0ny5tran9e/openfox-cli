@@ -5,10 +5,10 @@
 //! - `GET /` and `GET /runs/<scope_key>` — single-file HTML regenerated
 //!   per request from the stored run + a freshly recomputed scope
 //!   (diff + file contents), so working-tree scopes always reflect disk.
-//! - `GET /api/runs/<scope_key>/chapters` — the run-data JSON document.
+//! - `GET /api/runs/<scope_key>/segments` — the run-data JSON document.
 //! - `GET /api/runs/<scope_key>/diff.patch` — `{patch, fileContents}`
 //!   recomputed per request.
-//! - `POST /api/runs/<scope_key>/view-state` — replace reviewer view
+//! - `POST /api/runs/<scope_key>/viewer-state` — replace reviewer view
 //!   state after validating every id against the stored run (400 on
 //!   unknown ids).
 
@@ -116,8 +116,8 @@ fn review_from_run(stored: &StoredRun) -> Review {
         .unwrap_or_default();
     let findings = serde_json::from_str(&stored.run.findings_json).unwrap_or_default();
     let files = serde_json::from_str(&stored.run.files_json).unwrap_or_default();
-    let chapters = stored
-        .chapters
+    let segments = stored
+        .segments
         .iter()
         .map(|c| {
             let hunk_refs = serde_json::from_str(&c.hunk_refs_json).unwrap_or_default();
@@ -132,7 +132,7 @@ fn review_from_run(stored: &StoredRun) -> Review {
                     }
                 })
                 .collect();
-            openfox_schema::Chapter {
+            openfox_schema::Segment {
                 id: c.external_id.clone(),
                 title: c.title.clone(),
                 summary: c.summary.clone(),
@@ -147,12 +147,12 @@ fn review_from_run(stored: &StoredRun) -> Review {
                 },
                 risk_reasons: c.risk_reasons.clone(),
                 finding_ids: Vec::new(),
-                checked_clear: c.checked_clear.clone(),
+                clearance_note: c.clearance_note.clone(),
             }
         })
         .collect();
     Review {
-        schema_version: "2".to_owned(),
+        schema_version: "3".to_owned(),
         review_id: stored.run.scope.scope_key(),
         repository: openfox_schema::Repository {
             owner: String::new(),
@@ -175,7 +175,7 @@ fn review_from_run(stored: &StoredRun) -> Review {
             prologue,
             risk_context: String::new(),
         },
-        chapters,
+        segments,
         files,
         findings,
         quality: openfox_schema::QualityReport::default(),
@@ -211,11 +211,11 @@ fn parse_camel_line_refs(json: &str) -> Vec<openfox_schema::LineRef> {
 
 fn render_state(
     stored: &StoredRun,
-    view: &openfox_store::ViewState,
-) -> openfox_render::RenderViewState {
+    view: &openfox_store::ViewerState,
+) -> openfox_render::RenderViewerState {
     let _ = stored;
-    openfox_render::RenderViewState {
-        chapter_ids: view.viewed_chapter_ids.clone(),
+    openfox_render::RenderViewerState {
+        segment_ids: view.viewed_segment_ids.clone(),
         key_change_ids: view.checked_key_change_ids.clone(),
         file_paths: view.viewed_file_paths.clone(),
     }
@@ -262,9 +262,9 @@ fn handle(ctx: &Ctx, method: &str, raw_path: &str, body: &[u8]) -> Vec<u8> {
     if segments.len() == 5 && segments[1] == "api" && segments[2] == "runs" {
         let key = segments[3];
         match (method, segments[4]) {
-            ("GET", "chapters") => return serve_chapters(ctx, key),
+            ("GET", "segments") => return serve_segments(ctx, key),
             ("GET", "diff.patch") => return serve_diff_patch(ctx, key),
-            ("POST", "view-state") => return serve_view_state(ctx, key, body),
+            ("POST", "viewer-state") => return serve_viewer_state(ctx, key, body),
             _ => {}
         }
     }
@@ -274,7 +274,7 @@ fn handle(ctx: &Ctx, method: &str, raw_path: &str, body: &[u8]) -> Vec<u8> {
 fn serve_html(ctx: &Ctx, scope_key: &str) -> Vec<u8> {
     match load_live(ctx, scope_key) {
         Ok((stored, review, scope, contents)) => {
-            let view = ctx.store.get_view_state(scope_key).unwrap_or_default();
+            let view = ctx.store.get_viewer_state(scope_key).unwrap_or_default();
             let state = render_state(&stored, &view);
             match openfox_render::render_with_diff_and_contents(
                 &review,
@@ -290,10 +290,10 @@ fn serve_html(ctx: &Ctx, scope_key: &str) -> Vec<u8> {
     }
 }
 
-fn serve_chapters(ctx: &Ctx, scope_key: &str) -> Vec<u8> {
+fn serve_segments(ctx: &Ctx, scope_key: &str) -> Vec<u8> {
     match load_live(ctx, scope_key) {
         Ok((stored, review, scope, contents)) => {
-            let view = ctx.store.get_view_state(scope_key).unwrap_or_default();
+            let view = ctx.store.get_viewer_state(scope_key).unwrap_or_default();
             let state = render_state(&stored, &view);
             match openfox_render::run_data_value(
                 &review,
@@ -339,9 +339,13 @@ fn serve_diff_patch(ctx: &Ctx, scope_key: &str) -> Vec<u8> {
     }
 }
 
-fn serve_view_state(ctx: &Ctx, scope_key: &str, body: &[u8]) -> Vec<u8> {
+fn serve_viewer_state(ctx: &Ctx, scope_key: &str, body: &[u8]) -> Vec<u8> {
     let Ok(payload) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return error_json(400, "Bad Request", "view-state body must be a JSON object");
+        return error_json(
+            400,
+            "Bad Request",
+            "viewer-state body must be a JSON object",
+        );
     };
     let Some(stored) = ctx.store.get_run(scope_key).unwrap_or(None) else {
         return error_json(404, "Not Found", "run not found");
@@ -358,32 +362,32 @@ fn serve_view_state(ctx: &Ctx, scope_key: &str, body: &[u8]) -> Vec<u8> {
         Vec::new()
     };
     let checked = pick(&["checkedKeyChangeIds", "keyChangeIds"]);
-    let viewed_chapters = pick(&["viewedChapterIds", "chapterIds"]);
+    let viewed_segments = pick(&["viewedSegmentIds", "segmentIds"]);
     let viewed_files = pick(&["viewedFilePaths", "filePaths"]);
 
     let valid_kcs: BTreeSet<&str> = stored
-        .chapters
+        .segments
         .iter()
         .flat_map(|c| c.key_changes.iter().map(|kc| kc.external_id.as_str()))
         .collect();
-    let valid_chapters: BTreeSet<&str> = stored
-        .chapters
+    let valid_segments: BTreeSet<&str> = stored
+        .segments
         .iter()
         .map(|c| c.external_id.as_str())
         .collect();
     if checked.iter().any(|id| !valid_kcs.contains(id.as_str()))
-        || viewed_chapters
+        || viewed_segments
             .iter()
-            .any(|id| !valid_chapters.contains(id.as_str()))
+            .any(|id| !valid_segments.contains(id.as_str()))
     {
-        return error_json(400, "Bad Request", "unknown chapter or key-change id");
+        return error_json(400, "Bad Request", "unknown segment or key-change id");
     }
-    let view = openfox_store::ViewState {
+    let view = openfox_store::ViewerState {
         checked_key_change_ids: checked,
-        viewed_chapter_ids: viewed_chapters,
+        viewed_segment_ids: viewed_segments,
         viewed_file_paths: viewed_files,
     };
-    match ctx.store.set_view_state(scope_key, &view) {
+    match ctx.store.set_viewer_state(scope_key, &view) {
         Ok(()) => json_response(200, "OK", "{\"ok\":true}"),
         Err(e) => error_json(500, "Internal Server Error", &e.to_string()),
     }
@@ -467,7 +471,7 @@ pub(crate) fn run_serve(args: &ServeArgs, json_mode: bool) -> Result<crate::CmdO
                 let base = url.trim_end_matches('/');
                 let encoded = percent_encode_segment(key);
                 println!(
-                    "{url}\nchapters: {base}/runs/{encoded}\napi chapters: {base}/api/runs/{encoded}/chapters"
+                    "{url}\nsegments: {base}/runs/{encoded}\napi segments: {base}/api/runs/{encoded}/segments"
                 );
             }
             None => println!("{url}\nno runs stored yet (run `openfox show` first)"),

@@ -227,8 +227,8 @@ fn dummy_project_local_review_end_to_end() {
 
     let repo_s = repo.to_str().expect("utf8 repo path");
     let review_json = repo.join(".openfox/review.json");
-    let chapters_args = [
-        "chapters",
+    let segments_args = [
+        "segments",
         "--opencode",
         repo_s,
         "--base",
@@ -238,14 +238,14 @@ fn dummy_project_local_review_end_to_end() {
         "--json",
     ];
 
-    // (a) chapters writes review.json with all chapters/findings.
-    let o = openfox(&chapters_args, &home, &bin);
-    assert_eq!(o.status.code(), Some(0), "chapters:\n{}", show(&o));
+    // (a) segments writes review.json with all segments/findings.
+    let o = openfox(&segments_args, &home, &bin);
+    assert_eq!(o.status.code(), Some(0), "segments:\n{}", show(&o));
     let text = fs::read_to_string(&review_json)
         .unwrap_or_else(|e| panic!("review.json readable: {e}\n{}", show(&o)));
     let review: serde_json::Value = serde_json::from_str(&text)
         .unwrap_or_else(|e| panic!("review.json parses: {e}\n{text}\n{}", show(&o)));
-    // (a2) chapters also writes the diff.json sidecar next to review.json.
+    // (a2) segments also writes the diff.json sidecar next to review.json.
     let diff_sidecar = repo.join(".openfox/diff.json");
     let sidecar_text = fs::read_to_string(&diff_sidecar)
         .unwrap_or_else(|e| panic!("diff.json sidecar readable: {e}\n{}", show(&o)));
@@ -270,11 +270,11 @@ fn dummy_project_local_review_end_to_end() {
             .is_empty(),
         "sidecar carries the diff inventory:\n{sidecar_text}"
     );
-    let chapter_ids = ids(&review, "chapters", "id");
-    for want in ["chapter_auth", "chapter_billing", "chapter_config"] {
+    let segment_ids = ids(&review, "segments", "id");
+    for want in ["segment_auth", "segment_billing", "segment_config"] {
         assert!(
-            chapter_ids.contains(want),
-            "chapter {want} in {chapter_ids:?}\n{text}\n{}",
+            segment_ids.contains(want),
+            "segment {want} in {segment_ids:?}\n{text}\n{}",
             show(&o)
         );
     }
@@ -297,7 +297,7 @@ fn dummy_project_local_review_end_to_end() {
     let entries = fake_log_entries(&home);
     assert!(
         !entries.is_empty(),
-        "fake log has >=1 line after chapters, got {}",
+        "fake log has >=1 line after segments, got {}",
         entries.len()
     );
     let last = entries.last().expect("last fake log entry");
@@ -330,7 +330,7 @@ fn dummy_project_local_review_end_to_end() {
     let before_len = entries.len();
     let o = openfox(
         &[
-            "chapters",
+            "segments",
             "--opencode",
             repo_s,
             "--base",
@@ -345,7 +345,7 @@ fn dummy_project_local_review_end_to_end() {
         &home,
         &bin,
     );
-    assert_eq!(o.status.code(), Some(0), "chapters --model:\n{}", show(&o));
+    assert_eq!(o.status.code(), Some(0), "segments --model:\n{}", show(&o));
     let entries = fake_log_entries(&home);
     assert!(
         entries.len() > before_len,
@@ -364,7 +364,7 @@ fn dummy_project_local_review_end_to_end() {
     let before_bytes = fs::read(&review_json).expect("review.json before refusal run");
     let fake_log_path = home.join("fake-opencode.log");
     let fake_log_len_before = fs::read(&fake_log_path).map(|b| b.len()).unwrap_or(0);
-    let o = openfox(&chapters_args, &home, &bin);
+    let o = openfox(&segments_args, &home, &bin);
     assert_eq!(
         o.status.code(),
         Some(1),
@@ -392,12 +392,12 @@ fn dummy_project_local_review_end_to_end() {
         show(&o)
     );
 
-    // (c) single chapter with --force.
+    // (c) single segment with --force.
     let o = openfox(
         &[
-            "chapter",
+            "segment",
             "--id",
-            "chapter_auth",
+            "segment_auth",
             "--opencode",
             repo_s,
             "--base",
@@ -410,25 +410,25 @@ fn dummy_project_local_review_end_to_end() {
         &home,
         &bin,
     );
-    assert_eq!(o.status.code(), Some(0), "chapter:\n{}", show(&o));
-    let text = fs::read_to_string(&review_json).expect("review.json after chapter");
+    assert_eq!(o.status.code(), Some(0), "segment:\n{}", show(&o));
+    let text = fs::read_to_string(&review_json).expect("review.json after segment");
     let review: serde_json::Value =
-        serde_json::from_str(&text).expect("review parses after chapter");
-    let only: Vec<&str> = review["chapters"]
+        serde_json::from_str(&text).expect("review parses after segment");
+    let only: Vec<&str> = review["segments"]
         .as_array()
-        .expect("chapters")
+        .expect("segments")
         .iter()
         .map(|c| c["id"].as_str().expect("id"))
         .collect();
     assert_eq!(
         only,
-        ["chapter_auth"],
-        "exactly one chapter:\n{text}\n{}",
+        ["segment_auth"],
+        "exactly one segment:\n{text}\n{}",
         show(&o)
     );
-    let chapter_paths: BTreeSet<String> = review["chapters"][0]["file_paths"]
+    let segment_paths: BTreeSet<String> = review["segments"][0]["file_paths"]
         .as_array()
-        .expect("chapter file_paths")
+        .expect("segment file_paths")
         .iter()
         .map(|p| p.as_str().expect("file_path").to_owned())
         .collect();
@@ -440,25 +440,25 @@ fn dummy_project_local_review_end_to_end() {
         .collect();
     assert_eq!(
         review_file_paths,
-        chapter_paths,
-        "review.files paths must equal chapter file_paths:\n{text}\n{}",
+        segment_paths,
+        "review.files paths must equal segment file_paths:\n{text}\n{}",
         show(&o)
     );
-    let chapter_finding_paths: BTreeSet<String> = review["findings"]
+    let segment_finding_paths: BTreeSet<String> = review["findings"]
         .as_array()
         .expect("findings")
         .iter()
         .map(|f| f["file_path"].as_str().expect("file_path").to_owned())
         .collect();
     assert!(
-        !chapter_finding_paths.is_empty(),
-        "chapter review must have findings:\n{text}\n{}",
+        !segment_finding_paths.is_empty(),
+        "segment review must have findings:\n{text}\n{}",
         show(&o)
     );
     assert!(
-        chapter_finding_paths.is_subset(&chapter_paths),
-        "finding file_paths {chapter_finding_paths:?} must be subset of \
-         chapter file_paths {chapter_paths:?}:\n{text}\n{}",
+        segment_finding_paths.is_subset(&segment_paths),
+        "finding file_paths {segment_finding_paths:?} must be subset of \
+         segment file_paths {segment_paths:?}:\n{text}\n{}",
         show(&o)
     );
 
@@ -525,12 +525,12 @@ fn dummy_project_local_review_end_to_end() {
         show(&o)
     );
 
-    // Unknown chapter id must fail with exit 2 and mention the id.
+    // Unknown segment id must fail with exit 2 and mention the id.
     let o = openfox(
         &[
-            "chapter",
+            "segment",
             "--id",
-            "chapter_nope",
+            "segment_nope",
             "--opencode",
             repo_s,
             "--base",
@@ -546,13 +546,13 @@ fn dummy_project_local_review_end_to_end() {
     assert_eq!(
         o.status.code(),
         Some(2),
-        "unknown chapter must exit 2:\n{}",
+        "unknown segment must exit 2:\n{}",
         show(&o)
     );
     let combined = format!("{}{}", stdout(&o), stderr(&o));
     assert!(
-        combined.contains("chapter_nope"),
-        "unknown chapter output must mention chapter_nope:\n{}",
+        combined.contains("segment_nope"),
+        "unknown segment output must mention segment_nope:\n{}",
         show(&o)
     );
 

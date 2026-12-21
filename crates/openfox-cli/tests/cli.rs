@@ -503,7 +503,7 @@ fn review_empty_diff_with_fake_opencode_on_path() {
     .expect("binary runs");
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
     let ir = json_outcome(&output);
-    assert_eq!(ir["schema_version"], "2");
+    assert_eq!(ir["schema_version"], "3");
     assert_eq!(
         ir["summary"]["title"], "No changes",
         "empty diff is the deterministic empty review"

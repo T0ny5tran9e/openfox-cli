@@ -6,12 +6,12 @@ import { pathToFileURL } from "node:url";
 
 // Cross-browser suite against the canonical template-v2 renderer: the
 // template asset renders into <main id="app"> from the single #run-data
-// JSON block (routes overview/chapters/files/raw-diff/data as tabbed
+// JSON block (routes overview/segments/files/raw-diff/data as tabbed
 // sections), sets html[data-review-ready] when render completes, and
-// exposes window.__openfoxRender for JSON swaps. Marks (chapter/file)
+// exposes window.__openfoxRender for JSON swaps. Marks (segment/file)
 // are ephemeral in this template; key-change checks and per-line
 // comments persist in localStorage. The OpenFox feedback panel
-// (feedback.js) stays appended after a shim copying __tplData.ir to
+// (feedback.js) stays appended after a shim copying __ofxData.ir to
 // window.__openfoxReview.
 
 const fixtureUrl: string = pathToFileURL(
@@ -70,25 +70,25 @@ test("records the actual browser engine version", async ({ browser }, testInfo) 
   expect(browser.version()).toBe(expected);
 });
 
-test("loads as one offline file with chapters, findings, and diff", async ({
+test("loads as one offline file with segments, findings, and diff", async ({
   page,
 }) => {
   const { externalRequests, consoleErrors } = await openFixture(page);
 
   const tplData: unknown = await page.evaluate(() =>
-    Reflect.get(window, "__tplData"),
+    Reflect.get(window, "__ofxData"),
   );
   expect(tplData).toMatchObject({
     run: { id: "review_browser1", repoName: "project" },
     ir: { review_id: "review_browser1", quality: { status: "full" } },
   });
   const totals: unknown = await page.evaluate(() => {
-    const data = Reflect.get(window, "__tplData") as {
+    const data = Reflect.get(window, "__ofxData") as {
       run?: { totals?: unknown };
     };
     return data?.run?.totals;
   });
-  expect(totals).toMatchObject({ additions: 2, deletions: 1, files: 3, chapters: 2 });
+  expect(totals).toMatchObject({ additions: 2, deletions: 1, files: 3, segments: 2 });
 
   // The feedback shim mirrors the raw IR for feedback.js.
   const shimReview: unknown = await page.evaluate(() =>
@@ -96,7 +96,7 @@ test("loads as one offline file with chapters, findings, and diff", async ({
   );
   expect(shimReview).toMatchObject({ review_id: "review_browser1" });
 
-  // Template chrome: tabs nav (overview, 2 chapters, files, raw diff,
+  // Template chrome: tabs nav (overview, 2 segments, files, raw diff,
   // data), run meta, status bar.
   await expect(page.locator("nav#tabs .tab")).toHaveCount(6);
   await expect(
@@ -112,7 +112,7 @@ test("loads as one offline file with chapters, findings, and diff", async ({
 
   // Overview route is the default visible section.
   await expect(page.locator("#overview")).toBeVisible();
-  const prologue = page.locator("#tpl-prologue-card");
+  const prologue = page.locator("#ofx-prologue-card");
   await expect(prologue).toContainText("why this change?");
   await expect(prologue).toContainText(
     "single entry point for state transitions",
@@ -123,7 +123,7 @@ test("loads as one offline file with chapters, findings, and diff", async ({
   await expect(prologue).toContainText("What changed and why");
   await expect(prologue).toContainText("medium");
   await expect(prologue).toContainText("Two call sites updated");
-  await expect(prologue.locator(".tpl-mermaid svg")).toBeVisible();
+  await expect(prologue.locator(".ofx-mermaid svg")).toBeVisible();
   await expect(prologue.locator(".kc-mini li")).toHaveCount(2);
   await expect(prologue.locator(".kc-mini li").first()).toContainText(
     "Guarded transitions",
@@ -162,35 +162,35 @@ test("loads as one offline file with chapters, findings, and diff", async ({
     "<img src=x onerror=window.__pwned=1>",
   );
 
-  // Chapter sections (hidden until routed; text assertions still apply).
-  await expect(page.locator("#chapter-1 .chtitle")).toHaveText(
+  // Segment sections (hidden until routed; text assertions still apply).
+  await expect(page.locator("#segment-1 .chtitle")).toHaveText(
     "Data model changes",
   );
   await expect(
-    page.locator("#chapter-1 .chmeta-row .riskchip").first(),
+    page.locator("#segment-1 .chmeta-row .riskchip").first(),
   ).toHaveText("Medium risk");
-  await expect(page.locator("#chapter-1 .risktip li")).toHaveCount(2);
-  await expect(page.locator("#chapter-1 .risktip li").first()).toContainText(
+  await expect(page.locator("#segment-1 .risktip li")).toHaveCount(2);
+  await expect(page.locator("#segment-1 .risktip li").first()).toContainText(
     "core state model",
   );
   await expect(
-    page.locator("#chapter-2 .chmeta-row .riskchip").first(),
+    page.locator("#segment-2 .chmeta-row .riskchip").first(),
   ).toHaveText("Low risk");
-  await expect(page.locator("#chapter-2 .risktip li")).toHaveCount(1);
-  await expect(page.locator("#chapter-1 .tpl-kc-text")).toContainText(
+  await expect(page.locator("#segment-2 .risktip li")).toHaveCount(1);
+  await expect(page.locator("#segment-1 .ofx-kc-text")).toContainText(
     "Did the guard reject invalid transitions?",
   );
-  await expect(page.locator("#chapter-1 .chscroll")).toContainText(
+  await expect(page.locator("#segment-1 .chscroll")).toContainText(
     "Introduces the new model",
   );
-  await expect(page.locator("#chapter-1 .filerow")).toHaveCount(1);
-  await expect(page.locator("#chapter-2 .filerow")).toHaveCount(1);
-  await expect(page.locator("#chapter-2 .fname")).toHaveText("main.rs");
+  await expect(page.locator("#segment-1 .filerow")).toHaveCount(1);
+  await expect(page.locator("#segment-2 .filerow")).toHaveCount(1);
+  await expect(page.locator("#segment-2 .fname")).toHaveText("main.rs");
   await expect(page.locator("#files .filerow")).toHaveCount(3);
 
   // Diff bodies render from generated renderedHtml (split data-diff).
   const modelBlock = page.locator(
-    '#chapter-1 .tpl-fileblock[data-filepath="src/model.rs"]',
+    '#segment-1 .ofx-fileblock[data-filepath="src/model.rs"]',
   );
   await expect(modelBlock.locator("pre[data-diff]")).toHaveCount(1);
   await expect(
@@ -200,7 +200,7 @@ test("loads as one offline file with chapters, findings, and diff", async ({
     modelBlock.locator('[data-line="2"][data-line-type^="change-deletion"]'),
   ).toContainText("old_code();");
   const binaryBlock = page.locator(
-    '#files .tpl-fileblock[data-filepath="assets/logo.png"]',
+    '#files .ofx-fileblock[data-filepath="assets/logo.png"]',
   );
   await expect(binaryBlock).toContainText("assets/logo.png");
   await expect(binaryBlock.locator("pre[data-diff]")).toHaveCount(0);
@@ -224,35 +224,35 @@ test("loads as one offline file with chapters, findings, and diff", async ({
   expect(consoleErrors).toEqual([]);
 });
 
-test("What-to-Review card highlights its diff rows and its checkbox checks", async ({ page }) => {
+test("Reviewer checklist card highlights its diff rows and its checkbox checks", async ({ page }) => {
   await openFixture(page);
-  await page.goto(fixtureUrl + "#chapter-1");
-  await expect(page.locator("#chapter-1")).toBeVisible();
+  await page.goto(fixtureUrl + "#segment-1");
+  await expect(page.locator("#segment-1")).toBeVisible();
 
-  const box = page.locator("#chapter-1 .tpl-check").first();
+  const box = page.locator("#segment-1 .ofx-check").first();
   await box.click();
   await expect(box).toHaveAttribute("aria-checked", "true");
-  await expect(page.locator("#chapter-1 .tpl-kc-text").first()).toHaveClass(
-    /tpl-kc-done/,
+  await expect(page.locator("#segment-1 .ofx-kc-text").first()).toHaveClass(
+    /ofx-kc-done/,
   );
   await expect(
-    page.locator('#chapter-1 .tpl-kc-badge[data-kc="1:0"]'),
+    page.locator('#segment-1 .ofx-kc-badge[data-kc="1:0"]'),
   ).toHaveCount(1);
 
-  const card = page.locator("#chapter-1 .tpl-kc-card").first();
+  const card = page.locator("#segment-1 .ofx-kc-card").first();
   await card.click();
   await expect(card).toHaveAttribute("aria-pressed", "true");
   const highlighted = page.locator(
-    '#chapter-1 .tpl-fileblock[data-filepath="src/model.rs"] [data-line="2"].tpl-kc-focused',
+    '#segment-1 .ofx-fileblock[data-filepath="src/model.rs"] [data-line="2"].ofx-kc-focused',
   );
   await expect(highlighted.first()).toContainText("new_code();");
 });
 
-test("chapter row and tabs jump to their sections", async ({ page }) => {
+test("segment row and tabs jump to their sections", async ({ page }) => {
   await openFixture(page);
-  await page.locator('.tab[href="#chapter-2"]').click();
-  await expect(page.locator("#chapter-2")).toBeVisible();
-  expect(new URL(page.url()).hash).toBe("#chapter-2");
+  await page.locator('.tab[href="#segment-2"]').click();
+  await expect(page.locator("#segment-2")).toBeVisible();
+  expect(new URL(page.url()).hash).toBe("#segment-2");
 
   await page.locator('.tab[href="#files"]').click();
   await expect(page.locator("#files")).toBeVisible();
@@ -297,10 +297,10 @@ test("number keys jump routes and ? opens the help dialog", async ({
   page,
 }) => {
   await openFixture(page);
-  // Routes: overview(1), chapter-1(2), chapter-2(3), files(4), ...
+  // Routes: overview(1), segment-1(2), segment-2(3), files(4), ...
   await page.keyboard.press("3");
-  await expect(page.locator("#chapter-2")).toBeVisible();
-  expect(new URL(page.url()).hash).toBe("#chapter-2");
+  await expect(page.locator("#segment-2")).toBeVisible();
+  expect(new URL(page.url()).hash).toBe("#segment-2");
 
   await page.keyboard.press("?");
   await expect(page.locator("#help-dialog")).toBeVisible();
@@ -425,20 +425,20 @@ test("key-change checks persist across reload while marks stay ephemeral", async
   page,
 }) => {
   await openFixture(page);
-  await page.goto(fixtureUrl + "#chapter-1");
-  await expect(page.locator("#chapter-1")).toBeVisible();
+  await page.goto(fixtureUrl + "#segment-1");
+  await expect(page.locator("#segment-1")).toBeVisible();
 
-  const box = page.locator("#chapter-1 .tpl-check").first();
+  const box = page.locator("#segment-1 .ofx-check").first();
   await box.click();
   await expect(box).toHaveAttribute("aria-checked", "true");
 
-  const chapterMark = page.locator(
-    '#chapter-1 .chbar .markbtn[aria-label="Mark chapter as viewed"]',
+  const segmentMark = page.locator(
+    '#segment-1 .chbar .markbtn[aria-label="Mark segment as viewed"]',
   );
-  await chapterMark.click();
-  await expect(chapterMark).toHaveAttribute("aria-pressed", "true");
+  await segmentMark.click();
+  await expect(segmentMark).toHaveAttribute("aria-pressed", "true");
   const fileMark = page.locator(
-    '#chapter-1 .tpl-fileblock[data-filepath="src/model.rs"] .filehead .markbtn',
+    '#segment-1 .ofx-fileblock[data-filepath="src/model.rs"] .filehead .markbtn',
   );
   await fileMark.click();
   await expect(fileMark).toHaveAttribute("aria-pressed", "true");
@@ -448,10 +448,10 @@ test("key-change checks persist across reload while marks stay ephemeral", async
     "data-review-ready",
     "true",
   );
-  await expect(page.locator("#chapter-1")).toBeVisible();
+  await expect(page.locator("#segment-1")).toBeVisible();
   // Key-change checks persist in localStorage; viewed marks do not.
   await expect(box).toHaveAttribute("aria-checked", "true");
-  await expect(chapterMark).toHaveAttribute("aria-pressed", "false");
+  await expect(segmentMark).toHaveAttribute("aria-pressed", "false");
   await expect(fileMark).toHaveAttribute("aria-pressed", "false");
 
   await box.click();
@@ -468,28 +468,28 @@ test("per-line comment editor posts a thread that persists across reload", async
   page,
 }) => {
   await openFixture(page);
-  await page.goto(fixtureUrl + "#chapter-1");
-  await expect(page.locator("#chapter-1")).toBeVisible();
+  await page.goto(fixtureUrl + "#segment-1");
+  await expect(page.locator("#segment-1")).toBeVisible();
 
   const cell = page.locator(
-    '#chapter-1 .tpl-fileblock[data-filepath="src/model.rs"] [data-line="2"][data-line-type^="change-addition"]',
+    '#segment-1 .ofx-fileblock[data-filepath="src/model.rs"] [data-line="2"][data-line-type^="change-addition"]',
   );
   await cell.hover();
-  const addButton = cell.locator(".tpl-addcomment");
+  const addButton = cell.locator(".ofx-addcomment");
   await expect(addButton).toBeVisible();
   await addButton.click();
 
-  const editor = page.locator("#chapter-1 .tpl-comment-editor");
+  const editor = page.locator("#segment-1 .ofx-comment-editor");
   await expect(editor).toBeVisible();
-  await editor.locator(".tpl-comment-input").fill("Guard looks right");
-  await editor.locator(".tpl-comment-submit").click();
+  await editor.locator(".ofx-comment-input").fill("Guard looks right");
+  await editor.locator(".ofx-comment-submit").click();
 
   await expect(
-    page.locator("#chapter-1 .tpl-thread-card").first(),
+    page.locator("#segment-1 .ofx-thread-card").first(),
   ).toContainText("Guard looks right");
 
   const stored: unknown = await page.evaluate(() => {
-    const raw = window.localStorage.getItem("tpl-comments:review_browser1");
+    const raw = window.localStorage.getItem("ofx:notes:review_browser1");
     return raw === null ? null : (JSON.parse(raw) as unknown);
   });
   expect(stored).toEqual([
@@ -505,9 +505,9 @@ test("per-line comment editor posts a thread that persists across reload", async
     "data-review-ready",
     "true",
   );
-  await expect(page.locator("#chapter-1")).toBeVisible();
+  await expect(page.locator("#segment-1")).toBeVisible();
   await expect(
-    page.locator("#chapter-1 .tpl-thread-card").first(),
+    page.locator("#segment-1 .ofx-thread-card").first(),
   ).toContainText("Guard looks right");
 });
 
@@ -522,10 +522,10 @@ test("JSON swap re-renders the new data without a reload", async ({ page }) => {
       throw new Error("run-data block missing");
     }
     const data = JSON.parse(block.textContent ?? "{}") as {
-      chapters: { title: string }[];
+      segments: { title: string }[];
       prologue: { what: string };
     };
-    data.chapters[0]!.title = "Swapped chapter title";
+    data.segments[0]!.title = "Swapped segment title";
     data.prologue.what = "Swapped what text";
     block.textContent = JSON.stringify(data);
     const render = Reflect.get(window, "__openfoxRender") as
@@ -537,19 +537,19 @@ test("JSON swap re-renders the new data without a reload", async ({ page }) => {
     render();
   });
 
-  await expect(page.locator("#chapter-1 .chtitle")).toHaveText(
-    "Swapped chapter title",
+  await expect(page.locator("#segment-1 .chtitle")).toHaveText(
+    "Swapped segment title",
   );
-  await expect(page.locator("#tpl-prologue-card")).toContainText(
+  await expect(page.locator("#ofx-prologue-card")).toContainText(
     "Swapped what text",
   );
   const swappedTitle: unknown = await page.evaluate(() => {
-    const data = Reflect.get(window, "__tplData") as {
-      chapters?: readonly { title?: string }[];
+    const data = Reflect.get(window, "__ofxData") as {
+      segments?: readonly { title?: string }[];
     };
-    return data?.chapters?.[0]?.title;
+    return data?.segments?.[0]?.title;
   });
-  expect(swappedTitle).toBe("Swapped chapter title");
+  expect(swappedTitle).toBe("Swapped segment title");
   const marker: unknown = await page.evaluate(() =>
     Reflect.get(window, "__swapMarker"),
   );

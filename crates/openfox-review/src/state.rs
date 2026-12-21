@@ -1,7 +1,7 @@
 //! Review state (spec §8.2).
 //!
 //! A review is immutable once produced; a new run creates a new
-//! [`generation`](ReviewState::generation).
+//! [`generation`](ReviewerState::generation).
 
 use serde::{Deserialize, Serialize};
 
@@ -35,7 +35,7 @@ impl ReviewStatus {
 /// clock string in `OrchestrationInput::generated_at`; this crate
 /// never reads the system clock, which keeps runs deterministic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewState {
+pub struct ReviewerState {
     /// Deterministic review identity (see `orchestration::run_review`).
     pub review_id: String,
     /// Immutable GitHub repository ID (caller-supplied).
@@ -56,7 +56,7 @@ pub struct ReviewState {
     pub updated_at: String,
 }
 
-impl ReviewState {
+impl ReviewerState {
     /// Fresh `Running` state for a generation about to execute.
     pub fn running(
         review_id: String,

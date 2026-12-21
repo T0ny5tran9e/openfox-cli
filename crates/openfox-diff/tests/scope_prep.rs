@@ -168,8 +168,8 @@ fn committed_pair_resolves_merge_base_and_pins_dual_number_block() {
     );
     assert!(prep.contains("change eleven twelve"), "prep: {prep}");
     let expected_block = concat!(
-        "=== File: nums.txt (modified) +2/-2 | filePath: \"nums.txt\", oldStart: 8 ===\n",
-        "=== Hunk @8: @@ -8,5 +8,5 @@ ===\n",
+        "--- nums.txt [modified] +2/-2 | base line 8 ---\n",
+        "--- hunk @8: @@ -8,5 +8,5 @@ ---\n",
         " 8  8 | eight\n",
         " 9  9 | nine\n",
         "10 10 | ten\n",
@@ -344,22 +344,19 @@ fn prep_hunk_headers_match_snapshot_tuples() {
 
     let mut parsed: BTreeSet<(String, u32)> = BTreeSet::new();
     for line in prep.lines() {
-        let Some(rest) = line.strip_prefix("=== File: ") else {
+        let Some(rest) = line.strip_prefix("--- ") else {
             continue;
         };
-        // `=== File: <path> (<status>) | filePath: "<path>", oldStart: <N> ===`
-        let Some((before, _)) = rest.split_once(" | filePath: \"") else {
+        // `--- <path> [<status>] | base line <N> ---`
+        let Some((before, after)) = rest.split_once(" | base line ") else {
             continue;
         };
-        let path = before.rsplit_once(" (").map_or(before, |(path, _)| path);
-        let Some((_, after)) = line.split_once(", oldStart: ") else {
-            continue;
-        };
+        let path = before.rsplit_once(" [").map_or(before, |(path, _)| path);
         let number: u32 = after
-            .trim_end_matches(" ===")
+            .trim_end_matches(" ---")
             .trim()
             .parse()
-            .expect("oldStart number");
+            .expect("base line number");
         parsed.insert((path.to_owned(), number));
     }
     assert_eq!(parsed, expected);
@@ -421,7 +418,7 @@ fn prep_lists_ignored_files_and_binary_markers_and_extra_instructions_last() {
         "ignored inventory section: {prep}"
     );
     assert!(
-        !prep.contains("=== File: package-lock.json"),
+        !prep.contains("--- package-lock.json"),
         "ignored file has no hunk block: {prep}"
     );
     assert!(prep.contains("[binary]"), "binary marker: {prep}");
@@ -431,10 +428,10 @@ fn prep_lists_ignored_files_and_binary_markers_and_extra_instructions_last() {
     );
     // Section order: STATS < COMMIT MESSAGES < IGNORED < HUNKS < ADDITIONAL.
     let positions = [
-        prep.find("=== STATS ===").expect("stats"),
-        prep.find("=== COMMIT MESSAGES ===").expect("messages"),
+        prep.find("=== INVENTORY ===").expect("stats"),
+        prep.find("=== HISTORY ===").expect("messages"),
         prep.find("=== IGNORED FILES ===").expect("ignored"),
-        prep.find("=== HUNKS ===").expect("hunks"),
+        prep.find("=== PATCH ===").expect("hunks"),
         prep.find("=== ADDITIONAL INSTRUCTIONS ===")
             .expect("instructions"),
     ];

@@ -87,13 +87,13 @@ fn fixture_exercises_both_severities_and_sides() {
     assert_eq!(review.findings[1].severity, Severity::Critical);
     assert_eq!(review.findings[1].side, DiffSide::Left);
     assert_eq!(review.files.len(), 2);
-    assert_eq!(review.chapters.len(), 1);
+    assert_eq!(review.segments.len(), 1);
 }
 
 #[test]
 fn fixture_exercises_v2_fields() {
     let review = Review::parse(FIXTURE).expect("valid fixture parses");
-    assert_eq!(review.schema_version, "2");
+    assert_eq!(review.schema_version, "3");
     assert_eq!(
         review.summary.prologue.motivation.as_deref(),
         Some("The model layer could represent invalid states.")
@@ -142,23 +142,23 @@ fn fixture_exercises_v2_fields() {
         ComplexityLevel::Medium
     );
 
-    let chapter = &review.chapters[0];
-    assert_eq!(chapter.hunk_refs.len(), 2);
-    assert_eq!(chapter.hunk_refs[0].file_path, "src/model.rs");
-    assert_eq!(chapter.hunk_refs[0].old_start, 18);
-    assert_eq!(chapter.key_changes.len(), 1);
-    assert_eq!(chapter.key_changes[0].line_refs.len(), 2);
+    let segment = &review.segments[0];
+    assert_eq!(segment.hunk_refs.len(), 2);
+    assert_eq!(segment.hunk_refs[0].file_path, "src/model.rs");
+    assert_eq!(segment.hunk_refs[0].old_start, 18);
+    assert_eq!(segment.key_changes.len(), 1);
+    assert_eq!(segment.key_changes[0].line_refs.len(), 2);
     assert_eq!(
-        chapter.key_changes[0].line_refs[0].side,
+        segment.key_changes[0].line_refs[0].side,
         LineRefSide::Additions
     );
     assert_eq!(
-        chapter.key_changes[0].line_refs[1].side,
+        segment.key_changes[0].line_refs[1].side,
         LineRefSide::Deletions
     );
-    assert_eq!(chapter.risk, Some(RiskLevel::Medium));
-    assert_eq!(chapter.risk_reasons.len(), 1);
-    assert!(chapter.checked_clear.is_some());
+    assert_eq!(segment.risk, Some(RiskLevel::Medium));
+    assert_eq!(segment.risk_reasons.len(), 1);
+    assert!(segment.clearance_note.is_some());
 
     assert_eq!(review.quality.status, QualityStatus::Full);
     assert!(review.quality.warnings.is_empty());
@@ -177,8 +177,8 @@ const V1_MINIMAL: &str = r#"{
     "prologue": "What changed and why",
     "risk_context": "Areas requiring attention"
   },
-  "chapters": [{
-    "id": "chapter_001",
+  "segments": [{
+    "id": "segment_001",
     "title": "Data model changes",
     "summary": "Introduces the new model",
     "file_paths": ["src/model.rs"],
@@ -190,10 +190,10 @@ const V1_MINIMAL: &str = r#"{
 }"#;
 
 #[test]
-fn v1_migrates_to_v2_preserving_prologue_and_risk() {
+fn v1_migrates_to_v3_preserving_prologue_and_risk() {
     let review = Review::parse(V1_MINIMAL).expect("v1 document migrates");
     assert_eq!(review.schema_version, SCHEMA_VERSION);
-    assert_eq!(review.schema_version, "2");
+    assert_eq!(review.schema_version, "3");
     assert_eq!(
         review.summary.prologue.outcome.as_deref(),
         Some("What changed and why")
@@ -207,13 +207,13 @@ fn v1_migrates_to_v2_preserving_prologue_and_risk() {
     assert_eq!(review.summary.title, "Review summary");
     assert_eq!(review.summary.risk_context, "Areas requiring attention");
 
-    let chapter = &review.chapters[0];
-    assert_eq!(chapter.risk, Some(RiskLevel::Medium));
-    assert!(chapter.hunk_refs.is_empty());
-    assert!(chapter.key_changes.is_empty());
-    assert!(chapter.risk_reasons.is_empty());
-    assert_eq!(chapter.checked_clear, None);
-    assert_eq!(chapter.file_paths, vec!["src/model.rs".to_owned()]);
+    let segment = &review.segments[0];
+    assert_eq!(segment.risk, Some(RiskLevel::Medium));
+    assert!(segment.hunk_refs.is_empty());
+    assert!(segment.key_changes.is_empty());
+    assert!(segment.risk_reasons.is_empty());
+    assert_eq!(segment.clearance_note, None);
+    assert_eq!(segment.file_paths, vec!["src/model.rs".to_owned()]);
 
     assert_eq!(review.quality.status, QualityStatus::Degraded);
     assert_eq!(
@@ -224,7 +224,7 @@ fn v1_migrates_to_v2_preserving_prologue_and_risk() {
     let serialized = serde_json::to_string(&review).expect("migrated review serializes");
     let reparsed = Review::parse(&serialized).expect("migrated v2 round-trips");
     assert_eq!(reparsed, review);
-    assert!(serialized.contains(r#""schema_version":"2""#));
+    assert!(serialized.contains(r#""schema_version":"3""#));
 }
 
 #[test]
@@ -237,19 +237,19 @@ fn v1_unknown_risk_fails_closed() {
 }
 
 #[test]
-fn v1_nested_chapters_inside_summary_reports_shape_hint() {
+fn v1_nested_segments_inside_summary_reports_shape_hint() {
     let mut value: Value = serde_json::from_str(V1_MINIMAL).expect("v1 fixture parses as JSON");
-    let chapters = value
+    let segments = value
         .as_object_mut()
         .expect("object")
-        .remove("chapters")
-        .expect("v1 chapters present");
+        .remove("segments")
+        .expect("v1 segments present");
     value["summary"]
         .as_object_mut()
         .expect("summary object")
-        .insert("chapters".to_owned(), chapters);
+        .insert("segments".to_owned(), segments);
     let doc = value.to_string();
-    let err = Review::parse(&doc).expect_err("nested v1 chapters rejected");
+    let err = Review::parse(&doc).expect_err("nested v1 segments rejected");
     assert!(
         err.to_string().contains("nested inside"),
         "hint names the nesting mistake: {err}"
@@ -259,7 +259,7 @@ fn v1_nested_chapters_inside_summary_reports_shape_hint() {
 #[test]
 fn v2_unknown_enum_values_fail_closed() {
     let mut value = fixture_value();
-    value["chapters"][0]["risk"] = Value::from("extreme");
+    value["segments"][0]["risk"] = Value::from("extreme");
     assert!(matches!(
         parse_review(&value),
         Err(SchemaError::MalformedJson(_))
@@ -280,7 +280,7 @@ fn v2_unknown_enum_values_fail_closed() {
     ));
 
     let mut value = fixture_value();
-    value["chapters"][0]["key_changes"][0]["line_refs"][0]["side"] = Value::from("both");
+    value["segments"][0]["key_changes"][0]["line_refs"][0]["side"] = Value::from("both");
     assert!(matches!(
         parse_review(&value),
         Err(SchemaError::MalformedJson(_))
@@ -298,47 +298,87 @@ fn v2_unknown_enum_values_fail_closed() {
 fn v2_new_fields_default_when_absent() {
     let mut value = fixture_value();
     value.as_object_mut().expect("object").remove("quality");
-    let chapter = value["chapters"][0].as_object_mut().expect("object");
-    chapter.remove("hunk_refs");
-    chapter.remove("key_changes");
-    chapter.remove("risk_reasons");
-    chapter.remove("checked_clear");
-    chapter.insert("risk".to_owned(), Value::Null);
+    let segment = value["segments"][0].as_object_mut().expect("object");
+    segment.remove("hunk_refs");
+    segment.remove("key_changes");
+    segment.remove("risk_reasons");
+    segment.remove("clearance_note");
+    segment.insert("risk".to_owned(), Value::Null);
 
     let review = parse_review(&value).expect("v2 without new fields parses");
     assert_eq!(review.quality.status, QualityStatus::Full);
     assert!(review.quality.warnings.is_empty());
-    let chapter = &review.chapters[0];
-    assert!(chapter.hunk_refs.is_empty());
-    assert!(chapter.key_changes.is_empty());
-    assert!(chapter.risk_reasons.is_empty());
-    assert_eq!(chapter.checked_clear, None);
-    assert_eq!(chapter.risk, None);
+    let segment = &review.segments[0];
+    assert!(segment.hunk_refs.is_empty());
+    assert!(segment.key_changes.is_empty());
+    assert!(segment.risk_reasons.is_empty());
+    assert_eq!(segment.clearance_note, None);
+    assert_eq!(segment.risk, None);
 }
 
 #[test]
 fn unknown_schema_version_fails_closed() {
     let mut value = fixture_value();
-    value["schema_version"] = Value::from("3");
+    value["schema_version"] = Value::from("99");
     assert_eq!(
         parse_review(&value),
         Err(SchemaError::UnsupportedVersion {
-            found: "3".to_owned(),
-            expected: "2".to_owned(),
+            found: "99".to_owned(),
+            expected: "3".to_owned(),
         })
     );
 }
 
 #[test]
-fn nested_chapters_inside_summary_reports_shape_hint() {
+fn v2_document_migrates_to_v3() {
+    fn downgrade(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                if let Some(segments) = map.remove("segments") {
+                    map.insert("chapters".to_owned(), segments);
+                }
+                if let Some(note) = map.remove("clearance_note") {
+                    map.insert("checked_clear".to_owned(), note);
+                }
+                for slot in map.values_mut() {
+                    downgrade(slot);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(downgrade),
+            Value::String(text) => {
+                *text = match text.as_str() {
+                    "unfamiliar-approach" => "new-pattern".to_owned(),
+                    "missing-test-coverage" => "testing-gap".to_owned(),
+                    "complexity-risk" => "high-complexity".to_owned(),
+                    _ => return,
+                };
+            }
+            _ => {}
+        }
+    }
     let mut value = fixture_value();
-    let chapters = value
+    value["summary"]["prologue"]["focus_areas"][0]["type"] = Value::from("unfamiliar-approach");
+    downgrade(&mut value);
+    value["schema_version"] = Value::from("2");
+    let review = parse_review(&value).expect("v2 document migrates");
+    assert_eq!(review.schema_version, "3");
+    assert_eq!(
+        review.summary.prologue.focus_areas[0].r#type,
+        FocusAreaType::UnfamiliarApproach
+    );
+    assert!(review.segments[0].clearance_note.is_some());
+}
+
+#[test]
+fn nested_segments_inside_summary_reports_shape_hint() {
+    let mut value = fixture_value();
+    let segments = value
         .as_object_mut()
         .expect("object")
-        .remove("chapters")
-        .expect("fixture chapters");
-    value["summary"]["chapters"] = chapters;
-    let err = parse_review(&value).expect_err("nested chapters must fail");
+        .remove("segments")
+        .expect("fixture segments");
+    value["summary"]["segments"] = segments;
+    let err = parse_review(&value).expect_err("nested segments must fail");
     assert!(
         err.to_string().contains("nested inside"),
         "error must name the nesting mistake, got: {err}"
@@ -346,7 +386,7 @@ fn nested_chapters_inside_summary_reports_shape_hint() {
     assert_eq!(
         err,
         SchemaError::MalformedJson(
-            "chapters/files/findings/quality nested inside `summary`; move them to the top level"
+            "segments/files/findings/quality nested inside `summary`; move them to the top level"
                 .to_owned()
         )
     );
@@ -381,7 +421,7 @@ fn serde_diag_missing_closing_brace_is_eof_with_position() {
 
 #[test]
 fn serde_diag_missing_closing_bracket_is_eof_with_position() {
-    let message = malformed_message("{\"schema_version\": \"2\", \"chapters\": [\"chapter-1\"");
+    let message = malformed_message("{\"schema_version\": \"2\", \"segments\": [\"segment-1\"");
     assert!(message.contains("line 1 column"), "message: {message}");
     assert!(message.contains("[eof]"), "message: {message}");
 }

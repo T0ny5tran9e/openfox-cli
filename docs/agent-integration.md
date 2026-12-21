@@ -22,7 +22,7 @@ flowchart TD
     validate --> review[Validated Review IR]
 ```
 
-- **Mode A.** The session agent reads the chapter plan, writes chapter content, and the result passes the same schema validation as Mode B. No `opencode run` invocation exists. Timing out or capping a child process is meaningless here because there is no child.
+- **Mode A.** The session agent reads the segment plan, writes segment content, and the result passes the same schema validation as Mode B. No `opencode run` invocation exists. Timing out or capping a child process is meaningless here because there is no child.
 - **Mode B.** `openfox-agent` spawns `opencode run` per agent call, captures its output, and hands the extracted text to validation. The rest of this document describes Mode B only.
 
 ## ⚙️ Invocation contract
@@ -37,7 +37,7 @@ flowchart TD
 ### Working directory
 
 - The child process current directory is the target project directory. This is the source of truth for where the agent reads files.
-- Where the installed OpenCode accepts a `--dir` option, the CLI also passes the project through `--dir`. Passing both is deliberate: the current directory works on every version, and `--dir` matches the documented CLI surface[^opencode-cli].
+- The current directory is the only mechanism: no `--dir` argv is passed (argv is exactly `run --format json` plus an optional `--model`).
 - A relative project path is resolved against the operator current directory before the spawn. The child never inherits a surprise working directory.
 
 ### Model selection
@@ -49,12 +49,12 @@ flowchart TD
 ## 📨 Output contract: NDJSON text parts
 
 - With `--format json`, `opencode run` emits NDJSON: one JSON object per line, streamed as the run proceeds (pinned OpenCode v1.19.6 source, `packages/opencode/src/cli/cmd/run.ts`).
-- Each line is a JSON event. Completed text-type parts hold their text at `part.text`. The adapter concatenates the `part.text` values of completed text-type parts only, in arrival order. That concatenation, and only that concatenation, is the agent response text.
+- Each line is a JSON event. Completed text-type parts hold their text at `part.text`. The adapter keeps only the **last** completed `"type":"text"` event's `part.text` (token usage likewise comes from the last `step_finish` event); that final text is the agent response text.
 - Events without `part.text`, and part types other than text, contribute no review content. They may feed bounded diagnostics, nothing more.
-- A line that is not valid JSON, or an event stream with no text at all, is an invalid response. It fails validation downstream and is reported as an agent error. It is never partially accepted as a chunk of a review.
+- Non-JSON lines are skipped as noise. An event stream with no text at all is an invalid response: it fails validation downstream and is reported as a provider error, never partially accepted as a chunk of a review.
 - Trailing whitespace and newlines at the very end of the assembled text are trimmed. Internal text is preserved verbatim for the validator.
 
-Agent-produced text is sanitized before strict IR validation: unknown keys stripped at every level, chapter files rescued to file_paths; file/feedback/config inputs remain deny-unknown strict.
+Agent-produced text is sanitized before strict IR validation: unknown keys stripped at every level, segment files rescued to file_paths; file/feedback/config inputs remain deny-unknown strict.
 
 ## 🚦 Exit codes, timeouts, and caps
 
@@ -70,19 +70,19 @@ Agent-produced text is sanitized before strict IR validation: unknown keys strip
 
 - Every Mode B agent call runs under a timeout. The timeout covers the whole call: stdin write, process run, and stdout read.
 - On expiry the adapter kills the child process and reports a timeout error. A killed child writes nothing.
-- The default provider timeout is 600s and the default output cap is 2,000,000 bytes. There is no `--timeout` flag; set `OPENFOX_LLM_TIMEOUT_SECONDS` or the `timeout_seconds` key in `.openfox/config.toml`. `openfox doctor` reports the effective value.
+- The default provider timeout is 600s and the default output cap is 2,000,000 bytes. There is no `--timeout` flag; set `OPENFOX_LLM_TIMEOUT_SECONDS` or the `timeout_seconds` key in `.openfox/config.toml`.
 
 ### Output caps
 
-- Stdout is capped (default cap 2,000,000 bytes). Output beyond the cap is not collected further, the child is stopped, and the call fails as oversized. Oversized output never reaches the validator.
+- Stdout is capped (default cap 2,000,000 bytes). The adapter collects the child's stdout under the timeout; the bounded wrapper then checks the assembled text length, and oversized text fails as a provider error without reaching the validator. Output size alone does not stop the child.
 - Stderr is capped separately and kept only as bounded diagnostics: a limited number of non-empty lines, each length-capped. Raw stderr is never embedded whole in errors, JSON output, or review files.
 - Secret-shaped strings in diagnostics are redacted before display. Diagnostics must never become a side channel for credentials.
 
 ## 🔁 Failure behavior: no silent fallback
 
-- There is exactly one Mode B agent path per invocation: the installed `opencode` CLI, under this contract.
+- There is exactly one Mode B agent path per invocation: the installed `opencode` CLI, under this contract. The one exception is an explicitly configured fallback provider pool (disabled by default): configured candidates are tried in order, each with its per-candidate model, and auth failures stop the chain.
 - If that path fails for any reason (missing binary, bad version probe, non-zero exit, timeout, oversized output, empty text, invalid NDJSON, schema failure), the command fails with a structured error and a non-zero OpenFox exit code.
-- OpenFox never substitutes another agent CLI, never substitutes another model, never falls back to a direct LLM API, and never reuses output from a previous run as if it were fresh.
+- Outside that explicit fallback pool, OpenFox never substitutes another agent CLI, another model, or a direct LLM API, and never reuses output from a previous run as if it were fresh.
 - --agent also accepts claude-code, pi, and direct from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode. The agent trait is the seam for them, under the rule **same trait, later**: a future adapter pins its own version, shape, output format, and exit codes in this document before it ships.
 
 ## 🛡 Safety invariants for implementers
@@ -99,10 +99,9 @@ Agent-produced text is sanitized before strict IR validation: unknown keys strip
 
 `openfox doctor` reports, for the pinned contract:
 
-- Whether `opencode` exists on `PATH`, and its probed version string.
-- Whether the probed version matches the pinned v1.19.6 behavior.
-- The effective timeout and output cap values that a Mode B call would use.
-- The project directory that would become the child current directory.
+- Whether `opencode`, `pi`, and `claude` exist on `PATH`, with probed version strings (for `opencode`, also whether `--format json` is supported; no pinned-version comparison is made).
+- Git availability.
+- Config provider/model validity for the selected project (`--repo`, default current directory).
 
 `doctor` never installs, upgrades, or reconfigures OpenCode. It reports state and exits.
 

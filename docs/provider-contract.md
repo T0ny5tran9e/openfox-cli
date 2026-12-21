@@ -16,10 +16,10 @@ Pinned to OpenCode `run` behavior, currently v1.19.6[^opencode-cli]:
 
 - **Invocation.** `opencode run --format json`, with `--model <provider/model>` added only when the operator supplied a model. When no model is supplied, no `--model` flag is passed and OpenCode uses its own configured default. OpenFox invents no model.
 - **Prompt delivery.** Prompt bytes on stdin, then stdin closed. EOF ends the prompt. The prompt never appears in argv.
-- **Working directory.** The child current directory is the target project. The CLI also passes the project through `--dir` where the installed version accepts it. The current directory is the source of truth.
-- **Output.** `--format json` emits NDJSON, one JSON event per line. The adapter takes response text from the `part.text` field of text events. Other part types contribute no review content.
+- **Working directory.** The child current directory is the target project; it is the only mechanism (no `--dir` argv is passed).
+- **Output.** `--format json` emits NDJSON, one JSON event per line. The adapter keeps only the last text event's `part.text`; non-JSON lines are skipped as noise and other part types contribute no review content.
 - **Exit codes.** Exit `0` means stdout may be read (and must still pass schema validation). Any non-zero exit is a provider error. Partial output from a failed run is never treated as a review.
-- **Bounds.** The 600s default timeout and 2,000,000 byte output cap apply. A run that exceeds either is killed and reported as an error. Oversized output never reaches the validator.
+- **Bounds.** The 600s default timeout and 2,000,000 byte output cap apply. A run exceeding the timeout is killed and reported as an error. Oversized assembled text fails as a provider error and never reaches the validator; output size alone does not stop the child.
 - **Auth.** OpenCode reads its own configuration and auth state. OpenFox passes no credentials of its own to the child.
 
 Mode A (agent-native inside a current OpenCode session, `/openfox-partition`) uses none of this. No child process starts, so there is nothing to time out or capture.
@@ -33,7 +33,7 @@ Both exist in `crates/openfox-agent/` behind the same trait. They are not the cl
 
 ## 🌐 Direct provider (brief)
 
-The direct adapter (`direct.rs`) sends a Chat Completions request to a configured OpenAI-compatible endpoint over HTTPS, with the key read from the config-named environment variable and sent only as the `Authorization` header. It requests strict structured output and fails with a typed capability error when the endpoint cannot provide it. It never downgrades to prose parsing silently. v1 does not require a direct API key, and the standalone CLI path above does not depend on this adapter.
+The direct adapter (`direct.rs`) sends a Chat Completions request to a configured OpenAI-compatible endpoint over HTTPS by default (`http://` endpoints are also accepted), with the key read from the config-named environment variable and sent only as the `Authorization` header. It requests strict structured output and fails with a typed capability error when the endpoint cannot provide it. It never downgrades to prose parsing silently. v1 does not require a direct API key, and the standalone CLI path above does not depend on this adapter.
 
 ## 🚦 Exit-code classes
 
@@ -47,6 +47,7 @@ Provider failures are exit `3`. The surrounding CLI classes are:
 | `3` | Provider or agent failure |
 | `4` | Schema validation failure |
 | `5` | Git or diff failure |
+| `6` | Degraded quality (outputs written) |
 | `8` | Stale feedback (wrong generation or head SHA) |
 | `9` | Security refusal, such as credential-shaped render input |
 

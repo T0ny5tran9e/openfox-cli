@@ -23,9 +23,9 @@ outside `src/` and are never compiled; only the feature versions in `src/` build
 ## 🚨 Expected findings
 
 A correct review of the feature branch relative to `baseline/` reports exactly
-these defects, grouped into one chapter per area:
+these defects, grouped into one segment per area:
 
-| chapter | file | line | severity | defect |
+| segment | file | line | severity | defect |
 |---|---|---|---|---|
 | auth | `src/auth.rs` | 6 | critical | `starts_with("valid-token")` accepts any token with the valid prefix, e.g. `valid-token-forged` |
 | billing | `src/billing.rs` | 6 | warning | unchecked `sum()` overflows (panic in debug, wrap in release) instead of reporting an error |

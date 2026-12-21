@@ -25,7 +25,7 @@ const APP_MOUNT: &str = "<main id=\"app\">";
 /// Top-level run-data keys the template's renderer consumes; a parsed
 /// document missing any of them would render blank sections in the
 /// browser even though the JSON itself is valid.
-const RUN_DATA_KEYS: [&str; 4] = ["prologue", "chapters", "files", "findings"];
+const RUN_DATA_KEYS: [&str; 4] = ["prologue", "segments", "files", "findings"];
 
 /// Validate a rendered review HTML document structurally.
 ///
@@ -183,7 +183,7 @@ mod tests {
         format!(
             "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n\
              <main id=\"app\"><div class=\"loading\">loading</div></main>\n\
-             {RUN_DATA_OPEN}{{\"prologue\": {{}}, \"chapters\": [], \"files\": [], \"findings\": []}}</script>\n\
+             {RUN_DATA_OPEN}{{\"prologue\": {{}}, \"segments\": [], \"files\": [], \"findings\": []}}</script>\n\
              </body>\n</html>\n"
         )
     }
@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn broken_json_in_run_data_block_is_flagged() {
         let html = good_document().replace(
-            "{\"prologue\": {}, \"chapters\": [], \"files\": [], \"findings\": []}",
+            "{\"prologue\": {}, \"segments\": [], \"files\": [], \"findings\": []}",
             "{not json}",
         );
         assert_problem(&html, "not valid JSON");
@@ -243,13 +243,13 @@ mod tests {
     #[test]
     fn missing_run_data_keys_are_flagged() {
         let html = good_document().replace(
-            "{\"prologue\": {}, \"chapters\": [], \"files\": [], \"findings\": []}",
-            "{\"prologue\": {}, \"chapters\": []}",
+            "{\"prologue\": {}, \"segments\": [], \"files\": [], \"findings\": []}",
+            "{\"prologue\": {}, \"segments\": []}",
         );
         assert_problem(&html, "missing top-level keys: files, findings");
 
         let not_object = good_document().replace(
-            "{\"prologue\": {}, \"chapters\": [], \"files\": [], \"findings\": []}",
+            "{\"prologue\": {}, \"segments\": [], \"files\": [], \"findings\": []}",
             "[1, 2, 3]",
         );
         assert_problem(&not_object, "not a JSON object");

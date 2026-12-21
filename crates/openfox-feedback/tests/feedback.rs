@@ -84,7 +84,7 @@ fn qa_happy_section_18_5_round_trip() {
             None,
             1,
             1,
-            "Selector: section.chapter > article.finding",
+            "Selector: section.segment > article.finding",
         ),
         entry(
             "fb_clarify",

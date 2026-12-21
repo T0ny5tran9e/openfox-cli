@@ -109,15 +109,15 @@ pub fn build_prompt(
     prompt.push_str(
         "\"}.\n\
          - \"files\" must list every changed file below with its exact path, status, additions, and deletions.\n\
-         - \"chapters\" must cover every changed file listed below at least once.\n\
-         - Each chapter uses \"file_paths\" (an array of path strings, never \"files\"); top-level \
+         - \"segments\" must cover every changed file listed below at least once.\n\
+         - Each segment uses \"file_paths\" (an array of path strings, never \"files\"); top-level \
          \"files\" entries are objects with \"path\", \"status\", \"additions\", and \"deletions\".\n\
          - \"summary\" must contain a non-empty \"title\", a structured \"prologue\" object, and \
          \"risk_context\". The prologue object has \"motivation\", \"root_cause\", \"outcome\", \
          \"diagram\", \"key_changes\" ([{\"summary\", \"description\"}]), \"focus_areas\" \
           ([{\"type\", \"severity\", \"title\", \"description\", \"locations\"}]), and \
-          \"focus_areas[].type\" is one of \"security\"|\"breaking-change\"|\"high-complexity\"|\
-          \"data-integrity\"|\"new-pattern\"|\"architecture\"|\"performance\"|\"testing-gap\"; \
+          \"focus_areas[].type\" is one of \"security\"|\"breaking-change\"|\"complexity-risk\"|\
+          \"data-integrity\"|\"unfamiliar-approach\"|\"architecture\"|\"performance\"|\"missing-test-coverage\"; \
           \"complexity\" ({\"level\": \"low\"|\"medium\"|\"high\"|\"very-high\", \"reasoning\"}); \
            \"outcome\" must be non-empty; diagram: Mermaid source without code fences, or null. \
           \"focus_areas[].severity\" is \"critical\"|\"high\"|\"medium\"|\"info\" (never \
@@ -126,36 +126,36 @@ pub fn build_prompt(
          to null unless either is grounded in the commit messages or the diff itself; a guess \
          must read as a guess (\"appears to\", \"likely because\") and never as an asserted fact. \
          Judge \"complexity\" from the churn: total additions plus deletions and the file count.\n\
-         - \"chapters\" tell one story arc (foundation first, then core changes, then \
-         integration); 2-6 chapters is typical. Keep tests with the implementation they cover. \
+         - \"segments\" tell one story arc (foundation first, then core changes, then \
+         integration); 2-6 segments is typical. Keep tests with the implementation they cover. \
          Put docs, lockfiles, generated noise, and ignore-filtered files in a single Other / \
-         support chapter. Every changed file must appear in at least one chapter's \
-          \"file_paths\", and every non-ignored hunk MUST be referenced exactly once by some chapter's \"hunk_refs\" (a missing, extra, or duplicate reference rejects the whole review).\n\
-         - Each chapter \"summary\" leads with the impact (2-4 sentences), links causally to \
+         support segment. Every changed file must appear in at least one segment's \
+          \"file_paths\", and every non-ignored hunk MUST be referenced exactly once by some segment's \"hunk_refs\" (a missing, extra, or duplicate reference rejects the whole review).\n\
+         - Each segment \"summary\" leads with the impact (2-4 sentences), links causally to \
          what the change enables or prevents, and may use Markdown inline code and lists but \
-         never raw HTML. Phrase \"risk\" as the consequence if this chapter is missed \
+         never raw HTML. Phrase \"risk\" as the consequence if this segment is missed \
          (\"low\"|\"medium\"|\"high\") and give the reasons as free strings in \"risk_reasons\".\n\
          - \"hunk_refs\" are machine-validated against the diff: each {\"file_path\", \
          \"old_start\"} pair must name a listed file and that file's real hunk old_start \
          (0 is allowed for an added or renamed file); a dangling reference rejects the whole \
          review. \"key_changes\" are judgment questions for the reviewer, each with \"line_refs\" \
          ([{\"file_path\", \"side\": \"additions\"|\"deletions\", \"start_line\", \"end_line\"}]). All line numbers are absolute file line numbers on the named side (additions = new-side numbers from the hunk headers; never positions counted inside a hunk). Escape double quotes and backslashes in string values; numbers must be finite; copy identity fields exactly as supplied, including generated_at.\n\
-         - QUALITY FLOOR (disclosed, checked after generation): a substantive chapter (at \
+         - QUALITY FLOOR (disclosed, checked after generation): a substantive segment (at \
          least 20 changed lines across its files, or at least 3 files) needs at least one \
-         linked finding or at least one key-change question; \"checked_clear\" may record \
-         what you checked on non-substantive or ignored chapters but never substitutes \
-         for a finding or key-change question on a substantive chapter (it is an \
+         linked finding or at least one key-change question; \"clearance_note\" may record \
+         what you checked on non-substantive or ignored segments but never substitutes \
+         for a finding or key-change question on a substantive segment (it is an \
          optional note only and does not satisfy the floor); docs/config-only support \
-         chapters are exempt from this floor (prose/metadata files only: `.md`/`.markdown`, \
+         segments are exempt from this floor (prose/metadata files only: `.md`/`.markdown`, \
          `.rst`, `.adoc`, `LICENSE*`/`CHANGELOG*` basenames, `.gitignore`/`.gitattributes`/`.editorconfig`; \
          semantic config such as `.toml`/`.yaml`/`.yml`/`.json` is NOT exempt, and a mixed \
-         chapter is not exempt) — never invent a meta/tooling question to satisfy the floor, \
-         and degradation on a non-exempt chapter is honest output; a review with no findings \
-         and no key changes anywhere is also below the floor, unless every chapter is exempt \
+         segment is not exempt) — never invent a meta/tooling question to satisfy the floor, \
+         and degradation on a non-exempt segment is honest output; a review with no findings \
+         and no key changes anywhere is also below the floor, unless every segment is exempt \
          (solo-exempt review is full). Falling below the floor does not \
          reject the review, but it marks the report degraded (exit 6).\n\
          - Files marked \"ignored: true\" below are inventory-only: their hunks are omitted, \
-         so place them in the Other / support chapter and base nothing on their content.\n\
+         so place them in the Other / support segment and base nothing on their content.\n\
          - \"quality\" must be exactly {\"status\": \"full\", \"warnings\": []} in your output; \
          the pipeline overwrites it with the computed quality tier. No repair round follows, \
          so emit the complete skeleton below in one pass.\n\
@@ -208,7 +208,7 @@ pub fn build_prompt(
          \"focus_areas\": [{\"type\": \"security\", \"severity\": \"info\", \"title\": \"x\", \
          \"description\": \"x\", \"locations\": [\"x\"]}], \
          \"complexity\": {\"level\": \"low\", \"reasoning\": \"x\"}}, \"risk_context\": \"x\"},\n\
-         \"chapters\": [{\"id\": \"x\", \"title\": \"x\", \"summary\": \"x\", \
+         \"segments\": [{\"id\": \"x\", \"title\": \"x\", \"summary\": \"x\", \
          \"file_paths\": [\"x\"], \
          \"hunk_refs\": [{\"file_path\": \"x\", \"old_start\": ",
     );
@@ -222,7 +222,7 @@ pub fn build_prompt(
     prompt.push_str(&example_line.to_string());
     prompt.push_str(
          "}]}], \"risk\": \"low\", \"risk_reasons\": [\"x\"], \"finding_ids\": [\"x\"], \
-         \"checked_clear\": null}],\n\
+         \"clearance_note\": null}],\n\
          \"files\": [{\"path\": \"x\", \"status\": \"x\", \"additions\": 0, \"deletions\": 0}],\n\
          \"findings\": [{\"id\": \"x\", \"severity\": \"warning\", \"title\": \"x\", \"body\": \"x\", \
          \"file_path\": \"x\", \"start_line\": ",

@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 use crate::error::ReviewError;
 use crate::normalize::{ExpectedIdentity, validate_against_snapshot};
 use crate::prompt::{PromptContext, build_prompt};
-use crate::state::ReviewState;
+use crate::state::ReviewerState;
 
 /// Title of the deterministic empty-diff review.
 pub const EMPTY_REVIEW_TITLE: &str = "No changes";
@@ -50,7 +50,7 @@ pub struct OrchestrationInput {
     /// Explicitly configured model ID (never defaulted here).
     pub model_id: String,
     /// Caller-supplied timestamp string for `generated_at` and
-    /// review-state timestamps.
+    /// reviewer-state timestamps.
     pub generated_at: String,
     /// Review generation; `None` (or `Some(0)`) means generation 1.
     pub generation: Option<u64>,
@@ -79,7 +79,7 @@ pub struct ReviewOutcome {
     /// Validated Review IR.
     pub review: Review,
     /// Review state with status `Complete`.
-    pub state: ReviewState,
+    pub state: ReviewerState,
     /// Diff snapshot the review was validated against.
     pub snapshot: DiffSnapshot,
     /// Bounded provider response, when the provider was called.
@@ -138,7 +138,7 @@ fn validate_input(input: &OrchestrationInput) -> Result<(), ReviewError> {
     Ok(())
 }
 
-/// Build the deterministic empty-diff Review IR (zero chapters,
+/// Build the deterministic empty-diff Review IR (zero segments,
 /// zero findings, status handled by the caller).
 fn empty_review(input: &OrchestrationInput, snapshot: &DiffSnapshot, review_id: &str) -> Review {
     Review {
@@ -164,7 +164,7 @@ fn empty_review(input: &OrchestrationInput, snapshot: &DiffSnapshot, review_id: 
             },
             risk_context: EMPTY_REVIEW_RISK_CONTEXT.to_owned(),
         },
-        chapters: Vec::new(),
+        segments: Vec::new(),
         files: Vec::<FileEntry>::new(),
         findings: Vec::new(),
         quality: QualityReport::default(),
@@ -177,7 +177,7 @@ fn retain_only(map: &mut Map<String, Value>, allowed: &[&str]) {
 
 /// Sanitize untrusted model output before strict parsing: retain only
 /// the known `Review` keys at every level, normalize finding severity
-/// aliases, and rescue a chapter that used `files` (strings or
+/// aliases, and rescue a segment that used `files` (strings or
 /// `{path}` objects) instead of `file_paths`.
 /// Non-JSON input passes through unchanged so the existing parse
 /// error surfaces identically. Model-output-only: file/CLI inputs
@@ -200,7 +200,7 @@ fn sanitize_model_review_json(text: &str) -> String {
             "head_sha",
             "generated_at",
             "summary",
-            "chapters",
+            "segments",
             "files",
             "findings",
             "quality",
@@ -255,7 +255,7 @@ fn sanitize_model_review_json(text: &str) -> String {
                             area,
                             &["type", "severity", "title", "description", "locations"],
                         );
-                        // Focus-area severity uses the stage vocabulary
+                        // Focus-area severity uses its own vocabulary
                         // (critical|high|medium|info), which differs from
                         // finding severity (critical|warning|info); models
                         // conflate them, so alias the finding words here.
@@ -292,12 +292,12 @@ fn sanitize_model_review_json(text: &str) -> String {
                         &[
                             "security",
                             "breaking-change",
-                            "high-complexity",
+                            "complexity-risk",
                             "data-integrity",
-                            "new-pattern",
+                            "unfamiliar-approach",
                             "architecture",
                             "performance",
-                            "testing-gap",
+                            "missing-test-coverage",
                         ],
                     ) && valid("severity", &["critical", "high", "medium", "info"])
                 });
@@ -324,15 +324,15 @@ fn sanitize_model_review_json(text: &str) -> String {
     if let Some(quality) = root.get_mut("quality").and_then(Value::as_object_mut) {
         retain_only(quality, &["status", "warnings"]);
     }
-    if let Some(chapters) = root.get_mut("chapters").and_then(Value::as_array_mut) {
-        for chapter in chapters {
-            let Some(chapter) = chapter.as_object_mut() else {
+    if let Some(segments) = root.get_mut("segments").and_then(Value::as_array_mut) {
+        for segment in segments {
+            let Some(segment) = segment.as_object_mut() else {
                 continue;
             };
-            let rescued = if chapter.contains_key("file_paths") {
+            let rescued = if segment.contains_key("file_paths") {
                 None
             } else {
-                chapter.get("files").and_then(Value::as_array).map(|files| {
+                segment.get("files").and_then(Value::as_array).map(|files| {
                     files
                         .iter()
                         .filter_map(|entry| match entry {
@@ -347,10 +347,10 @@ fn sanitize_model_review_json(text: &str) -> String {
                 })
             };
             if let Some(paths) = rescued {
-                chapter.insert("file_paths".to_owned(), Value::Array(paths));
+                segment.insert("file_paths".to_owned(), Value::Array(paths));
             }
             retain_only(
-                chapter,
+                segment,
                 &[
                     "id",
                     "title",
@@ -361,17 +361,17 @@ fn sanitize_model_review_json(text: &str) -> String {
                     "risk",
                     "risk_reasons",
                     "finding_ids",
-                    "checked_clear",
+                    "clearance_note",
                 ],
             );
-            if let Some(hunk_refs) = chapter.get_mut("hunk_refs").and_then(Value::as_array_mut) {
+            if let Some(hunk_refs) = segment.get_mut("hunk_refs").and_then(Value::as_array_mut) {
                 for hunk_ref in hunk_refs {
                     if let Some(hunk_ref) = hunk_ref.as_object_mut() {
                         retain_only(hunk_ref, &["file_path", "old_start"]);
                     }
                 }
             }
-            if let Some(key_changes) = chapter.get_mut("key_changes").and_then(Value::as_array_mut)
+            if let Some(key_changes) = segment.get_mut("key_changes").and_then(Value::as_array_mut)
             {
                 for key_change in key_changes {
                     if let Some(key_change) = key_change.as_object_mut() {
@@ -413,7 +413,7 @@ fn sanitize_model_review_json(text: &str) -> String {
                     }
                 }
             }
-            let normalized_risk = chapter
+            let normalized_risk = segment
                 .get("risk")
                 .and_then(Value::as_str)
                 .and_then(|risk| match risk.trim().to_ascii_lowercase().as_str() {
@@ -424,9 +424,9 @@ fn sanitize_model_review_json(text: &str) -> String {
                 })
                 .map(str::to_owned);
             if let Some(risk) = normalized_risk {
-                chapter.insert("risk".to_owned(), Value::String(risk));
-            } else if chapter.contains_key("risk") {
-                chapter.remove("risk");
+                segment.insert("risk".to_owned(), Value::String(risk));
+            } else if segment.contains_key("risk") {
+                segment.remove("risk");
             }
         }
     }
@@ -483,7 +483,7 @@ fn sanitize_model_review_json(text: &str) -> String {
 ///   post-validation (exit 4); no IR is emitted on this path.
 ///
 /// An empty diff is terminal and deterministic: no provider call is
-/// made, and a valid IR with zero chapters/findings and `Complete`
+/// made, and a valid IR with zero segments/findings and `Complete`
 /// state is returned.
 pub async fn run_review<P: ReviewProvider + ?Sized>(
     provider: &P,
@@ -502,7 +502,7 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
         provider.id(),
         &input.model_id,
     );
-    let mut state = ReviewState::running(
+    let mut state = ReviewerState::running(
         review_id.clone(),
         input.repository_id,
         input.pull_request_number,

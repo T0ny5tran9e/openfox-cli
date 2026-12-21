@@ -1,7 +1,7 @@
 //! Generates the Playwright browser-test artifact (Todo 18).
 //!
 //! Writes one self-contained review HTML file built through the real
-//! renderer (`render_with_diff`): 2 chapters, 3 review files, 4 findings
+//! renderer (`render_with_diff`): 2 segments, 3 review files, 4 findings
 //! (one per severity mix + one malicious payload finding), and a diff
 //! snapshot covering a rename, a binary file, and text hunks.
 //! Invoked from Playwright global-setup; output path is argv[1] or the
@@ -12,9 +12,9 @@ use std::path::Path;
 
 use openfox_diff::{ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind};
 use openfox_schema::{
-    Chapter, Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FocusArea,
-    FocusAreaSeverity, FocusAreaType, KeyChange, LineRef, LineRefSide, Prologue, PrologueKeyChange,
-    PullRequest, QualityReport, Repository, Review, RiskLevel, Severity, Summary,
+    Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FocusArea, FocusAreaSeverity,
+    FocusAreaType, KeyChange, LineRef, LineRefSide, Prologue, PrologueKeyChange, PullRequest,
+    QualityReport, Repository, Review, RiskLevel, Segment, Severity, Summary,
 };
 
 struct Spec<'a> {
@@ -53,7 +53,7 @@ fn line(kind: LineKind, content: &str, old: Option<u32>, new: Option<u32>) -> Di
 
 fn review() -> Review {
     Review {
-        schema_version: "2".to_owned(),
+        schema_version: "3".to_owned(),
         review_id: "review_browser1".to_owned(),
         repository: Repository {
             owner: "example".to_owned(),
@@ -97,7 +97,7 @@ fn review() -> Review {
                         locations: vec!["src/model.rs".to_owned()],
                     },
                     FocusArea {
-                        r#type: FocusAreaType::TestingGap,
+                        r#type: FocusAreaType::MissingTestCoverage,
                         severity: FocusAreaSeverity::Info,
                         title: "Coverage note".to_owned(),
                         description: "Info-level areas stay in Review Focus.".to_owned(),
@@ -111,9 +111,9 @@ fn review() -> Review {
             },
             risk_context: "Areas requiring attention".to_owned(),
         },
-        chapters: vec![
-            Chapter {
-                id: "chapter_1".to_owned(),
+        segments: vec![
+            Segment {
+                id: "segment_1".to_owned(),
                 title: "Data model changes".to_owned(),
                 summary: "Introduces the new model".to_owned(),
                 file_paths: vec!["src/model.rs".to_owned()],
@@ -133,12 +133,12 @@ fn review() -> Review {
                     "No automated tests cover the guard.".to_owned(),
                 ],
                 finding_ids: vec!["finding_1".to_owned(), "finding_2".to_owned()],
-                checked_clear: Some(
+                clearance_note: Some(
                     "Rename of old_model.rs carries no behavior change.".to_owned(),
                 ),
             },
-            Chapter {
-                id: "chapter_2".to_owned(),
+            Segment {
+                id: "segment_2".to_owned(),
                 title: "Call sites".to_owned(),
                 summary: "Updates callers".to_owned(),
                 file_paths: vec!["src/main.rs".to_owned(), "src/lib.rs".to_owned()],
@@ -155,7 +155,7 @@ fn review() -> Review {
                 risk: Some(RiskLevel::Low),
                 risk_reasons: vec!["Call-site updates only.".to_owned()],
                 finding_ids: vec!["finding_3".to_owned(), "finding_4".to_owned()],
-                checked_clear: None,
+                clearance_note: None,
             },
         ],
         files: vec![

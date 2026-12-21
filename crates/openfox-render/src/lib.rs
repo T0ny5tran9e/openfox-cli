@@ -1,12 +1,12 @@
 //! Single-file HTML rendering of a Review IR document through the
 //! canonical review template (`assets/review-template.html`).
 //!
-//! The template is the stage-derived single-page app: static chrome
+//! The template is a single-page app: static chrome
 //! (brand bar, tabs nav, status bar, help dialog), a loading
 //! `<main id="app">`, a `<noscript>` stub, two inline `<style>` blocks,
 //! one never-executed `<script type="application/json" id="run-data">`
 //! data block, and one inline renderer script that builds the whole
-//! review (overview, chapters, files, raw diff, run data) from that
+//! review (overview, segments, files, raw diff, run data) from that
 //! single JSON document. Rendering is token injection into the asset:
 //! `@@OPENFOX_CSP@@` (hash-only CSP meta), `@@OPENFOX_TITLE@@` (escaped
 //! summary title), `@@OPENFOX_NOSCRIPT@@` (escaped plain-text fallback),
@@ -15,7 +15,7 @@
 //! contents and calling `window.__openfoxRender()` re-renders the same
 //! shell with new data, so data and content stay interchangeable
 //! through one fixed template. Two further scripts are appended before
-//! `</body>`: a shim copying `window.__tplData.ir` to
+//! `</body>`: a shim copying `window.__ofxData.ir` to
 //! `window.__openfoxReview`, then `assets/feedback.js`, which reads the
 //! IR lazily for feedback capture/export.
 //!
@@ -28,8 +28,8 @@
 //! feedback.js, plus the vendored mermaid bundle when the review
 //! carries a mermaid diagram to render client-side (see
 //! [`render_with_diff_and_contents`]); `img-src data:` covers the template's data-URI
-//! favicon). `style-src` allows inline styles: the stage-derived
-//! template carries inline `style` attributes throughout (hashes do
+//! favicon). `style-src` allows inline styles: the template
+//! carries inline `style` attributes throughout (hashes do
 //! not apply to attributes without `'unsafe-hashes'`, and their values
 //! are data-dependent), so enumerating hashes is impossible. Style
 //! injection cannot execute script, and every attribute value the
@@ -72,12 +72,12 @@ const FEEDBACK_SCRIPT: &str = include_str!("../assets/feedback.js");
 /// `assets/mermaid-LICENSE.txt`). It assigns `globalThis.mermaid`, so
 /// it injects as a classic inline script before the template renderer;
 /// the renderer calls `mermaid.render` client-side for diagram slots
-/// that carry source but no server-rendered `diagramHtml`.
+/// that carry source but no server-rendered `diagramSource`.
 const MERMAID_SCRIPT: &str = include_str!("../assets/mermaid.min.js");
 /// Copies the template renderer's raw IR onto the legacy global
 /// `feedback.js` reads. Registered after the renderer's own
-/// DOMContentLoaded handler, so `__tplData` is already set.
-const SHIM_SCRIPT: &str = "document.addEventListener(\"DOMContentLoaded\",function(){window.__openfoxReview=(window.__tplData&&window.__tplData.ir)||null;});";
+/// DOMContentLoaded handler, so `__ofxData` is already set.
+const SHIM_SCRIPT: &str = "document.addEventListener(\"DOMContentLoaded\",function(){window.__openfoxReview=(window.__ofxData&&window.__ofxData.ir)||null;});";
 
 const CSP_TOKEN: &str = "@@OPENFOX_CSP@@";
 const TITLE_TOKEN: &str = "@@OPENFOX_TITLE@@";
@@ -104,7 +104,7 @@ pub enum RenderError {
 }
 
 /// Old/new textual contents of one changed file, used to reconstruct
-/// per-chapter intermediate file views (see
+/// per-segment intermediate file views (see
 /// [`render_with_diff_and_contents`]). `None` on a side means the file
 /// has no content on that side (added/deleted) and is treated as empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -115,12 +115,12 @@ pub struct FileContents {
     pub new: Option<String>,
 }
 
-/// Reviewer view state echoed into the run-data `viewState` block
-/// (chapters / key changes / files already marked as viewed).
+/// Reviewer view state echoed into the run-data `viewerState` block
+/// (segments / key changes / files already marked as viewed).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RenderViewState {
-    /// IDs of chapters marked as viewed.
-    pub chapter_ids: Vec<String>,
+pub struct RenderViewerState {
+    /// IDs of segments marked as viewed.
+    pub segment_ids: Vec<String>,
     /// IDs of key changes marked as reviewed.
     pub key_change_ids: Vec<String>,
     /// Paths of files marked as viewed.
@@ -150,17 +150,17 @@ pub fn render_md_with_diff(
 }
 
 /// Render `review` as markdown with optional diff snapshot, per-file
-/// contents, and reviewer view state. The contents/view-state inputs
+/// contents, and reviewer view state. The contents/viewer-state inputs
 /// are accepted for signature parity with the HTML renderer (they
 /// shape run-data totals identically); the markdown document itself
-/// does not render chapter file views or view state.
+/// does not render segment file views or view state.
 pub fn render_md_with_diff_and_contents(
     review: &Review,
     diff: Option<&DiffSnapshot>,
     contents: Option<&BTreeMap<String, FileContents>>,
-    view_state: Option<&RenderViewState>,
+    viewer_state: Option<&RenderViewerState>,
 ) -> Result<String, RenderError> {
-    let run_data = run_data::build(review, diff, contents, view_state)?;
+    let run_data = run_data::build(review, diff, contents, viewer_state)?;
     check_credentials(&run_data)?;
     md::render_markdown(&run_data, MD_TEMPLATE)
 }
@@ -192,14 +192,14 @@ pub fn render_with_diff(
 /// contents, and reviewer view state.
 ///
 /// `contents` (keyed by file path) drives the run-data v2
-/// `chapters[].fileViews` intermediate reconstruction: non-chapter
+/// `segments[].segmentHtml` intermediate reconstruction: non-segment
 /// hunks are applied to the old content and the result is diffed
-/// against the new content, so each chapter view shows only that
-/// chapter's delta. Without contents, chapter views fall back to the
-/// snapshot hunks the chapter references. `view_state` is echoed into
-/// the top-level run-data `viewState` block (empty lists when absent).
+/// against the new content, so each segment view shows only that
+/// segment's delta. Without contents, segment views fall back to the
+/// snapshot hunks the segment references. `viewer_state` is echoed into
+/// the top-level run-data `viewerState` block (empty lists when absent).
 ///
-/// When any chapter summary carries a ```mermaid fence or the
+/// When any segment summary carries a ```mermaid fence or the
 /// prologue carries a diagram, the vendored mermaid bundle is injected
 /// as an inline classic script before the template renderer and its
 /// `sha256` hash joins the CSP `script-src` list; otherwise the CSP is
@@ -208,16 +208,16 @@ pub fn render_with_diff_and_contents(
     review: &Review,
     diff: Option<&DiffSnapshot>,
     contents: Option<&BTreeMap<String, FileContents>>,
-    view_state: Option<&RenderViewState>,
+    viewer_state: Option<&RenderViewerState>,
 ) -> Result<String, RenderError> {
-    let run_data = run_data::build(review, diff, contents, view_state)?;
+    let run_data = run_data::build(review, diff, contents, viewer_state)?;
     check_credentials(&run_data)?;
     let json = serde_json::to_string(&run_data)?;
     let include_mermaid = review.summary.prologue.diagram.is_some()
         || review
-            .chapters
+            .segments
             .iter()
-            .any(|chapter| run_data::extract_mermaid(&chapter.summary).is_some());
+            .any(|segment| run_data::extract_mermaid(&segment.summary).is_some());
     let csp = content_security_policy(include_mermaid)?;
     let mermaid_block = if include_mermaid {
         format!("<script>{MERMAID_SCRIPT}</script>")
@@ -226,8 +226,8 @@ pub fn render_with_diff_and_contents(
     };
 
     let mut noscript = format!("<h1>{}</h1>\n<ol>\n", escape_html(&review.summary.title));
-    for chapter in &review.chapters {
-        noscript.push_str(&format!("<li>{}</li>\n", escape_html(&chapter.title)));
+    for segment in &review.segments {
+        noscript.push_str(&format!("<li>{}</li>\n", escape_html(&segment.title)));
     }
     noscript.push_str("</ol>\n");
     if let Some(outcome) = &review.summary.prologue.outcome
@@ -271,9 +271,9 @@ pub fn run_data_value(
     review: &Review,
     diff: Option<&DiffSnapshot>,
     contents: Option<&BTreeMap<String, FileContents>>,
-    view_state: Option<&RenderViewState>,
+    viewer_state: Option<&RenderViewerState>,
 ) -> Result<serde_json::Value, RenderError> {
-    let run_data = run_data::build(review, diff, contents, view_state)?;
+    let run_data = run_data::build(review, diff, contents, viewer_state)?;
     check_credentials(&run_data)?;
     Ok(run_data)
 }

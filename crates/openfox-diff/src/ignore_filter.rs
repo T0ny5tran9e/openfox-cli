@@ -1,14 +1,11 @@
 //! Default-ignore + `.openfoxignore` marking for acquired snapshots.
 //!
-//! Adapted from the gated rust-anything port of openfox's
-//! `packages/cli/src/filter-files.ts` (`rust/stage-filter-files-rs`),
-//! which used the `ignore` crate's gitignore engine with
-//! `case_insensitive(true)`, node-ignore's parent-directory rule, and
-//! its `[!...]`/`[^...]` character-class rewriting. Matching semantics
-//! are preserved; only the JS-value plumbing and error strings are
-//! dropped in favor of typed [`DiffError`]s.
+//! Uses the `ignore` crate's gitignore engine with
+//! `case_insensitive(true)`, the parent-directory rule, and
+//! `[!...]`/`[^...]` character-class rewriting (see `fix_classes`).
+//! Errors surface as typed [`DiffError`]s.
 //!
-//! Layering: the 38 stage default patterns are added first, then every
+//! Layering: the 38 built-in default patterns are added first, then every
 //! line of the repo-root `.openfoxignore` (gitignore syntax) in order,
 //! so a negation (`!package-lock.json`) re-includes a default and any
 //! later pattern wins. A missing `.openfoxignore` means defaults only.
@@ -20,13 +17,12 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use crate::DiffError;
 use crate::error::parse_error;
 
-/// Stage default-ignore patterns (38), identical to the gated port's
-/// `DEFAULTS` list.
+/// Built-in default-ignore patterns (38).
 const DEFAULT_IGNORE_PATTERNS: &str = "package-lock.json\nyarn.lock\npnpm-lock.yaml\nbun.lockb\nbun.lock\ncomposer.lock\nGemfile.lock\nCargo.lock\npoetry.lock\nPipfile.lock\ngo.sum\nuv.lock\ndeno.lock\npubspec.lock\nPodfile.lock\nmix.lock\nnpm-shrinkwrap.json\ngradle.lockfile\nflake.lock\n.DS_Store\nThumbs.db\n*.min.js\n*.min.css\n*.map\n*.snap\n*.svg\n*.png\n*.jpg\n*.jpeg\n*.gif\n*.ico\n*.woff\n*.woff2\n*.ttf\n*.eot\n*.mp4\n*.webm\n*.pdf\n";
 
 /// node-ignore never negates a class: `[!a]`/`[^a]` are positive sets
 /// containing the marker char. Rewrite a leading `!`/`^` to the end of
-/// the class for globset (gated-port parity).
+/// the class for globset.
 fn fix_classes(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
@@ -63,7 +59,7 @@ fn fix_classes(line: &str) -> String {
     out
 }
 
-/// Build the layered matcher rooted at `repo`: stage defaults first,
+/// Build the layered matcher rooted at `repo`: built-in defaults first,
 /// then the repo-root `.openfoxignore` lines when the file exists.
 ///
 /// # Errors

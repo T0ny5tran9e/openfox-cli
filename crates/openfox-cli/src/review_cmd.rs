@@ -58,8 +58,8 @@ fn format_rfc3339(secs_since_epoch: u64) -> String {
 /// failures 4, diff failures 5 (Todo 8 error classes).
 pub(crate) async fn run_review_cmd(
     args: &ReviewArgs,
-    chapters_default: bool,
-    only_chapter: Option<&str>,
+    segments_default: bool,
+    only_segment: Option<&str>,
 ) -> Result<CmdOutcome, CliError> {
     // Usage conflict first: exit 2 must not be masked by feedback
     // (exit 4) or later config/provider errors.
@@ -139,7 +139,7 @@ pub(crate) async fn run_review_cmd(
     };
     let output_path = match &args.output {
         Some(path) => Some(path.clone()),
-        None if chapters_default => Some(repo.join(".openfox").join("review.json")),
+        None if segments_default => Some(repo.join(".openfox").join("review.json")),
         None => None,
     };
     if let Some(path) = &output_path
@@ -156,19 +156,19 @@ pub(crate) async fn run_review_cmd(
         .map_err(map_review_error)?;
     let snapshot = outcome.snapshot.clone();
     let mut review = outcome.review;
-    if let Some(id) = only_chapter {
-        let Some(chapter) = review.chapters.iter().find(|c| c.id == id).cloned() else {
+    if let Some(id) = only_segment {
+        let Some(segment) = review.segments.iter().find(|c| c.id == id).cloned() else {
             return Err(CliError::InvalidArgs(format!(
-                "chapter '{id}' not found in generated review"
+                "segment '{id}' not found in generated review"
             )));
         };
         let keep: std::collections::BTreeSet<&str> =
-            chapter.finding_ids.iter().map(String::as_str).collect();
+            segment.finding_ids.iter().map(String::as_str).collect();
         review.findings.retain(|f| keep.contains(f.id.as_str()));
         let files: std::collections::BTreeSet<&str> =
-            chapter.file_paths.iter().map(String::as_str).collect();
+            segment.file_paths.iter().map(String::as_str).collect();
         review.files.retain(|f| files.contains(f.path.as_str()));
-        review.chapters = vec![chapter];
+        review.segments = vec![segment];
         review
             .validate()
             .map_err(|err| CliError::SchemaClass(err.to_string()))?;

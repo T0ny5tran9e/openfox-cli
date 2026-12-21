@@ -9,7 +9,7 @@
 //! loop -> validated IR JSON on stdout, or `--output` file), and
 //! `provider list` / `provider check <provider>` / `doctor` report
 //! probed local reality without network or real credentials.
-//! Local-first v1: `chapters`/`chapter`/`diff` run entirely against
+//! Local-first v1: `segments`/`segment`/`diff` run entirely against
 //! a local project; no hosted publishing or PR automation exists.
 //! No code path reads stdin or prompts interactively.
 
@@ -53,17 +53,17 @@ struct Cli {
 enum Command {
     /// Create a code review from a git diff.
     Review(Box<ReviewArgs>),
-    /// Generate a chapter-based review; writes <project>/.openfox/review.json.
-    Chapters(Box<ReviewArgs>),
-    /// Generate a review containing only one chapter (--id).
-    Chapter(Box<ChapterArgs>),
+    /// Generate a segment-based review; writes <project>/.openfox/review.json.
+    Segments(Box<ReviewArgs>),
+    /// Generate a review containing only one segment (--id).
+    Segment(Box<SegmentArgs>),
     /// Show the changed-file inventory for a diff (no agent).
     Diff(DiffArgs),
     /// Render a review document to a single HTML or markdown file.
     Render(RenderArgs),
     /// Write the deterministic prep artifact for a diff scope (path only on stdout).
     Prep(PrepArgs),
-    /// Validate agent chapters against a recomputed scope, store the run in SQLite, and export HTML.
+    /// Validate agent segments against a recomputed scope, store the run in SQLite, and export HTML.
     Show(ShowArgs),
     /// Serve a stored run over loopback HTTP (diffs recomputed per request).
     Serve(ServeArgs),
@@ -78,8 +78,8 @@ enum Command {
 }
 
 #[derive(Debug, clap::Args)]
-struct ChapterArgs {
-    /// Chapter id to keep.
+struct SegmentArgs {
+    /// Segment id to keep.
     #[arg(long)]
     id: String,
     #[command(flatten)]
@@ -110,7 +110,7 @@ struct ReviewArgs {
     /// Repository worktree path. Default: current directory.
     #[arg(long, alias = "project", default_value = ".")]
     repo: PathBuf,
-    /// Project path as a positional argument (e.g. `chapters --opencode ./p`).
+    /// Project path as a positional argument (e.g. `segments --opencode ./p`).
     #[arg(value_name = "PROJECT")]
     project_positional: Option<PathBuf>,
     /// Write the Review IR JSON to this file instead of stdout.
@@ -209,8 +209,8 @@ pub(crate) struct PrepArgs {
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct ShowArgs {
-    /// Agent-authored Review IR JSON (chapters/prologue/findings).
-    pub(crate) chapters: PathBuf,
+    /// Agent-authored Review IR JSON (segments/prologue/findings).
+    pub(crate) segments: PathBuf,
     /// Repository worktree path. Default: current directory.
     #[arg(long, alias = "project", default_value = ".")]
     pub(crate) repo: PathBuf,
@@ -509,8 +509,8 @@ fn run_diff(args: &DiffArgs) -> Result<CmdOutcome, CliError> {
 async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
     match &cli.command {
         Command::Review(args) => run_review_cmd(args, false, None).await,
-        Command::Chapters(args) => run_review_cmd(args, true, None).await,
-        Command::Chapter(args) => run_review_cmd(&args.review, true, Some(&args.id)).await,
+        Command::Segments(args) => run_review_cmd(args, true, None).await,
+        Command::Segment(args) => run_review_cmd(&args.review, true, Some(&args.id)).await,
         Command::Diff(args) => run_diff(args),
         Command::Prep(args) => crate::show_cmd::run_prep(args),
         Command::Show(args) => crate::show_cmd::run_show(args),

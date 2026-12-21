@@ -11,10 +11,11 @@ use crate::validate::{
 };
 
 /// The schema version this build writes and accepts natively.
-pub const SCHEMA_VERSION: &str = "2";
+pub const SCHEMA_VERSION: &str = "3";
 
-/// The previous schema version, accepted only through migration in
+/// Previous schema versions, accepted only through migration in
 /// [`Review::parse`].
+const V2_SCHEMA_VERSION: &str = "2";
 const V1_SCHEMA_VERSION: &str = "1";
 
 /// A versioned review intermediate representation.
@@ -29,11 +30,11 @@ pub struct Review {
     pub head_sha: String,
     pub generated_at: String,
     pub summary: Summary,
-    pub chapters: Vec<Chapter>,
+    pub segments: Vec<Segment>,
     pub files: Vec<FileEntry>,
     pub findings: Vec<Finding>,
-    /// Quality-tier outcome. Absent in v1 documents and in minimal v2
-    /// documents; defaults to a full report with no warnings.
+    /// Quality-tier outcome. Absent in v1/v2 documents (migrations re-emit
+    /// as v3); defaults to a full report with no warnings.
     #[serde(default)]
     pub quality: QualityReport,
 }
@@ -142,12 +143,12 @@ pub struct FocusArea {
 pub enum FocusAreaType {
     Security,
     BreakingChange,
-    HighComplexity,
+    ComplexityRisk,
     DataIntegrity,
-    NewPattern,
+    UnfamiliarApproach,
     Architecture,
     Performance,
-    TestingGap,
+    MissingTestCoverage,
 }
 
 /// How much attention a focus area demands.
@@ -178,10 +179,14 @@ pub enum ComplexityLevel {
     VeryHigh,
 }
 
-/// A logical grouping of findings and files.
+/// A named, ordered, risk-rated part of a review: groups the hunks that
+/// realize one coherent intent and carries its summary, risk reasons,
+/// reviewer questions, and findings. Every non-ignored hunk belongs to
+/// exactly one segment; mechanical remainder hunks belong to the
+/// supporting segment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Chapter {
+pub struct Segment {
     pub id: String,
     pub title: String,
     pub summary: String,
@@ -196,12 +201,13 @@ pub struct Chapter {
     pub risk_reasons: Vec<String>,
     pub finding_ids: Vec<String>,
     #[serde(default)]
-    pub checked_clear: Option<String>,
+    pub clearance_note: Option<String>,
 }
 
 /// A reference to one diff hunk, machine-validated against the diff snapshot
 /// by the review pipeline: `old_start` is the hunk's starting line in the
-/// prior revision (0 for an added or renamed file).
+/// prior revision (0 for an added file; renamed-with-hunks files keep
+/// their real old_start).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HunkRef {
@@ -209,7 +215,7 @@ pub struct HunkRef {
     pub old_start: u64,
 }
 
-/// One key change in a chapter, phrased as something for the reviewer to
+/// One key change in a segment, phrased as something for the reviewer to
 /// judge, with the lines that carry it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -237,7 +243,7 @@ pub enum LineRefSide {
     Deletions,
 }
 
-/// Consequence-if-missed risk of a chapter.
+/// Consequence-if-missed risk of a segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RiskLevel {
@@ -247,7 +253,7 @@ pub enum RiskLevel {
 }
 
 impl RiskLevel {
-    /// Map a v1 free-form chapter `risk` string onto the closed v2 enum.
+    /// Map a v1 free-form segment `risk` string onto the closed v2 enum.
     /// Unknown values are a schema error: guessing a level would silently
     /// misrepresent the v1 document.
     pub(crate) fn from_v1(raw: &str) -> Result<Self, SchemaError> {
@@ -256,7 +262,7 @@ impl RiskLevel {
             "medium" => Ok(Self::Medium),
             "high" => Ok(Self::High),
             other => Err(SchemaError::MalformedJson(format!(
-                "unknown v1 chapter risk {other:?}; expected \"low\", \"medium\", or \"high\""
+                "unknown v1 segment risk {other:?}; expected \"low\", \"medium\", or \"high\""
             ))),
         }
     }
@@ -325,11 +331,13 @@ pub fn stable_finding_id(
 }
 
 impl Review {
-    /// Parse and validate a Review IR document. Native v2 documents parse
-    /// directly; v1 documents are migrated (prologue string becomes
-    /// `prologue.outcome`, chapter `risk` strings become [`RiskLevel`], new
-    /// fields default) and re-emitted as v2. Any other major version is
-    /// rejected. Any failure is exit-code-4 class.
+    /// Parse and validate a Review IR document. Native v3 documents parse
+    /// directly; v2 documents are migrated by renaming the segment and
+    /// clearance fields and the focus-area enum values; v1 documents are
+    /// migrated (prologue string becomes `prologue.outcome`, segment `risk`
+    /// strings become [`RiskLevel`], new fields default). All migrations
+    /// re-emit as v3. Any other major version is rejected. Any failure is
+    /// exit-code-4 class.
     pub fn parse(input: &str) -> Result<Self, SchemaError> {
         #[derive(Deserialize)]
         struct VersionPeek {
@@ -345,6 +353,7 @@ impl Review {
                 review.validate()?;
                 Ok(review)
             }
+            V2_SCHEMA_VERSION => Self::migrate_v2(input),
             V1_SCHEMA_VERSION => Self::migrate_v1(input),
             found => Err(SchemaError::UnsupportedVersion {
                 found: found.to_owned(),
@@ -354,28 +363,75 @@ impl Review {
     }
 
     /// Shape hint for the common authoring mistake of nesting
-    /// `chapters`/`files`/`findings`/`quality` inside `summary`.
+    /// `segments`/`files`/`findings`/`quality` inside `summary`.
     /// Returns `None` for non-object or already-top-level documents so
     /// downstream errors stay accurate. Checked in both version arms
     /// after dispatch, so unsupported versions still report as such.
     fn nested_summary_hint(input: &str) -> Option<SchemaError> {
         let value: serde_json::Value = serde_json::from_str(input).ok()?;
-        if value.get("chapters").is_some() {
+        if value.get("segments").is_some() {
             return None;
         }
         let summary = value.get("summary")?.as_object()?;
-        ["chapters", "files", "findings", "quality"]
+        ["segments", "files", "findings", "quality"]
             .iter()
             .any(|key| summary.contains_key(*key))
             .then(|| {
                 SchemaError::MalformedJson(
-                    "chapters/files/findings/quality nested inside `summary`; move them to the top level"
+                    "segments/files/findings/quality nested inside `summary`; move them to the top level"
                         .to_owned(),
                 )
             })
     }
 
-    /// Migrate a v1 document to v2. The v1 prologue prose is preserved as
+    /// Migrate a v2 document to v3 by renaming the v2 field/enum spellings
+    /// (`chapters`→`segments`, `checked_clear`→`clearance_note`, and the
+    /// three renamed focus-area types), then re-parsing as v3.
+    fn migrate_v2(input: &str) -> Result<Self, SchemaError> {
+        fn rename(value: &mut serde_json::Value) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    if let Some(segments) = map.remove("chapters") {
+                        map.insert("segments".to_owned(), segments);
+                    }
+                    if let Some(clearance) = map.remove("checked_clear") {
+                        map.insert("clearance_note".to_owned(), clearance);
+                    }
+                    for slot in map.values_mut() {
+                        rename(slot);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        rename(item);
+                    }
+                }
+                serde_json::Value::String(text) => {
+                    let renamed = match text.as_str() {
+                        "new-pattern" => "unfamiliar-approach",
+                        "testing-gap" => "missing-test-coverage",
+                        "high-complexity" => "complexity-risk",
+                        _ => return,
+                    };
+                    *text = renamed.to_owned();
+                }
+                _ => {}
+            }
+        }
+        let mut value: serde_json::Value =
+            serde_json::from_str(input).map_err(SchemaError::from_serde)?;
+        rename(&mut value);
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "schema_version".to_owned(),
+                serde_json::Value::String(SCHEMA_VERSION.to_owned()),
+            );
+        }
+        let text = serde_json::to_string(&value).map_err(SchemaError::from_serde)?;
+        Self::parse(&text)
+    }
+
+    /// Migrate a v1 document to v3. The v1 prologue prose is preserved as
     /// `prologue.outcome`; motivation, root cause, and diagram stay absent
     /// because a v1 document never asserted them.
     fn migrate_v1(input: &str) -> Result<Self, SchemaError> {
@@ -384,23 +440,23 @@ impl Review {
         }
         let v1: ReviewV1 = serde_json::from_str(input).map_err(SchemaError::from_serde)?;
         debug_assert_eq!(v1.schema_version, V1_SCHEMA_VERSION);
-        let mut chapters = Vec::with_capacity(v1.chapters.len());
-        for chapter in v1.chapters {
-            let risk = match &chapter.risk {
+        let mut segments = Vec::with_capacity(v1.segments.len());
+        for segment in v1.segments {
+            let risk = match &segment.risk {
                 Some(raw) => Some(RiskLevel::from_v1(raw)?),
                 None => None,
             };
-            chapters.push(Chapter {
-                id: chapter.id,
-                title: chapter.title,
-                summary: chapter.summary,
-                file_paths: chapter.file_paths,
+            segments.push(Segment {
+                id: segment.id,
+                title: segment.title,
+                summary: segment.summary,
+                file_paths: segment.file_paths,
                 hunk_refs: Vec::new(),
                 key_changes: Vec::new(),
                 risk,
                 risk_reasons: Vec::new(),
-                finding_ids: chapter.finding_ids,
-                checked_clear: None,
+                finding_ids: segment.finding_ids,
+                clearance_note: None,
             });
         }
         let review = Self {
@@ -419,7 +475,7 @@ impl Review {
                 },
                 risk_context: v1.summary.risk_context,
             },
-            chapters,
+            segments,
             files: v1.files,
             findings: v1.findings,
             quality: QualityReport {
@@ -442,14 +498,14 @@ impl Review {
         for file in &self.files {
             validate_repo_relative_path(&file.path)?;
         }
-        for chapter in &self.chapters {
-            for path in &chapter.file_paths {
+        for segment in &self.segments {
+            for path in &segment.file_paths {
                 validate_repo_relative_path(path)?;
             }
-            for hunk_ref in &chapter.hunk_refs {
+            for hunk_ref in &segment.hunk_refs {
                 validate_repo_relative_path(&hunk_ref.file_path)?;
             }
-            for key_change in &chapter.key_changes {
+            for key_change in &segment.key_changes {
                 for line_ref in &key_change.line_refs {
                     validate_repo_relative_path(&line_ref.file_path)?;
                     validate_line_range(
@@ -475,7 +531,7 @@ impl Review {
 }
 
 /// The v1 document shape, used only to migrate v1 input in [`Review::parse`].
-/// Field-for-field the v1 structs: prologue was a plain string and chapter
+/// Field-for-field the v1 structs: prologue was a plain string and segment
 /// `risk` was a free-form string.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -488,7 +544,7 @@ struct ReviewV1 {
     head_sha: String,
     generated_at: String,
     summary: SummaryV1,
-    chapters: Vec<ChapterV1>,
+    segments: Vec<SegmentV1>,
     files: Vec<FileEntry>,
     findings: Vec<Finding>,
 }
@@ -503,7 +559,7 @@ struct SummaryV1 {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ChapterV1 {
+struct SegmentV1 {
     id: String,
     title: String,
     summary: String,

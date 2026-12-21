@@ -7,9 +7,9 @@
   filled by a small builder in Rust (no template-engine dependency):
     @@TITLE@@ @@REVIEW_ID@@ @@REPO@@ @@BASE_SHA@@ @@HEAD_SHA@@
     @@GENERATED_AT@@ @@SCHEMA_VERSION@@ @@QUALITY@@
-    @@FILE_COUNT@@ @@CHAPTER_COUNT@@ @@ADDITIONS@@ @@DELETIONS@@
-    @@TOC@@ @@OVERVIEW@@ @@CHAPTERS@@ @@FINDINGS@@ @@FILES@@ @@RAW_DIFF@@
-  Per-item shapes (chapter / finding / file rows) live in the
+    @@FILE_COUNT@@ @@SEGMENT_COUNT@@ @@ADDITIONS@@ @@DELETIONS@@
+    @@TOC@@ @@OVERVIEW@@ @@SEGMENTS@@ @@FINDINGS@@ @@FILES@@ @@RAW_DIFF@@
+  Per-item shapes (segment / finding / file rows) live in the
   builders in src/md.rs and are documented in
   docs/md-export-experiment.md.
 
@@ -39,7 +39,7 @@
     carries a language tag (diff/evidence) and an adaptive fence
     length; file paths/ids are inline code; bold only for run-in
     labels and list lead-ins.
-  - Data-provided text (chapter titles, summaries, finding bodies) is
+  - Data-provided text (segment titles, summaries, finding bodies) is
     emitted as authored — sentence-case and wording rules apply only
     to exporter-owned headings/labels, never to IR content.
 -->
@@ -54,7 +54,7 @@ schema_version: @@SCHEMA_VERSION@@
 quality: @@QUALITY@@
 totals:
   files: @@FILE_COUNT@@
-  chapters: @@CHAPTER_COUNT@@
+  segments: @@SEGMENT_COUNT@@
   additions: @@ADDITIONS@@
   deletions: @@DELETIONS@@
 ---
@@ -67,9 +67,9 @@ totals:
 
 @@OVERVIEW@@
 
-## Chapters
+## Segments
 
-@@CHAPTERS@@
+@@SEGMENTS@@
 
 ## Findings
 

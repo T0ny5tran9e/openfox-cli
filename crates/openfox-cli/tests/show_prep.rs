@@ -1,6 +1,6 @@
-//! Binary-level tests for the Stage pipeline surface: `prep` dual-number
+//! Binary-level tests for the prep/show/serve pipeline: `prep` dual-number
 //! artifact, `show` hard coverage validation + sanitize + synthetic
-//! Other chapter + SQLite store + single-HTML export, and `serve`.
+//! supporting segment + SQLite store + single-HTML export, and `serve`.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -111,12 +111,12 @@ fn make_churn_repo(file_paths: &[&str], changed_lines: usize) -> (PathBuf, Strin
 }
 
 /// Repo whose feat branch changes 20 of 25 lines in file.rs (one hunk,
-/// churn 40): a single-file substantive chapter per the D1 floor.
+/// churn 40): a single-file substantive segment per the D1 floor.
 fn make_big_repo() -> (PathBuf, String, String) {
     make_churn_repo(&["file.rs"], 20)
 }
 
-/// Single-chapter agent output for floor tests: no findings, caller-chosen
+/// Single-segment agent output for floor tests: no findings, caller-chosen
 /// file paths / hunk refs / inventory / key changes.
 fn floor_agent_output(
     base: &str,
@@ -128,7 +128,7 @@ fn floor_agent_output(
 ) -> String {
     format!(
         r##"{{
-  "schema_version": "2",
+  "schema_version": "3",
   "review_id": "review_showfloor1",
   "repository": {{ "owner": "", "name": "local", "id": 0 }},
   "pull_request": {{ "number": 0, "url": "" }},
@@ -140,9 +140,9 @@ fn floor_agent_output(
     "prologue": {{ "outcome": "floor fixture changed", "motivation": null, "root_cause": null, "diagram": null, "key_changes": [], "focus_areas": [], "complexity": null }},
     "risk_context": "fixture change"
   }},
-  "chapters": [{{
-    "id": "chapter-1",
-    "title": "Floor fixture chapter",
+  "segments": [{{
+    "id": "segment-1",
+    "title": "Floor fixture segment",
     "summary": "summary of the fixture change for readers",
     "file_paths": {file_paths_json},
     "hunk_refs": {hunk_refs_json},
@@ -150,7 +150,7 @@ fn floor_agent_output(
     "risk": "low",
     "risk_reasons": ["trivial"],
     "finding_ids": [],
-    "checked_clear": "Checked the changed lines and found them clear."
+    "clearance_note": "Checked the changed lines and found them clear."
   }}],
   "files": [{files_json}],
   "findings": [],
@@ -174,7 +174,7 @@ fn run_show_floor(dir: &Path, input_text: &str) -> Output {
 fn agent_output(base: &str, head: &str, hunk_refs_json: &str, extra_kc_refs: &str) -> String {
     format!(
         r##"{{
-  "schema_version": "2",
+  "schema_version": "3",
   "review_id": "review_showtest1",
   "repository": {{ "owner": "", "name": "local", "id": 0 }},
   "pull_request": {{ "number": 0, "url": "" }},
@@ -186,8 +186,8 @@ fn agent_output(base: &str, head: &str, hunk_refs_json: &str, extra_kc_refs: &st
     "prologue": {{ "outcome": "line2 changed", "motivation": null, "root_cause": null, "diagram": null, "key_changes": [], "focus_areas": [], "complexity": null }},
     "risk_context": "small change"
   }},
-  "chapters": [{{
-    "id": "chapter-1",
+  "segments": [{{
+    "id": "segment-1",
     "title": "Change line2",
     "summary": "summary line1\\nline2 after unescape",
     "file_paths": ["file.rs"],
@@ -248,14 +248,14 @@ fn review_value_with_findings(
         .map(|finding| finding["id"].clone())
         .collect();
     value["findings"] = findings;
-    value["chapters"][0]["finding_ids"] = serde_json::Value::Array(finding_ids);
+    value["segments"][0]["finding_ids"] = serde_json::Value::Array(finding_ids);
     value
 }
 
 fn big_review_value(base: &str, head: &str, review_id: &str) -> serde_json::Value {
     let text = format!(
         r##"{{
-  "schema_version": "2",
+  "schema_version": "3",
   "review_id": "{review_id}",
   "repository": {{ "owner": "", "name": "local", "id": 0 }},
   "pull_request": {{ "number": 0, "url": "" }},
@@ -267,8 +267,8 @@ fn big_review_value(base: &str, head: &str, review_id: &str) -> serde_json::Valu
     "prologue": {{ "outcome": "20 lines changed", "motivation": null, "root_cause": null, "diagram": null, "key_changes": [], "focus_areas": [], "complexity": null }},
     "risk_context": "larger change"
   }},
-  "chapters": [{{
-    "id": "chapter-1",
+  "segments": [{{
+    "id": "segment-1",
     "title": "Change 20 lines",
     "summary": "summary of the big change",
     "file_paths": ["file.rs"],
@@ -277,7 +277,7 @@ fn big_review_value(base: &str, head: &str, review_id: &str) -> serde_json::Valu
     "risk": "low",
     "risk_reasons": ["trivial"],
     "finding_ids": [],
-    "checked_clear": "Checked the changed lines and found them clear."
+    "clearance_note": "Checked the changed lines and found them clear."
   }}],
   "files": [
     {{ "path": "file.rs", "status": "modified", "additions": 20, "deletions": 20 }}
@@ -315,9 +315,9 @@ fn prep_committed_writes_dual_number_artifact() {
     assert_eq!(code(&out), 0, "prep failed: {}", stderr(&out));
     let path_text = stdout(&out).trim().to_owned();
     let artifact = fs::read_to_string(&path_text).expect("prep artifact readable");
-    assert!(artifact.contains("=== HUNKS ==="), "artifact:\n{artifact}");
+    assert!(artifact.contains("=== PATCH ==="), "artifact:\n{artifact}");
     assert!(
-        artifact.contains("filePath: \"file.rs\", oldStart: 1"),
+        artifact.contains("file.rs [modified] +1/-1 | base line 1"),
         "artifact:\n{artifact}"
     );
     assert!(artifact.contains(" |+CHANGED"), "artifact:\n{artifact}");
@@ -367,7 +367,7 @@ fn show_missing_hunk_fails_hard_and_writes_nothing() {
 }
 
 #[test]
-fn show_success_sanitizes_stores_and_exports_with_other_chapter() {
+fn show_success_sanitizes_stores_and_exports_with_other_segment() {
     let (dir, base, head) = make_repo();
     let input = dir.join("agent.json");
     // Valid KC ref line 2 + bogus ref line 999 (dropped by sanitize).
@@ -399,19 +399,19 @@ fn show_success_sanitizes_stores_and_exports_with_other_chapter() {
     let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
     assert_eq!(json["dropped_refs"], 1, "json: {json}");
     assert_eq!(json["synthetic_other"], true, "json: {json}");
-    assert_eq!(json["chapters"], 2, "json: {json}");
+    assert_eq!(json["segments"], 2, "json: {json}");
 
     let db = dir.join(".openfox").join("openfox.sqlite");
     assert!(db.exists() && fs::metadata(&db).expect("db meta").len() > 0);
     let html_path = dir.join(".openfox").join("review.html");
     let html = fs::read_to_string(&html_path).expect("export html");
     assert!(
-        html.contains("Other changes"),
-        "html missing synthetic chapter"
+        html.contains("Supporting segment"),
+        "html missing synthetic segment"
     );
     assert!(html.contains("CHANGED"), "html missing diff code");
     // Literal \n in authored summary was unescaped to a real newline in
-    // the stored/exported chapter text (run-data JSON escapes it as \\n).
+    // the stored/exported segment text (run-data JSON escapes it as \\n).
     assert!(
         html.contains("line1\\nline2 after unescape"),
         "unescaped summary not found in export"
@@ -423,13 +423,13 @@ fn show_success_sanitizes_stores_and_exports_with_other_chapter() {
     let startup = read_startup_lines(&mut child);
     assert_eq!(startup.len(), 3, "startup lines: {startup:?}");
     assert!(
-        startup[1].starts_with("chapters: ") && startup[1].contains("%3A"),
-        "chapters hint line: {}",
+        startup[1].starts_with("segments: ") && startup[1].contains("%3A"),
+        "segments hint line: {}",
         startup[1]
     );
     assert!(
-        startup[2].starts_with("api chapters: ") && startup[2].ends_with("/chapters"),
-        "api chapters hint line: {}",
+        startup[2].starts_with("api segments: ") && startup[2].ends_with("/segments"),
+        "api segments hint line: {}",
         startup[2]
     );
     let url = startup[0].clone();
@@ -442,7 +442,7 @@ fn show_success_sanitizes_stores_and_exports_with_other_chapter() {
         .to_owned();
     let page = http_get(&port, "/");
     assert!(page.contains("200 OK"), "GET / response:\n{page}");
-    assert!(page.contains("Change line2"), "GET / missing chapter");
+    assert!(page.contains("Change line2"), "GET / missing segment");
     let patch = http_get(&port, &format!("/api/runs/{scope_key}/diff.patch"));
     assert!(patch.contains("200 OK"), "diff.patch:\n{patch}");
     assert!(
@@ -451,22 +451,25 @@ fn show_success_sanitizes_stores_and_exports_with_other_chapter() {
     );
     let bad = http_post(
         &port,
-        &format!("/api/runs/{scope_key}/view-state"),
+        &format!("/api/runs/{scope_key}/viewer-state"),
         r#"{"checkedKeyChangeIds":["bogus-id"]}"#,
     );
-    assert!(bad.contains("400"), "view-state bogus id must 400:\n{bad}");
+    assert!(
+        bad.contains("400"),
+        "viewer-state bogus id must 400:\n{bad}"
+    );
     child.kill().expect("kill serve");
     let _ = child.wait();
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn show_degrades_when_substantive_chapter_only_checked_clear() {
+fn show_degrades_when_substantive_segment_only_clearance_note() {
     let (dir, base, head) = make_big_repo();
     let input = dir.join("agent.json");
     let big_output = format!(
         r##"{{
-  "schema_version": "2",
+  "schema_version": "3",
   "review_id": "review_showbig1",
   "repository": {{ "owner": "", "name": "local", "id": 0 }},
   "pull_request": {{ "number": 0, "url": "" }},
@@ -478,8 +481,8 @@ fn show_degrades_when_substantive_chapter_only_checked_clear() {
     "prologue": {{ "outcome": "20 lines changed", "motivation": null, "root_cause": null, "diagram": null, "key_changes": [], "focus_areas": [], "complexity": null }},
     "risk_context": "larger change"
   }},
-  "chapters": [{{
-    "id": "chapter-1",
+  "segments": [{{
+    "id": "segment-1",
     "title": "Change 20 lines",
     "summary": "summary of the big change",
     "file_paths": ["file.rs"],
@@ -488,7 +491,7 @@ fn show_degrades_when_substantive_chapter_only_checked_clear() {
     "risk": "low",
     "risk_reasons": ["trivial"],
     "finding_ids": [],
-    "checked_clear": "Checked the changed lines and found them clear."
+    "clearance_note": "Checked the changed lines and found them clear."
   }}],
   "files": [
     {{ "path": "file.rs", "status": "modified", "additions": 20, "deletions": 20 }}
@@ -524,11 +527,11 @@ fn show_degrades_when_substantive_chapter_only_checked_clear() {
         warnings.iter().any(|warning| {
             warning
                 .as_str()
-                .is_some_and(|text| text.contains("chapter-1") && text.contains("substantive"))
+                .is_some_and(|text| text.contains("segment-1") && text.contains("substantive"))
         }),
         "warnings: {warnings:?}"
     );
-    assert_eq!(json["chapters"], 1, "json: {json}");
+    assert_eq!(json["segments"], 1, "json: {json}");
     assert_eq!(json["dropped_refs"], 0, "json: {json}");
     assert_eq!(json["dropped_key_changes"], 0, "json: {json}");
     assert_eq!(json["synthetic_other"], false, "json: {json}");
@@ -551,7 +554,7 @@ fn show_degrades_when_substantive_chapter_only_checked_clear() {
 }
 
 #[test]
-fn show_docs_only_big_chapter_is_full() {
+fn show_docs_only_big_segment_is_full() {
     let (dir, base, head) = make_churn_repo(&["README.md"], 20);
     let out = run_show_floor(
         &dir,
@@ -574,15 +577,15 @@ fn show_docs_only_big_chapter_is_full() {
     let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
     assert_eq!(json["status"], "ok", "json: {json}");
     assert_eq!(json["error"], "success", "json: {json}");
-    assert_eq!(json["chapters"], 1, "json: {json}");
+    assert_eq!(json["segments"], 1, "json: {json}");
     assert_eq!(json["synthetic_other"], false, "json: {json}");
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn show_solo_exempt_docs_chapter_stays_full() {
+fn show_solo_exempt_docs_segment_stays_full() {
     // Not substantive (2 lines, 1 file): only the global warning could
-    // degrade this review, and it must not fire for a solo exempt chapter.
+    // degrade this review, and it must not fire for a solo exempt segment.
     let (dir, base, head) = make_churn_repo(&["README.md"], 1);
     let out = run_show_floor(
         &dir,
@@ -608,7 +611,7 @@ fn show_solo_exempt_docs_chapter_stays_full() {
 }
 
 #[test]
-fn show_mixed_docs_and_code_chapter_degrades() {
+fn show_mixed_docs_and_code_segment_degrades() {
     let (dir, base, head) = make_churn_repo(&["README.md", "file.rs"], 20);
     let out = run_show_floor(
         &dir,
@@ -634,14 +637,14 @@ fn show_mixed_docs_and_code_chapter_degrades() {
     assert!(
         warnings.iter().any(|warning| warning
             .as_str()
-            .is_some_and(|text| text.contains("chapter-1") && text.contains("substantive"))),
+            .is_some_and(|text| text.contains("segment-1") && text.contains("substantive"))),
         "warnings: {warnings:?}"
     );
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn show_toml_only_big_chapter_degrades() {
+fn show_toml_only_big_segment_degrades() {
     let (dir, base, head) = make_churn_repo(&["config.toml"], 20);
     let out = run_show_floor(
         &dir,
@@ -667,7 +670,7 @@ fn show_toml_only_big_chapter_degrades() {
     assert!(
         warnings.iter().any(|warning| warning
             .as_str()
-            .is_some_and(|text| text.contains("chapter-1") && text.contains("substantive"))),
+            .is_some_and(|text| text.contains("segment-1") && text.contains("substantive"))),
         "warnings: {warnings:?}"
     );
     let _ = fs::remove_dir_all(&dir);
@@ -704,7 +707,7 @@ fn show_blank_key_change_does_not_satisfy_floor() {
     assert!(
         warnings.iter().any(|warning| warning
             .as_str()
-            .is_some_and(|text| text.contains("chapter-1") && text.contains("substantive"))),
+            .is_some_and(|text| text.contains("segment-1") && text.contains("substantive"))),
         "warnings: {warnings:?}"
     );
     let _ = fs::remove_dir_all(&dir);
@@ -743,7 +746,7 @@ fn show_names_dropped_bogus_ref_with_reason_and_valid_ranges() {
     let line0 = human_lines.next().expect("human line 0");
     assert!(
         line0.starts_with("show ")
-            && line0.contains(" chapters=2 dropped_refs=1 dropped_key_changes=0 ")
+            && line0.contains(" segments=2 dropped_refs=1 dropped_key_changes=0 ")
             && line0.contains(" synthetic_other=true export=")
             && !line0.contains("dropped_ref "),
         "human line 0 must be unchanged pre-F2 format: {line0}"
@@ -751,7 +754,7 @@ fn show_names_dropped_bogus_ref_with_reason_and_valid_ranges() {
     assert_eq!(
         human_lines.next(),
         Some(
-            "dropped_ref chapter=chapter-1 file=file.rs side=additions 999-999 \
+            "dropped_ref segment=segment-1 file=file.rs side=additions 999-999 \
              reason=out_of_hunk valid=1-3"
         ),
         "human detail line: {human_text}"
@@ -781,7 +784,7 @@ fn show_names_dropped_bogus_ref_with_reason_and_valid_ranges() {
         .expect("dropped_ref_details array");
     assert_eq!(details.len(), 1, "json: {json}");
     let detail = &details[0];
-    assert_eq!(detail["chapter_id"], "chapter-1", "detail: {detail}");
+    assert_eq!(detail["segment_id"], "segment-1", "detail: {detail}");
     assert_eq!(
         detail["key_change"], "Is CHANGED the right replacement?",
         "detail: {detail}"
@@ -836,7 +839,7 @@ fn show_names_duplicate_valid_ref_as_duplicate() {
         .expect("dropped_ref_details array");
     assert_eq!(details.len(), 1, "json: {json}");
     let detail = &details[0];
-    assert_eq!(detail["chapter_id"], "chapter-1", "detail: {detail}");
+    assert_eq!(detail["segment_id"], "segment-1", "detail: {detail}");
     assert_eq!(detail["file_path"], "file.rs", "detail: {detail}");
     assert_eq!(detail["side"], "additions", "detail: {detail}");
     assert_eq!(detail["start_line"], 2, "detail: {detail}");
@@ -851,12 +854,12 @@ fn show_names_duplicate_valid_ref_as_duplicate() {
 }
 
 #[test]
-fn show_sole_bogus_ref_substantive_chapter_exits_6_with_detail() {
+fn show_sole_bogus_ref_substantive_segment_exits_6_with_detail() {
     let (dir, base, head) = make_big_repo();
     let input = dir.join("agent.json");
     let big_output = format!(
         r##"{{
-  "schema_version": "2",
+  "schema_version": "3",
   "review_id": "review_showbigbogus1",
   "repository": {{ "owner": "", "name": "local", "id": 0 }},
   "pull_request": {{ "number": 0, "url": "" }},
@@ -868,8 +871,8 @@ fn show_sole_bogus_ref_substantive_chapter_exits_6_with_detail() {
     "prologue": {{ "outcome": "20 lines changed", "motivation": null, "root_cause": null, "diagram": null, "key_changes": [], "focus_areas": [], "complexity": null }},
     "risk_context": "larger change"
   }},
-  "chapters": [{{
-    "id": "chapter-1",
+  "segments": [{{
+    "id": "segment-1",
     "title": "Change 20 lines",
     "summary": "summary of the big change",
     "file_paths": ["file.rs"],
@@ -910,7 +913,7 @@ fn show_sole_bogus_ref_substantive_chapter_exits_6_with_detail() {
     let line0 = human_lines.next().expect("human line 0");
     assert!(
         line0.starts_with("show ")
-            && line0.contains(" chapters=1 dropped_refs=1 dropped_key_changes=1 export=")
+            && line0.contains(" segments=1 dropped_refs=1 dropped_key_changes=1 export=")
             && !line0.contains("synthetic_other")
             && !line0.contains("dropped_ref "),
         "human line 0 must be unchanged pre-F2 exit-6 format: {line0}"
@@ -918,7 +921,7 @@ fn show_sole_bogus_ref_substantive_chapter_exits_6_with_detail() {
     let line1 = human_lines.next().expect("human detail line");
     assert!(
         line1.starts_with(
-            "dropped_ref chapter=chapter-1 file=file.rs side=additions 999-999 \
+            "dropped_ref segment=segment-1 file=file.rs side=additions 999-999 \
              reason=out_of_hunk valid=1-"
         ),
         "human detail line: {line1}"
@@ -958,7 +961,7 @@ fn show_sole_bogus_ref_substantive_chapter_exits_6_with_detail() {
         .expect("dropped_ref_details array");
     assert_eq!(details.len(), 1, "json: {json}");
     let detail = &details[0];
-    assert_eq!(detail["chapter_id"], "chapter-1", "detail: {detail}");
+    assert_eq!(detail["segment_id"], "segment-1", "detail: {detail}");
     assert_eq!(
         detail["key_change"], "Is the big change right?",
         "detail: {detail}"
@@ -1047,7 +1050,7 @@ fn show_finding_on_real_file_omitted_from_authored_files_passes() {
         "confidence": 0.9,
         "evidence": ["CHANGED"]
     }]);
-    value["chapters"][0]["finding_ids"] = serde_json::json!(["finding_unlisted"]);
+    value["segments"][0]["finding_ids"] = serde_json::json!(["finding_unlisted"]);
     fs::write(&input, value.to_string()).expect("agent output");
     let out = run(&[
         "show",
@@ -1329,7 +1332,7 @@ fn show_prior_finding_ids_absent_first_present_second_degraded() {
     let (dir, base, head) = make_big_repo();
     let mut first = big_review_value(&base, &head, "review_priorbig1");
     first["findings"] = serde_json::json!([finding_value("finding_a", "Big finding title")]);
-    first["chapters"][0]["finding_ids"] = serde_json::json!(["finding_a"]);
+    first["segments"][0]["finding_ids"] = serde_json::json!(["finding_a"]);
     let out1 = run_show_floor(&dir, &first.to_string());
     assert_eq!(
         code(&out1),
@@ -1401,7 +1404,7 @@ fn show_corrupt_prior_review_json_exits_4() {
     let mut run = stored.run.clone();
     run.review_json = "{ not json".to_owned();
     store
-        .insert_run(&run, &stored.chapters)
+        .insert_run(&run, &stored.segments)
         .expect("rewrite run with corrupt review_json");
 
     let out2 = run_show_floor(&dir, &text);
@@ -1449,7 +1452,7 @@ fn spawn_serve(dir: &Path) -> Child {
 
 fn read_startup_lines(child: &mut Child) -> Vec<String> {
     // Startup lines arrive in one write; read the URL line plus the hint
-    // lines (two chapters hints, or one no-runs line) without blocking
+    // lines (two segments hints, or one no-runs line) without blocking
     // for a further line the server never sends.
     let stdout = child.stdout.take().expect("serve stdout");
     let mut reader = BufReader::new(stdout);
@@ -1460,7 +1463,7 @@ fn read_startup_lines(child: &mut Child) -> Vec<String> {
     line.clear();
     reader.read_line(&mut line).expect("second startup line");
     lines.push(line.trim().to_owned());
-    if lines[1].starts_with("chapters: ") {
+    if lines[1].starts_with("segments: ") {
         line.clear();
         reader.read_line(&mut line).expect("third startup line");
         lines.push(line.trim().to_owned());

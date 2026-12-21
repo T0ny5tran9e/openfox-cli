@@ -36,7 +36,7 @@ const MODEL: &str = "fake-model";
 const BIG: usize = 512;
 
 fn ir_unknown_schema() -> String {
-    VALID_IR.replace("\"schema_version\": \"2\"", "\"schema_version\": \"99\"")
+    VALID_IR.replace("\"schema_version\": \"3\"", "\"schema_version\": \"99\"")
 }
 
 // ---------------------------------------------------------------------

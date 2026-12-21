@@ -1,4 +1,4 @@
-//! `prep` and `show`: the Stage pipeline surface (deterministic prep
+//! `prep` and `show`: the prep/show pipeline surface (deterministic prep
 //! artifact -> agent-authored narrative -> recompute + hard coverage
 //! validation -> SQLite store -> single-HTML export).
 //!
@@ -7,9 +7,9 @@
 //! `<repo>/.openfox/prep/`, and prints only its path on stdout.
 //! `show` parses the agent's Review IR, recomputes the same scope
 //! independently, hard-fails (exit 4) unless every non-ignored hunk is
-//! covered by exactly one chapter `hunk_refs` entry, sanitizes key-change
+//! covered by exactly one segment `hunk_refs` entry, sanitizes key-change
 //! line refs by dropping out-of-hunk refs, unescapes literal `\n`, appends
-//! the synthetic Other-changes chapter for ignored/zero-hunk files, stores
+//! the synthetic Other-changes segment for ignored/zero-hunk files, stores
 //! the run in `<repo>/.openfox/openfox.sqlite` (never the diff), and
 //! exports the single-file HTML unless `--no-export` was given.
 
@@ -19,25 +19,25 @@ use std::process::Command as ProcCommand;
 
 use openfox_core::ids::sha256_hex;
 use openfox_diff::{
-    ChangedFile, ContentRef, DiffSnapshot, ResolvedScope, ScopeKindArg, chapter_floor_exempt,
-    content_refs, format_prep, resolve_scope,
+    ChangedFile, ContentRef, DiffSnapshot, ResolvedScope, ScopeKindArg, content_refs, format_prep,
+    resolve_scope, segment_floor_exempt,
 };
 use openfox_schema::{
-    Chapter, HunkRef, KeyChange, LineRef, LineRefSide, QualityReport, QualityStatus, Review,
-    RiskLevel,
+    HunkRef, KeyChange, LineRef, LineRefSide, QualityReport, QualityStatus, Review, RiskLevel,
+    Segment,
 };
 use openfox_store::{
-    ChapterRecord, KeyChangeRecord, RunRecord, ScopeKind as StoreScopeKind, ScopeTriple, Store,
-    ViewState as StoreViewState, chapter_external_id, key_change_external_id, scope_key,
+    KeyChangeRecord, RunRecord, ScopeKind as StoreScopeKind, ScopeTriple, SegmentRecord, Store,
+    ViewerState as StoreViewerState, key_change_external_id, scope_key, segment_external_id,
 };
 
 use crate::error::CliError;
 use crate::{CmdOutcome, PrepArgs, ShowArgs, is_degraded};
 
 const MAX_CONTENT_BYTES: usize = 5 * 1024 * 1024;
-const RESERVED_OTHER_ID: &str = "chapter-other-changes";
+const RESERVED_OTHER_ID: &str = "segment-supporting";
 const OTHER_SUMMARY: &str = "Lockfiles, generated files, binary assets, and other ignored \
-files, plus pure renames or moves not covered by other chapters.";
+files, plus pure renames or moves not covered by other segments.";
 
 fn git_err(err: openfox_diff::DiffError) -> CliError {
     CliError::GitDiff(err.to_string())
@@ -114,7 +114,7 @@ fn repo_root_string(repo: &Path) -> String {
 
 /// Read one side of a file's content per a [`ContentRef`]; `None` when the
 /// blob is missing, oversized (>5 MiB), or looks binary (NUL in the first
-/// 8000 bytes). Mirrors Stage's serve-time caps.
+/// 8000 bytes). These are the serve-time caps.
 fn read_side(repo: &Path, cref: &ContentRef, path: &str) -> Option<String> {
     let bytes: Vec<u8> = match cref {
         ContentRef::GitSha(sha) => {
@@ -186,7 +186,7 @@ pub(crate) fn read_contents(
 }
 
 /// Replace literal `\n` with newlines except inside inline backtick code
-/// spans; fenced blocks do get unescaped (Stage `unescape.ts` semantics).
+/// spans; fenced blocks do get unescaped.
 fn unescape_literal_newlines(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -260,17 +260,17 @@ fn unescape_review(review: &mut Review) {
     if let Some(c) = &mut prologue.complexity {
         c.reasoning = unescape_literal_newlines(&c.reasoning);
     }
-    for chapter in &mut review.chapters {
-        chapter.summary = unescape_literal_newlines(&chapter.summary);
-        for kc in &mut chapter.key_changes {
+    for segment in &mut review.segments {
+        segment.summary = unescape_literal_newlines(&segment.summary);
+        for kc in &mut segment.key_changes {
             kc.content = unescape_literal_newlines(&kc.content);
         }
     }
 }
 
 /// Hunk coverage over the filtered (non-ignored) snapshot files. Returns
-/// the Stage-format error message on missing/extra/duplicate buckets.
-fn coverage_error(snapshot: &DiffSnapshot, chapters: &[Chapter]) -> Option<String> {
+/// the error message on missing/extra/duplicate buckets.
+fn coverage_error(snapshot: &DiffSnapshot, segments: &[Segment]) -> Option<String> {
     let mut expected: BTreeSet<(String, u64)> = BTreeSet::new();
     for file in &snapshot.files {
         if file.ignored {
@@ -281,8 +281,8 @@ fn coverage_error(snapshot: &DiffSnapshot, chapters: &[Chapter]) -> Option<Strin
         }
     }
     let mut counts: BTreeMap<(String, u64), usize> = BTreeMap::new();
-    for chapter in chapters {
-        for hunk_ref in &chapter.hunk_refs {
+    for segment in segments {
+        for hunk_ref in &segment.hunk_refs {
             *counts
                 .entry((hunk_ref.file_path.clone(), hunk_ref.old_start))
                 .or_default() += 1;
@@ -316,14 +316,14 @@ fn coverage_error(snapshot: &DiffSnapshot, chapters: &[Chapter]) -> Option<Strin
     };
     fmt_bucket(
         "Missing hunks",
-        " — not assigned to any chapter",
+        " — not assigned to any segment",
         &missing,
         &mut msg,
     );
     fmt_bucket("Extra hunks", " — not found in the diff", &extra, &mut msg);
     fmt_bucket(
         "Duplicate hunks",
-        " — assigned to multiple chapters",
+        " — assigned to multiple segments",
         &duplicates,
         &mut msg,
     );
@@ -333,7 +333,7 @@ fn coverage_error(snapshot: &DiffSnapshot, chapters: &[Chapter]) -> Option<Strin
 /// One dropped line ref, named for the `show` outcome payloads only
 /// (never stored, never part of `review_json`/`line_refs_json`).
 struct DroppedRefDetail {
-    chapter_id: String,
+    segment_id: String,
     key_change: String,
     file_path: String,
     side: &'static str,
@@ -346,7 +346,7 @@ struct DroppedRefDetail {
 impl DroppedRefDetail {
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
-            "chapter_id": self.chapter_id,
+            "segment_id": self.segment_id,
             "key_change": self.key_change,
             "file_path": self.file_path,
             "side": self.side,
@@ -359,11 +359,11 @@ impl DroppedRefDetail {
 }
 
 /// Drop key changes whose line refs do not fully lie inside a hunk span of
-/// their own chapter (Stage sanitize-by-drop). Returns (dropped_refs,
+/// their own segment (sanitize-by-drop). Returns (dropped_refs,
 /// dropped_key_changes, dropped_ref_details).
 fn sanitize_key_changes(
     snapshot: &DiffSnapshot,
-    chapters: &mut [Chapter],
+    segments: &mut [Segment],
 ) -> (usize, usize, Vec<DroppedRefDetail>) {
     let by_path: BTreeMap<&str, &ChangedFile> = snapshot
         .files
@@ -373,10 +373,10 @@ fn sanitize_key_changes(
     let mut dropped_refs = 0_usize;
     let mut dropped_kcs = 0_usize;
     let mut dropped_details: Vec<DroppedRefDetail> = Vec::new();
-    for chapter in chapters.iter_mut() {
+    for segment in segments.iter_mut() {
         // Spans: (file, old_lo, old_hi, new_lo, new_hi) with inclusive ends.
         let mut spans: Vec<(&str, i64, i64, i64, i64)> = Vec::new();
-        for href in &chapter.hunk_refs {
+        for href in &segment.hunk_refs {
             let Some(file) = by_path.get(href.file_path.as_str()) else {
                 continue;
             };
@@ -394,7 +394,7 @@ fn sanitize_key_changes(
             }
         }
         let mut kept: Vec<KeyChange> = Vec::new();
-        for kc in chapter.key_changes.drain(..) {
+        for kc in segment.key_changes.drain(..) {
             let mut refs: Vec<openfox_schema::LineRef> = Vec::new();
             for line_ref in &kc.line_refs {
                 let (start, end) = (line_ref.start_line as i64, line_ref.end_line as i64);
@@ -432,7 +432,7 @@ fn sanitize_key_changes(
                         }
                     }
                     dropped_details.push(DroppedRefDetail {
-                        chapter_id: chapter.id.clone(),
+                        segment_id: segment.id.clone(),
                         // Sanitize runs before unescape_review; unescape the
                         // copy so JSON text matches the stored content form.
                         key_change: unescape_literal_newlines(&kc.content),
@@ -460,12 +460,12 @@ fn sanitize_key_changes(
                 });
             }
         }
-        chapter.key_changes = kept;
+        segment.key_changes = kept;
     }
     (dropped_refs, dropped_kcs, dropped_details)
 }
 
-/// Canonical Stage-camelCase JSON for line refs (external-id hash input).
+/// Canonical camelCase JSON for line refs (external-id hash input).
 fn line_refs_json(refs: &[LineRef]) -> String {
     let parts: Vec<String> = refs
         .iter()
@@ -498,9 +498,9 @@ fn risk_str(risk: Option<RiskLevel>) -> Option<String> {
     }
 }
 
-/// Synthetic Other-changes chapter refs/files for ignored files (real
+/// Synthetic Other-changes segment refs/files for ignored files (real
 /// hunks) and zero-hunk files (sentinel oldStart 0), in snapshot order.
-fn synthetic_other(snapshot: &DiffSnapshot) -> Option<Chapter> {
+fn synthetic_other(snapshot: &DiffSnapshot) -> Option<Segment> {
     let mut file_paths: Vec<String> = Vec::new();
     let mut hunk_refs: Vec<HunkRef> = Vec::new();
     for file in &snapshot.files {
@@ -528,9 +528,9 @@ fn synthetic_other(snapshot: &DiffSnapshot) -> Option<Chapter> {
     if file_paths.is_empty() {
         return None;
     }
-    Some(Chapter {
+    Some(Segment {
         id: RESERVED_OTHER_ID.to_owned(),
-        title: "Other changes".to_owned(),
+        title: "Supporting segment".to_owned(),
         summary: OTHER_SUMMARY.to_owned(),
         file_paths,
         hunk_refs,
@@ -538,23 +538,23 @@ fn synthetic_other(snapshot: &DiffSnapshot) -> Option<Chapter> {
         risk: None,
         risk_reasons: Vec::new(),
         finding_ids: Vec::new(),
-        checked_clear: None,
+        clearance_note: None,
     })
 }
 
 /// Post-sanitize quality-floor warnings, mirroring `compute_quality` in
 /// `crates/openfox-review/src/normalize.rs` (keep the substantive
-/// definition and satisfied condition in sync): a chapter is substantive
+/// definition and satisfied condition in sync): a segment is substantive
 /// when its distinct non-ignored files total >= 20 changed lines or >= 3
 /// files, and it is satisfied by a linked finding or a surviving
-/// (post-sanitize) key change with non-blank content. `checked_clear`
-/// earns no floor credit. Docs-only chapters are exempt via the shared
-/// `chapter_floor_exempt` predicate in `openfox-diff` (keep in sync with
-/// `compute_quality`). The synthetic Other chapter
-/// (`RESERVED_OTHER_ID`) is exempt by id. When no per-chapter warning
+/// (post-sanitize) key change with non-blank content. `clearance_note`
+/// earns no floor credit. Docs-only segments are exempt via the shared
+/// `segment_floor_exempt` predicate in `openfox-diff` (keep in sync with
+/// `compute_quality`). The synthetic supporting segment
+/// (`RESERVED_OTHER_ID`) is exempt by id. When no per-segment warning
 /// fires but the review has no findings and no key changes anywhere,
 /// the normalize global warning is reused — only when at least one
-/// non-exempt chapter exists, so a solo-exempt review stays full.
+/// non-exempt segment exists, so a solo-exempt review stays full.
 fn floor_warnings(review: &Review, snapshot: &DiffSnapshot) -> Vec<String> {
     let by_path: BTreeMap<&str, &ChangedFile> = snapshot
         .files
@@ -562,14 +562,14 @@ fn floor_warnings(review: &Review, snapshot: &DiffSnapshot) -> Vec<String> {
         .map(|f| (f.path.as_str(), f))
         .collect();
     let mut warnings: Vec<String> = Vec::new();
-    for chapter in &review.chapters {
-        if chapter.id == RESERVED_OTHER_ID {
+    for segment in &review.segments {
+        if segment.id == RESERVED_OTHER_ID {
             continue;
         }
         let mut churn: u64 = 0;
         let mut file_count: u64 = 0;
         let mut seen_paths: BTreeSet<&str> = BTreeSet::new();
-        for path in &chapter.file_paths {
+        for path in &segment.file_paths {
             if !seen_paths.insert(path.as_str()) {
                 continue;
             }
@@ -581,38 +581,38 @@ fn floor_warnings(review: &Review, snapshot: &DiffSnapshot) -> Vec<String> {
             }
         }
         let substantive = churn >= 20 || file_count >= 3;
-        let satisfied = !chapter.finding_ids.is_empty()
-            || chapter
+        let satisfied = !segment.finding_ids.is_empty()
+            || segment
                 .key_changes
                 .iter()
                 .any(|key_change| !key_change.content.trim().is_empty());
         if substantive
             && !satisfied
-            && !chapter_floor_exempt(chapter.file_paths.iter().map(String::as_str), &by_path)
+            && !segment_floor_exempt(segment.file_paths.iter().map(String::as_str), &by_path)
         {
             warnings.push(format!(
-                "chapter {:?} is substantive ({} lines changed across {} files) but has no \
+                "segment {:?} is substantive ({} lines changed across {} files) but has no \
                  linked findings or key changes",
-                chapter.id, churn, file_count
+                segment.id, churn, file_count
             ));
         }
     }
     if warnings.is_empty()
         && review.findings.is_empty()
         && review
-            .chapters
+            .segments
             .iter()
-            .filter(|chapter| chapter.id != RESERVED_OTHER_ID)
-            .any(|chapter| {
-                !chapter_floor_exempt(chapter.file_paths.iter().map(String::as_str), &by_path)
+            .filter(|segment| segment.id != RESERVED_OTHER_ID)
+            .any(|segment| {
+                !segment_floor_exempt(segment.file_paths.iter().map(String::as_str), &by_path)
             })
         && review
-            .chapters
+            .segments
             .iter()
-            .filter(|chapter| chapter.id != RESERVED_OTHER_ID)
-            .all(|chapter| chapter.key_changes.is_empty())
+            .filter(|segment| segment.id != RESERVED_OTHER_ID)
+            .all(|segment| segment.key_changes.is_empty())
     {
-        warnings.push("review has no findings and no chapter key changes".to_owned());
+        warnings.push("review has no findings and no segment key changes".to_owned());
     }
     warnings
 }
@@ -684,7 +684,7 @@ pub(crate) fn run_prep(args: &PrepArgs) -> Result<CmdOutcome, CliError> {
 /// Clone-normalize a review for the R-B collision compare: clear
 /// `generated_at` and `quality.warnings` only (`quality.status` counts),
 /// sort findings by id, then serialize to a `Value` for whole-document
-/// equality (chapters stay order-sensitive as array elements).
+/// equality (segments stay order-sensitive as array elements).
 fn normalized_review_value(review: &Review) -> Result<serde_json::Value, CliError> {
     let mut normalized = review.clone();
     normalized.generated_at.clear();
@@ -695,11 +695,11 @@ fn normalized_review_value(review: &Review) -> Result<serde_json::Value, CliErro
 }
 
 pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
-    let text = std::fs::read_to_string(&args.chapters).map_err(|e| CliError::InputUnreadable {
-        path: args.chapters.clone(),
+    let text = std::fs::read_to_string(&args.segments).map_err(|e| CliError::InputUnreadable {
+        path: args.segments.clone(),
         reason: e.to_string(),
     })?;
-    // Inventory is machine-owned (Stage parity): inject the recomputed
+    // Inventory is machine-owned: inject the recomputed
     // snapshot inventory into the raw document BEFORE parse, so parse-time
     // validation (finding file membership) runs against the real snapshot
     // files, not the authored list. Authored counts/status are advisory.
@@ -729,7 +729,7 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
             None => {
                 let _ = Review::parse(&text)?;
                 return Err(CliError::SchemaClass(
-                    "could not read base_sha/head_sha from chapters file".to_owned(),
+                    "could not read base_sha/head_sha from segments file".to_owned(),
                 ));
             }
         },
@@ -750,33 +750,33 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
                     .collect::<Vec<_>>()
             );
             serde_json::to_string(&value)
-                .map_err(|e| CliError::General(format!("serialize chapters: {e}")))?
+                .map_err(|e| CliError::General(format!("serialize segments: {e}")))?
         }
         Err(_) => text,
     };
     let mut review = Review::parse(&text)?;
-    if review.chapters.iter().any(|c| c.id == RESERVED_OTHER_ID) {
+    if review.segments.iter().any(|c| c.id == RESERVED_OTHER_ID) {
         return Err(CliError::SchemaClass(format!(
-            "chapter id {RESERVED_OTHER_ID:?} is reserved for the synthetic Other-changes chapter"
+            "segment id {RESERVED_OTHER_ID:?} is reserved for the synthetic Other-changes segment"
         )));
     }
 
-    if let Some(message) = coverage_error(snapshot, &review.chapters) {
+    if let Some(message) = coverage_error(snapshot, &review.segments) {
         return Err(CliError::SchemaClass(message));
     }
 
     let (dropped_refs, dropped_kcs, dropped_details) =
-        sanitize_key_changes(snapshot, &mut review.chapters);
+        sanitize_key_changes(snapshot, &mut review.segments);
     unescape_review(&mut review);
     let synthetic = synthetic_other(snapshot);
     let has_synthetic = synthetic.is_some();
     if let Some(other) = synthetic {
-        review.chapters.push(other);
+        review.segments.push(other);
     }
 
     // Post-sanitize quality floor: override the authored quality to
     // degraded (exit 6 via the existing path below) when a substantive
-    // chapter carries no surviving finding or key change. Must run
+    // segment carries no surviving finding or key change. Must run
     // before records/`review_json` are built so the store records the
     // mutated quality. Never hard-fails.
     let new_warnings = floor_warnings(&review, snapshot);
@@ -800,16 +800,16 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
         .iter()
         .map(|f| (f.path.as_str(), f))
         .collect();
-    let mut chapter_records: Vec<ChapterRecord> = Vec::new();
+    let mut segment_records: Vec<SegmentRecord> = Vec::new();
     let mut kc_external_ids: BTreeSet<String> = BTreeSet::new();
-    let mut chapter_external_ids: BTreeSet<String> = BTreeSet::new();
-    for (index, chapter) in review.chapters.iter().enumerate() {
-        let external_id = chapter_external_id(&key, &chapter.id);
-        chapter_external_ids.insert(external_id.clone());
+    let mut segment_external_ids: BTreeSet<String> = BTreeSet::new();
+    for (index, segment) in review.segments.iter().enumerate() {
+        let external_id = segment_external_id(&key, &segment.id);
+        segment_external_ids.insert(external_id.clone());
         let mut kc_records = Vec::new();
-        for kc in &chapter.key_changes {
+        for kc in &segment.key_changes {
             let refs_json = line_refs_json(&kc.line_refs);
-            let kc_external = key_change_external_id(&key, &chapter.id, &kc.content, &refs_json);
+            let kc_external = key_change_external_id(&key, &segment.id, &kc.content, &refs_json);
             kc_external_ids.insert(kc_external.clone());
             kc_records.push(KeyChangeRecord {
                 external_id: kc_external,
@@ -819,7 +819,7 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
         }
         let mut seen_paths: BTreeSet<&str> = BTreeSet::new();
         let (mut additions, mut deletions) = (0_u64, 0_u64);
-        for path in &chapter.file_paths {
+        for path in &segment.file_paths {
             if !seen_paths.insert(path.as_str()) {
                 continue;
             }
@@ -828,18 +828,18 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
                 deletions += u64::from(file.deletions);
             }
         }
-        chapter_records.push(ChapterRecord {
+        segment_records.push(SegmentRecord {
             external_id,
-            chapter_index: index as u32,
-            title: chapter.title.clone(),
-            summary: chapter.summary.clone(),
-            file_paths: chapter.file_paths.clone(),
-            hunk_refs_json: serde_json::to_string(&chapter.hunk_refs)
+            segment_index: index as u32,
+            title: segment.title.clone(),
+            summary: segment.summary.clone(),
+            file_paths: segment.file_paths.clone(),
+            hunk_refs_json: serde_json::to_string(&segment.hunk_refs)
                 .unwrap_or_else(|_| "[]".to_owned()),
             key_changes: kc_records,
-            risk_level: risk_str(chapter.risk),
-            risk_reasons: chapter.risk_reasons.clone(),
-            checked_clear: chapter.checked_clear.clone(),
+            risk_level: risk_str(segment.risk),
+            risk_reasons: segment.risk_reasons.clone(),
+            clearance_note: segment.clearance_note.clone(),
             additions,
             deletions,
         });
@@ -848,17 +848,17 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
     let db_path = args.repo.join(".openfox").join("openfox.sqlite");
     let store = Store::open(&db_path).map_err(store_err)?;
     // Preserve reviewer view state across a re-show of the same scope.
-    let preserved: StoreViewState = store.get_view_state(&key).unwrap_or_default();
-    let preserved = StoreViewState {
+    let preserved: StoreViewerState = store.get_viewer_state(&key).unwrap_or_default();
+    let preserved = StoreViewerState {
         checked_key_change_ids: preserved
             .checked_key_change_ids
             .into_iter()
             .filter(|id| kc_external_ids.contains(id))
             .collect(),
-        viewed_chapter_ids: preserved
-            .viewed_chapter_ids
+        viewed_segment_ids: preserved
+            .viewed_segment_ids
             .into_iter()
-            .filter(|id| chapter_external_ids.contains(id))
+            .filter(|id| segment_external_ids.contains(id))
             .collect(),
         viewed_file_paths: preserved
             .viewed_file_paths
@@ -920,13 +920,15 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
         review_json,
     };
     store
-        .insert_run(&run_record, &chapter_records)
+        .insert_run(&run_record, &segment_records)
         .map_err(store_err)?;
     if !preserved.checked_key_change_ids.is_empty()
-        || !preserved.viewed_chapter_ids.is_empty()
+        || !preserved.viewed_segment_ids.is_empty()
         || !preserved.viewed_file_paths.is_empty()
     {
-        store.set_view_state(&key, &preserved).map_err(store_err)?;
+        store
+            .set_viewer_state(&key, &preserved)
+            .map_err(store_err)?;
     }
 
     let export_path: Option<PathBuf> = if args.no_export {
@@ -940,8 +942,8 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
     };
     if let Some(path) = &export_path {
         let contents = read_contents(&args.repo, &scope);
-        let render_state = openfox_render::RenderViewState {
-            chapter_ids: preserved.viewed_chapter_ids.clone(),
+        let render_state = openfox_render::RenderViewerState {
+            segment_ids: preserved.viewed_segment_ids.clone(),
             key_change_ids: preserved.checked_key_change_ids.clone(),
             file_paths: preserved.viewed_file_paths.clone(),
         };
@@ -984,8 +986,8 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
     let mut dropped_suffix = String::new();
     for detail in &dropped_details {
         dropped_suffix.push_str(&format!(
-            "\ndropped_ref chapter={} file={} side={} {}-{} reason={} valid={}",
-            detail.chapter_id,
+            "\ndropped_ref segment={} file={} side={} {}-{} reason={} valid={}",
+            detail.segment_id,
             detail.file_path,
             detail.side,
             detail.start_line,
@@ -996,8 +998,8 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
     }
     if is_degraded(&review.quality) {
         let mut human = format!(
-            "show {key} chapters={} dropped_refs={} dropped_key_changes={} export={export_display}",
-            review.chapters.len(),
+            "show {key} segments={} dropped_refs={} dropped_key_changes={} export={export_display}",
+            review.segments.len(),
             dropped_refs,
             dropped_kcs
         );
@@ -1007,7 +1009,7 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
             "message": "review quality degraded",
             "quality": review.quality,
             "scope_key": key,
-            "chapters": review.chapters.len(),
+            "segments": review.segments.len(),
             "dropped_refs": dropped_refs,
             "dropped_key_changes": dropped_kcs,
             "dropped_ref_details": dropped_ref_details,
@@ -1025,8 +1027,8 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
         });
     }
     let mut human = format!(
-        "show {key} chapters={} dropped_refs={} dropped_key_changes={} synthetic_other={} export={export_display}",
-        review.chapters.len(),
+        "show {key} segments={} dropped_refs={} dropped_key_changes={} synthetic_other={} export={export_display}",
+        review.segments.len(),
         dropped_refs,
         dropped_kcs,
         has_synthetic
@@ -1035,7 +1037,7 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
     let mut value = serde_json::json!({
         "status": "ok", "code": 0, "error": "success",
         "scope_key": key,
-        "chapters": review.chapters.len(),
+        "segments": review.segments.len(),
         "dropped_refs": dropped_refs,
         "dropped_key_changes": dropped_kcs,
         "dropped_ref_details": dropped_ref_details,

@@ -1,9 +1,8 @@
-//! Diff-scope resolution porting openfox `git.ts`/`scope.ts` semantics
-//! (Wave-1 Track B): a scope names *which* diff to take — committed range,
+//! Diff-scope resolution (Wave-1 Track B): a scope names *which* diff to take — committed range,
 //! whole working tree vs merge-base, index vs HEAD, or worktree vs index —
 //! and resolves the SHAs plus a [`DiffSnapshot`] for it.
 //!
-//! Stage triple semantics: a committed scope carries no working-tree ref and
+//! Scope-triple semantics: a committed scope carries no working-tree ref and
 //! its `base_sha` *is* the merge-base (the diff is `merge_base..head`);
 //! working-tree scopes carry `Some("work" | "staged" | "unstaged")` as their
 //! ref, keep `base_sha == merge_base_sha`, and record the current `HEAD` as
@@ -19,12 +18,12 @@ use crate::error::DiffError;
 use crate::git;
 use crate::model::{DiffSnapshot, LineKind};
 
-/// Aggregate cap on untracked patch bytes retained for a `work` scope
-/// (Stage `MAX_UNTRACKED_DIFF_BYTES`). Files whose patch would push the
-/// running total past the cap are skipped and counted.
+/// Aggregate cap on untracked patch bytes retained for a `work` scope.
+/// Files whose patch would push the running total past the cap are
+/// skipped and counted.
 const MAX_UNTRACKED_BYTES: usize = 50 * 1024 * 1024;
 
-/// Caller-requested scope kind. [`ScopeKindArg::Auto`] mirrors Stage
+/// Caller-requested scope kind. [`ScopeKindArg::Auto`] uses
 /// single-ref auto-detection: a dirty worktree resolves to `work`, a clean
 /// one to `committed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -44,7 +43,7 @@ pub enum ScopeKindArg {
 }
 
 impl ScopeKindArg {
-    /// Stage scope-kind string (`"auto"`, `"committed"`, ...).
+    /// Scope-kind string (`"auto"`, `"committed"`, ...).
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -72,7 +71,7 @@ pub enum ScopeKind {
 }
 
 impl ScopeKind {
-    /// Stage scope-kind string (`"committed"`, `"work"`, `"staged"`,
+    /// Scope-kind string (`"committed"`, `"work"`, `"staged"`,
     /// `"unstaged"`).
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
@@ -87,7 +86,7 @@ impl ScopeKind {
 
 /// One side of a resolved scope: where its content is read from.
 /// `GitSha("HEAD")` is the literal `HEAD` ref for a staged scope's old side,
-/// matching Stage's recorded triple.
+/// matching the recorded triple.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ContentRef {
     /// Content of a committed blob (`git show <sha>:<path>`).
@@ -120,7 +119,7 @@ pub fn content_refs(kind: &str, base_sha: &str, head_sha: &str) -> (ContentRef, 
     }
 }
 
-/// A fully resolved scope: the Stage triple (`kind` + `working_tree_ref`
+/// A fully resolved scope: the scope triple (`kind` + `working_tree_ref`
 /// + SHAs) plus the snapshot taken for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedScope {

@@ -2,7 +2,7 @@
 description: Resolve OpenFox review feedback — re-inspect the current diff for the given context and write canonical Review JSON to .openfox/review.json
 ---
 
-# Stage resolve
+# OpenFox resolve
 
 Run the portable OpenFox review workflow for the feedback context given here: $ARGUMENTS
 
@@ -45,13 +45,13 @@ An explicit `--head` under `auto` forces `committed`.
 The JSON written in step 6 has exactly this shape — every field shown, nothing added.
 Skeleton values like `"x"` and the dummy numbers/SHAs are placeholders: replace every one
 with real values from the prep artifact and the diff, copying `hunk_refs`/`line_refs`
-numbers from the prep dual columns. `checked_clear` stays `null` in the skeleton: it is a
-note-only field and does not satisfy the substantive-chapter floor (JSON has no comments,
+numbers from the prep dual columns. `clearance_note` stays `null` in the skeleton: it is a
+note-only field and does not satisfy the substantive-segment floor (JSON has no comments,
 so this surrounding prose is where that is explained). Skeleton `old_start: 0` is valid only for added/renamed files; `start_line`/`end_line` must land inside real hunks or the key change sanitize-drops.
 
 ```json
 {
-  "schema_version": "2",
+  "schema_version": "3",
   "review_id": "x",
   "repository": {"owner": "", "name": "local", "id": 0},
   "pull_request": {"number": 0, "url": ""},
@@ -72,13 +72,13 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
     },
     "risk_context": "x"
   },
-  "chapters": [{
+  "segments": [{
     "id": "x", "title": "x", "summary": "x", "file_paths": ["x"],
     "hunk_refs": [{"file_path": "x", "old_start": 0}],
     "key_changes": [{"content": "Is this behavior change the intended product behavior?", "line_refs": [
       {"file_path": "x", "side": "additions", "start_line": 1, "end_line": 1}]}],
     "risk": "medium", "risk_reasons": ["x"], "finding_ids": ["x"],
-    "checked_clear": null
+    "clearance_note": null
   }],
   "files": [{"path": "x", "status": "modified", "additions": 0, "deletions": 0}],
   "findings": [{
@@ -148,7 +148,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    `  24 | const a;` then `  25 |+const y = 2;`. A question anchored on the `const y`
    line uses `{"side": "additions", "start_line": 25, "end_line": 25}` — the absolute
    number printed in the right column. `start_line: 2` (its position inside the hunk)
-   is WRONG: `show` drops refs outside the chapter's hunks, and hunk-relative counts
+   is WRONG: `show` drops refs outside the segment's hunks, and hunk-relative counts
    almost always fall outside. Deletions read the left (old) column the same way.
    Never count positions within a hunk; always copy the printed column number. Record the
    exact scope arguments — step 6 repeats them verbatim — and **do not modify the
@@ -163,7 +163,7 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    in ONE bash call — after the step-0 PATH prefix, before any grouping prose —
    in this exact form (adapt the scope arguments and refs to the resolved scope;
    for auto/work the base is the merge-base):
-   `base_ref=""; for c in origin/HEAD main master origin/main origin/master; do git rev-parse --verify "$c" >/dev/null 2>&1 && { base_ref="$c"; break; }; done; art=$(openfox prep --scope <scope> --base "$base_ref" --head <head>); echo "$art"; grep "^=== File:" "$art"; git rev-parse <base> <head> && git merge-base <base> <head>`
+   `base_ref=""; for c in origin/HEAD main master origin/main origin/master; do git rev-parse --verify "$c" >/dev/null 2>&1 && { base_ref="$c"; break; }; done; art=$(openfox prep --scope <scope> --base "$base_ref" --head <head>); echo "$art"; grep "^--- " "$art" | grep -v "^--- hunk @"; git rev-parse <base> <head> && git merge-base <base> <head>`
    Immediately after prep — and always BEFORE step 6 overwrites
    `.openfox/agent-output.json` — if a prior `.openfox/agent-output.json` exists
    and its `base_sha`/`head_sha` match the current prep scope, snapshot it into
@@ -175,60 +175,61 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    retype an oldStart value from memory (a single misread tuple fails coverage at
    `show`); skip headers with no following hunks (binary/zero-hunk files keep the
    file_paths-only rule below). Attach findings to no binary files.
-2. **Group hunks into chapters by causal relationship.** Chapters tell one story arc:
+2. **Group hunks into segments by causal relationship.** Segments tell one story arc:
    foundation first, core changes next, integration last; changes that enable later changes
    belong with them. Tests stay with the implementation they cover; a move/refactor (code
-   removed in one file, added in another) is one chapter; put docs, lockfiles, generated
-   noise, and ignore-filtered files in a single Other/support chapter. Split only when a
-   reviewer could understand one part without knowing the other. Micro-chapters: a file
-   earns its own chapter only when it raises an independent concern a reviewer would
+   removed in one file, added in another) is one segment; put docs/lockfiles/generated/
+   ignore-filtered files ONLY in a single supporting segment — feature hunks never
+   dump into the supporting segment. Split only when a
+   reviewer could understand one part without knowing the other. Micro-segments: a file
+   earns its own segment only when it raises an independent concern a reviewer would
    decide on separately (its own risk, decision, or domain boundary); files sharing one
-   decision, one fix, or one concern stay together in ONE chapter, and when the clauses
+   decision, one fix, or one concern stay together in ONE segment, and when the clauses
    conflict the shared-decision test wins over differing risk ratings; small
    utility/formatting/config files whose hunks carry no feature behavior go to the
-   authored support chapter with their `hunk_refs`, while utility code implementing part
-   of a feature stays with that feature's chapter; never duplicate a file or hunk across
-   chapters. Files in the same module family implementing one concern —    e.g. two sorting modules, or a schema and the enum it introduces — stay in ONE chapter unless a reviewer would decide them separately. Worked example:
+   authored support segment with their `hunk_refs`, while utility code implementing part
+   of a feature stays with that feature's segment; never duplicate a file or hunk across
+   segments. Files in the same module family implementing one concern —    e.g. two sorting modules, or a schema and the enum it introduces — stay in ONE segment unless a reviewer would decide them separately. Worked example:
    an enum/schema and the behavior it defines (e.g. a checkout-state enum plus the
-   code that transitions on its values) stay ONE chapter, foundation-first — the
-   enum/schema leads and its consumers follow in the same chapter, because the
-   consumers give it meaning. Make an enum/schema a standalone chapter ONLY when
+   code that transitions on its values) stay ONE segment, foundation-first — the
+   enum/schema leads and its consumers follow in the same segment, because the
+   consumers give it meaning. Make an enum/schema a standalone segment ONLY when
    no consumer of it appears in the diff (consumed-enum test: if any hunk in the
    diff references its values/types, it is consumed and must not stand alone; a
-   standalone enum/schema chapter placed after its consumers violates
+   standalone enum/schema segment placed after its consumers violates
    foundation-first). Unconsumed-enum rule: an enum/schema with no consumer in
-   the diff joins the nearest module-family chapter in the diff (the chapter
+   the diff joins the nearest module-family segment in the diff (the segment
    owning its module family / sibling schema-API files); make it standalone
-   ONLY if no family chapter exists in the diff, and never dump it into
-   Other/support merely because it is unconsumed. The files array lists
-   every changed file exactly once (counts are machine-owned at `show`; copy the prep header counts), and every file belongs to exactly one chapter's
-   `file_paths`; every non-ignored hunk appears in exactly one chapter's `hunk_refs`
+   ONLY if no family segment exists in the diff, and never dump it into
+   a supporting segment merely because it is unconsumed. The files array lists
+   every changed file exactly once (counts are machine-owned at `show`; copy the prep header counts), and every file belongs to exactly one segment's
+   `file_paths`; every non-ignored hunk appears in exactly one segment's `hunk_refs`
    (`{"file_path", "old_start"}`). Ignored files (the artifact's IGNORED FILES section)
    and zero-hunk files (binary, pure rename/move) go in `file_paths` only, with NO
    `hunk_refs` entries — `show` synthesizes their Other-changes refs, and referencing
    their hunks fails coverage as Extra. Added files DO have hunks (oldStart 0) and
    renamed-with-hunks files keep their real prep oldStart; both must be
-   referenced like any other hunk. Each chapter carries: `id`; `title` (action phrase,
+   referenced like any other hunk. Each segment carries: `id`; `title` (action phrase,
    at most 8 words — words, not characters, no character cap); `summary` (2–4 sentences leading with the impact and linking causally
    to what the change enables or prevents; a fenced mermaid block after the prose only
-   when the chapter spans components in data/control flow — examples: new endpoint wiring
+   when the segment spans components in data/control flow — examples: new endpoint wiring
    through middleware to a database; state machine gaining transitions; event pipeline
    connecting producers to consumers; type guide `graph TD`/`graph LR` for data flow/
    component wiring, `sequenceDiagram` for request/response or call chains,
    `stateDiagram-v2` for lifecycle/state machines; under 10 nodes; quote labels with
    special chars `A["@scope/package"]`; skip for single-file, renames, config, test-only,
-   or prose-clear chapters — most single-layer chapters should NOT have a diagram, but
-   if the chapter spans 3+ files across layers/components (e.g. service -> page ->
+   or prose-clear segments — most single-layer segments should NOT have a diagram, but
+   if the segment spans 3+ files across layers/components (e.g. service -> page ->
    component -> formatting util), a diagram is expected unless the prose clearly
    suffices — Bad: "Adds X, updates Y, and documents Z." (changelog list); Good:
-   impact-first causal sentence — support/Other chapters follow the same rule:
+   impact-first causal sentence — supporting segments follow the same rule:
    lead with what the support change enables or prevents, not a list of files touched); `file_paths`;
    `hunk_refs`; `key_changes`; `risk` (`"low"`, `"medium"`, or
-   `"high"` — the consequence if a reviewer missed a problem in this chapter, not a guess
+   `"high"` — the consequence if a reviewer missed a problem in this segment, not a guess
    that the code is buggy); `risk_reasons` (short plain-English strings); `finding_ids`.
-   Chapters have no `diagram` field: a diagram belongs only in `summary.prologue.diagram`
-   or as a fenced mermaid block inside a chapter `summary`. Prefer `graph TD` for linear chains in the prologue (it fits the narrow side panel vertically); reserve `graph LR` for genuinely wide topologies. Connectivity check (prologue and fenced chapter diagrams alike): before submitting, list every node id and confirm each appears in at least one edge; delete or connect any orphan — it renders as a stray floating box.
-   Risk rubric: score the chapter, not the whole change; highest applicable category
+   Segments have no `diagram` field: a diagram belongs only in `summary.prologue.diagram`
+   or as a fenced mermaid block inside a segment `summary`. Prefer `graph TD` for linear chains in the prologue (it fits the narrow side panel vertically); reserve `graph LR` for genuinely wide topologies. Connectivity check (prologue and fenced segment diagrams alike): before submitting, list every node id and confirm each appears in at least one edge; delete or connect any orphan — it renders as a stray floating box.
+   Risk rubric: score the segment, not the whole change; highest applicable category
    wins. Do not use file count or lines changed as the main signal. Medium includes
    localized production behavior; internal API/service changes with a small caller set;
    business logic/validation/parsing/formatting/state transitions/error handling affecting
@@ -240,12 +241,12 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    defaults/fallbacks/limits/permission-denied behavior; silently changes what data users
    can see/edit/delete/share; crosses domains; subtle invariants. Do not lower just
    because: tests present, code small, author says safe, CI passed, behind a helper.
-   Mixed chapter: classify by riskiest meaningful change. `key_changes` are
+   Mixed segment: classify by riskiest meaningful change. `key_changes` are
    judgment-call **questions** only a human reviewer can make — skip what
    linters, type checkers, or bots would catch, and return `[]` rather than inventing items.
    Each carries `content` (one sentence) and `line_refs` (`{"file_path", "side":
    "additions"|"deletions", "start_line", "end_line"}`) naming one tight range inside the
-   chapter's hunks on that side. Good (questions): "Should `retryCount` reset when the
+   segment's hunks on that side. Good (questions): "Should `retryCount` reset when the
    user switches orgs?" / "Is a 60-minute session timeout appropriate for this user base,
    or would 30 minutes be safer?" / "Does this new index cover the query patterns the
    team actually uses in production?" Bad: "Check that the auth logic is correct."
@@ -263,30 +264,30 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    A question must rest on evidence in the diff and name a real decision (default,
    threshold, compatibility); do not ask about external-system semantics the diff
    cannot evidence — verify from code or drop the question. One decision, one question:
-   if the same default/decision spans chapters, ask once in the chapter that
+   if the same default/decision spans segments, ask once in the segment that
    owns the decision (where the default is set) and cross-reference it in the
-   other chapter's summary instead of re-asking. A declarative
+   other segment's summary instead of re-asking. A declarative
    `content` (e.g. describing what the code now does) is invalid even if true; if no
    genuine judgment-call question exists, satisfy the substantive floor with a linked
-   finding, not a fabricated key change. A substantive chapter (at least 20 changed lines
+   finding, not a fabricated key change. A substantive segment (at least 20 changed lines
    across non-ignored files, or at least 3 non-ignored files) MUST carry at least one
    linked finding (in `finding_ids`) or at least one `key_changes` entry with
-   non-empty `line_refs`; `checked_clear` is an optional note only and does NOT
+   non-empty `line_refs`; `clearance_note` is an optional note only and does NOT
    satisfy this floor — `openfox show` recomputes it after sanitize and forces
-   degraded exit 6 when a substantive chapter has neither. Docs/config-only
-   support chapters are exempt from this floor —
+   degraded exit 6 when a substantive segment has neither. Docs/config-only
+   support segments are exempt from this floor —
    never invent a meta/tooling question (about review/fixture/tooling mechanics)
    to satisfy it; degradation
-   on a non-exempt chapter is honest output. A chapter is exempt only when it has
+   on a non-exempt segment is honest output. A segment is exempt only when it has
    at least one resolved non-ignored file and every such file is a prose/metadata
    support file (`.md`/`.markdown`, `.rst`, `.adoc`, `LICENSE*`/`CHANGELOG*`
    basenames, `.gitignore`, `.gitattributes`, `.editorconfig`); semantic config
    is NOT exempt (`.toml`, `.yaml`/`.yml`, `.json`, `.xml`, `.ini`/`.cfg`/`.conf`,
    `.properties`, `.txt`, `.env*`, `Dockerfile*`, lockfiles, CI workflows, code,
-   and extensionless/unknown files all keep the floor), a mixed docs+code chapter
-   is not exempt, and an empty chapter is never exempt. Chapters over ignored
+   and extensionless/unknown files all keep the floor), a mixed docs+code segment
+   is not exempt, and an empty segment is never exempt. Segments over ignored
    files only are never substantive (zero-hunk non-ignored files still count
-   toward the 3-file test; the synthetic Other chapter is likewise exempt).
+   toward the 3-file test; the synthetic supporting segment is likewise exempt).
 3. **Write the summary.** Fill `title`, `risk_context` (the areas needing attention first,
    including any concern from $ARGUMENTS that remains open), and a structured `prologue`
    object: `motivation` (one sentence; infer from commit messages (and PR section when
@@ -300,14 +301,14 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    `key_changes` (2–5 outcome-focused entries `{"summary", "description"}` — outcomes, not
    implementation steps), `focus_areas` (1–5, always: `{"type", "severity", "title",
    "description", "locations"}` with type one of `security`, `breaking-change`,
-   `high-complexity`, `data-integrity`, `new-pattern`, `architecture`, `performance`,
-   `testing-gap`; severity `critical`, `high`, `medium`, or `info` — never `"warning"`,
+   `complexity-risk`, `data-integrity`, `unfamiliar-approach`, `architecture`, `performance`,
+   `missing-test-coverage`; severity `critical`, `high`, `medium`, or `info` — never `"warning"`,
    that word belongs only to findings; description states why it matters plus a
    confirm/verify/check action; locations name the files; differentiate severity —
    the highest-impact area (breaking default change, validation tightening,
    error-behavior change) carries `medium` or `high`, `info` is for pattern/adoption
-   notes, and never emit an all-`info` list when any chapter risk is `medium`/`high`
-   — e.g. breaking-default focus area = `medium`, new-pattern adoption note = `info`),
+   notes, and never emit an all-`info` list when any segment risk is `medium`/`high`
+   — e.g. breaking-default focus area = `medium`, unfamiliar-approach adoption note = `info`),
    and `complexity`
    (`{"level": "low"|"medium"|"high"|"very-high", "reasoning"}` judged from churn and
    file count). Write motivation/outcome for someone on their first week at the company;
@@ -351,29 +352,29 @@ so this surrounding prose is where that is explained). Skeleton `old_start: 0` i
    judgment calls with no defect are key changes only, not findings. Do not file findings
    for style. Do not re-report defects the current diff has genuinely fixed.
 5. **Validate before writing (pre-write self-check).** Confirm the files array lists every
-   changed file exactly once (status/counts are overwritten by `show` from the recomputed snapshot — copy prep header counts, do not script them), every file belongs to exactly one chapter, every non-ignored
-   hunk appears in exactly one chapter's `hunk_refs` (ignored/zero-hunk files:
+   changed file exactly once (status/counts are overwritten by `show` from the recomputed snapshot — copy prep header counts, do not script them), every file belongs to exactly one segment, every non-ignored
+   hunk appears in exactly one segment's `hunk_refs` (ignored/zero-hunk files:
    `file_paths` only, no refs), every added file's hunks appear in hunk_refs with oldStart 0 and every renamed-with-hunks file's hunks carry their actual prep oldStart (added files have hunks; only binary/pure-rename zero-hunk and ignored files are file_paths-only), every key-change `line_ref` and every
    finding anchors inside a diff hunk on its side, the prologue `outcome` is non-empty with
    1–5 `focus_areas`, a diagram is included for multi-component flows or its omission
-   is deliberate, chapter `finding_ids` match finding ids one-to-one, all ids are
+   is deliberate, segment `finding_ids` match finding ids one-to-one, all ids are
    unique, severities stay in the closed set, the identity fields hold the local zeroed
-defaults above, and every substantive chapter carries at least one linked finding or at
-least one key-change question (`checked_clear` is note-only, `null` in the skeleton, and
-does NOT satisfy the floor; exempt docs/config-only support chapters — prose/metadata
+defaults above, and every substantive segment carries at least one linked finding or at
+least one key-change question (`clearance_note` is note-only, `null` in the skeleton, and
+does NOT satisfy the floor; exempt docs/config-only support segments — prose/metadata
 files only (`.md`/`.rst`/`.adoc`, `LICENSE*`/`CHANGELOG*`, `.gitignore` etc.; semantic
-config such as `.toml`/`.yaml`/`.json` is NOT exempt, and a mixed chapter is not exempt)
+config such as `.toml`/`.yaml`/`.json` is NOT exempt, and a mixed segment is not exempt)
 — need neither: never invent a meta/tooling question for them, degradation is honest
 output), every behavior break carries a finding with quoted
-evidence (not question-only), and no decision is asked twice across chapters
-(one question per decision, in the chapter that owns it). Apply only constraints stated in this workflow and enforced by `show` — titles are capped at 8 words (no character cap); do not invent stricter limits or extra validators. If a self-check you devised conflicts with this workflow, this workflow wins. Fix any failure before writing the file.
+evidence (not question-only), and no decision is asked twice across segments
+(one question per decision, in the segment that owns it). Apply only constraints stated in this workflow and enforced by `show` — titles are capped at 8 words (no character cap); do not invent stricter limits or extra validators. If a self-check you devised conflicts with this workflow, this workflow wins. Fix any failure before writing the file.
 6. **Write the agent-output JSON and hand it to `openfox show`.** Write exactly one
-   canonical JSON object with schema_version "2" and the fields review_id, repository,
-   pull_request, base_sha, head_sha, generated_at, summary, chapters, files, findings, and
+   canonical JSON object with schema_version "3" and the fields review_id, repository,
+   pull_request, base_sha, head_sha, generated_at, summary, segments, files, findings, and
    `quality: {"status": "full", "warnings": []}`, with no extra fields, following the
    complete skeleton in Output shape above field-for-field: replace every placeholder
    (`"x"`, dummy SHAs/numbers) with real values, copying `hunk_refs`/`line_refs` numbers
-   from the prep dual columns, and keep `checked_clear` as `null` (note-only; it does not
+   from the prep dual columns, and keep `clearance_note` as `null` (note-only; it does not
    satisfy the floor — see step 2). Write it to
    `.openfox/agent-output.json` in the project (create `.openfox/` if needed). Stamp
    `generated_at` last: run `date -u +%Y-%m-%dT%H:%M:%SZ` as the last bash call
@@ -382,8 +383,8 @@ evidence (not question-only), and no decision is asked twice across chapters
    prep-time (or any earlier) capture. On every re-show after a stored run,
    re-stamp and mint a fresh stamp+id; never reuse a stored `review_id`.
    Do not emit
-   the JSON to chat, and never use the chapter id `chapter-other-changes` (reserved:
-   `show` synthesizes that chapter). Before the first `show`, run a local parse-and-shape gate and fix locally (at most two repair rounds, feeding yourself the exact error): quietly load the file and assert `chapters`, `files`, `findings`, `quality` are top-level keys (never nested inside `summary`) — e.g. `python3 -c "import json; d=json.load(open('.openfox/agent-output.json')); assert all(k in d for k in ('chapters','files','findings','quality')), sorted(d)"` (no output on success; parse errors surface here, before any side effect). If no python3 is available, use the equivalent `node -e` load+assert; if no parser is available, say so and proceed to `show`. `show` remains the semantic validator; this gate only catches malformed/nested JSON before the side-effecting call. Escape `"`, `\`, and control characters in every string value you hand-write (inner quotes in quoted code are the classic break). If the gate reports a parse error, fix exactly the reported location: surface its
+   the JSON to chat, and never use the segment id `segment-supporting` (reserved:
+   `show` synthesizes that segment). Before the first `show`, run a local parse-and-shape gate and fix locally (at most two repair rounds, feeding yourself the exact error): quietly load the file and assert `segments`, `files`, `findings`, `quality` are top-level keys (never nested inside `summary`) — e.g. `python3 -c "import json; d=json.load(open('.openfox/agent-output.json')); assert all(k in d for k in ('segments','files','findings','quality')), sorted(d)"` (no output on success; parse errors surface here, before any side effect). If no python3 is available, use the equivalent `node -e` load+assert; if no parser is available, say so and proceed to `show`. `show` remains the semantic validator; this gate only catches malformed/nested JSON before the side-effecting call. Escape `"`, `\`, and control characters in every string value you hand-write (inner quotes in quoted code are the classic break). If the gate reports a parse error, fix exactly the reported location: surface its
 line/column first, and fix the offending value at its source before rewriting —
 never hand-insert `\"` escapes into the broken file (at most two repair rounds,
 then report). An EOF error points at end-of-file, not at the last content line:
@@ -401,8 +402,8 @@ check closing braces/brackets from the end of the file first before touching
    run untouched), regenerate a fresh stamp+id via the recipe (new
    `date -u +%Y-%m-%dT%H:%M:%SZ` stamp, recomputed `review_id`), rewrite only
    `generated_at`/`review_id`, and re-show once — never reuse the collided id. Key-change refs outside their
-   chapter's hunks are dropped and named in the output (`dropped_ref_details` carries
-   chapter, file, side, range, reason, and valid ranges) — re-anchor from those
+   segment's hunks are dropped and named in the output (`dropped_ref_details` carries
+   segment, file, side, range, reason, and valid ranges) — re-anchor from those
    details and re-show. On success the run
    is stored in `.openfox/openfox.sqlite` and the single-file review is exported to
    `.openfox/review.html`; serve it any time with `openfox serve` for human review.
@@ -410,7 +411,7 @@ check closing braces/brackets from the end of the file first before touching
    structurally (leftover injection tokens, a malformed run-data block, missing app
    mount, truncated document) and exits non-zero naming every problem instead of
    writing a broken export. If you want extra assurance after a successful run
-   (exit 0/6), check the static file only: grep `.openfox/review.html` for your chapter
+   (exit 0/6), check the static file only: grep `.openfox/review.html` for your segment
    titles and for `id="run-data"` (exactly one) — no server, no PID handling. On a
    failed `show` the file is the previous run's export (validation writes nothing), so
    never grep it as evidence of this run. Start `openfox serve`
@@ -421,12 +422,12 @@ check closing braces/brackets from the end of the file first before touching
    the degradation. A key change added to satisfy the floor must meet the same
    bar (named decision + diff evidence); if none exists, report the degradation
    rather than fabricating one (exit 6 still writes outputs). Docs/config-only
-   support chapters exempt under step 2 (prose/metadata files only —
+   support segments exempt under step 2 (prose/metadata files only —
    `.md`/`.rst`/`.adoc`, `LICENSE*`/`CHANGELOG*`, `.gitignore` etc.; semantic
    config such as `.toml`/`.yaml`/`.json` is NOT exempt) need no such key change:
    never invent a meta/tooling question (about review/fixture/tooling mechanics,
    e.g. `.gitignore`/`dist`/fixture/`.tools` intent) to satisfy the floor —
-   exit-6 degradation on a non-exempt chapter is honest output. Read
+   exit-6 degradation on a non-exempt segment is honest output. Read
    `prior_finding_ids` (`[{id,title,file_path}]`) from the `show --json` outcome
    when present (absent on a first show; present on success and degraded runs) and
    cross-check it against the pre-write snapshot. Compute the delta with python3
@@ -439,7 +440,7 @@ check closing braces/brackets from the end of the file first before touching
    written paths and the show result in your reply, including the delta table
    (preserved/new/gone) copied from the computed sets and the feedback-validate
    exit/source (and cited `target.finding_id` when ingested). Copy every count you report
-   (chapters, findings per chapter, dropped refs) from the `show` outcome and the
+   (segments, findings per segment, dropped refs) from the `show` outcome and the
    JSON `finding_ids` lengths — never recount from memory.
 
 ## 🛡️ Safety rules

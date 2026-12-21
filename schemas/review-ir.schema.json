@@ -5,7 +5,6 @@
   "type": "object",
   "required": [
     "base_sha",
-    "chapters",
     "files",
     "findings",
     "generated_at",
@@ -14,17 +13,12 @@
     "repository",
     "review_id",
     "schema_version",
+    "segments",
     "summary"
   ],
   "properties": {
     "base_sha": {
       "type": "string"
-    },
-    "chapters": {
-      "type": "array",
-      "items": {
-        "$ref": "#/definitions/Chapter"
-      }
     },
     "files": {
       "type": "array",
@@ -48,7 +42,7 @@
       "$ref": "#/definitions/PullRequest"
     },
     "quality": {
-      "description": "Quality-tier outcome. Absent in v1 documents and in minimal v2 documents; defaults to a full report with no warnings.",
+      "description": "Quality-tier outcome. Absent in v1/v2 documents (migrations re-emit as v3); defaults to a full report with no warnings.",
       "default": {
         "status": "full",
         "warnings": []
@@ -68,86 +62,18 @@
     "schema_version": {
       "type": "string"
     },
+    "segments": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Segment"
+      }
+    },
     "summary": {
       "$ref": "#/definitions/Summary"
     }
   },
   "additionalProperties": false,
   "definitions": {
-    "Chapter": {
-      "description": "A logical grouping of findings and files.",
-      "type": "object",
-      "required": [
-        "file_paths",
-        "finding_ids",
-        "id",
-        "summary",
-        "title"
-      ],
-      "properties": {
-        "checked_clear": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "file_paths": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "finding_ids": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "hunk_refs": {
-          "default": [],
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/HunkRef"
-          }
-        },
-        "id": {
-          "type": "string"
-        },
-        "key_changes": {
-          "default": [],
-          "type": "array",
-          "items": {
-            "$ref": "#/definitions/KeyChange"
-          }
-        },
-        "risk": {
-          "default": null,
-          "anyOf": [
-            {
-              "$ref": "#/definitions/RiskLevel"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "risk_reasons": {
-          "default": [],
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "summary": {
-          "type": "string"
-        },
-        "title": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false
-    },
     "Complexity": {
       "description": "Model-authored complexity assessment of the whole change.",
       "type": "object",
@@ -317,16 +243,16 @@
       "enum": [
         "security",
         "breaking-change",
-        "high-complexity",
+        "complexity-risk",
         "data-integrity",
-        "new-pattern",
+        "unfamiliar-approach",
         "architecture",
         "performance",
-        "testing-gap"
+        "missing-test-coverage"
       ]
     },
     "HunkRef": {
-      "description": "A reference to one diff hunk, machine-validated against the diff snapshot by the review pipeline: `old_start` is the hunk's starting line in the prior revision (0 for an added or renamed file).",
+      "description": "A reference to one diff hunk, machine-validated against the diff snapshot by the review pipeline: `old_start` is the hunk's starting line in the prior revision (0 for an added file; renamed-with-hunks files keep their real old_start).",
       "type": "object",
       "required": [
         "file_path",
@@ -345,7 +271,7 @@
       "additionalProperties": false
     },
     "KeyChange": {
-      "description": "One key change in a chapter, phrased as something for the reviewer to judge, with the lines that carry it.",
+      "description": "One key change in a segment, phrased as something for the reviewer to judge, with the lines that carry it.",
       "type": "object",
       "required": [
         "content"
@@ -549,13 +475,87 @@
       "additionalProperties": false
     },
     "RiskLevel": {
-      "description": "Consequence-if-missed risk of a chapter.",
+      "description": "Consequence-if-missed risk of a segment.",
       "type": "string",
       "enum": [
         "low",
         "medium",
         "high"
       ]
+    },
+    "Segment": {
+      "description": "A named, ordered, risk-rated part of a review: groups the hunks that realize one coherent intent and carries its summary, risk reasons, reviewer questions, and findings. Every non-ignored hunk belongs to exactly one segment; mechanical remainder hunks belong to the supporting segment.",
+      "type": "object",
+      "required": [
+        "file_paths",
+        "finding_ids",
+        "id",
+        "summary",
+        "title"
+      ],
+      "properties": {
+        "clearance_note": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "finding_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hunk_refs": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/HunkRef"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "key_changes": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/KeyChange"
+          }
+        },
+        "risk": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RiskLevel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "risk_reasons": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "summary": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
     "Severity": {
       "description": "Closed severity set. The spec illustrates `warning`; the remaining variants are the minimal closed set needed to classify review findings.",

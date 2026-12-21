@@ -10,7 +10,7 @@ Artifacts produced by the experiment:
 
 - `crates/openfox-render/assets/review-template.md` — the MD skeleton
   (token style mirrors the HTML renderer's `@@OPENFOX_*@@` injection).
-- Prototype converter (stdlib Python, test-area only):
+- Prototype converter (stdlib Python, external test-area only — the `TEST_AREA/` paths, sizes, and hash below are historical prototype artifacts, not files in this tree):
   `TEST_AREA/prototypes/polar-testArea/polar-openfox-testArea/.openfox/json-to-md.py`
   — input is the raw JSON embedded in `review.html` as `#run-data`,
   extracted verbatim to `run-data.json` in the same folder (505,751
@@ -28,21 +28,21 @@ and the visible diffs are Pierre-style `renderedHtml` blobs generated
 from the patch text. Scraping that HTML back to text would be lossy
 and fragile. Instead the converter reads `#run-data` and emits MD from
 the same fields the HTML template renders from
-(`run`, `prologue`, `chapters`, `files[].patch`, `findings`). A Rust
+(`run`, `prologue`, `segments`, `files[].patch`, `findings`). A Rust
 implementation should consume the run-data `serde_json::Value` (or the
 `Review` + `DiffSnapshot` inputs to `run_data::build`) so HTML and MD
 exports share one source of truth and cannot drift in content.
 
 ## Route → section mapping
 
-The HTML app has routes `overview`, `chapter-N`…, `files`, `raw-diff`,
+The HTML app has routes `overview`, `segment-N`…, `files`, `raw-diff`,
 `data`. MD is linear, so the experiment serializes them in order:
 
 | HTML route / run-data field | MD section |
 | --- | --- |
 | `<title>` / `ir.summary.title`, `run`, `ir` | YAML frontmatter + H1 + Contents |
 | `prologue` (`what`, `why`, `rootCause`, `diagram`, `keyChanges`, `focusAreas`, `complexity`) | `## Overview` |
-| `chapters[]` (`summary`, `riskLevel`, `riskReasons`, `keyChanges[].lineRefs`, `files`, `checkedClear`) | `## Chapters`, one `### N. title` each |
+| `segments[]` (`summary`, `riskLevel`, `riskReasons`, `keyChanges[].lineRefs`, `files`, `clearanceNote`) | `## Segments`, one `### N. title` each |
 | `findings[]` (also summarized in Overview in HTML) | `## Findings` (own section, linked from Contents) |
 | `files[]` inventory | `## Files` table (file, status, +/−) |
 | `files[].patch` | `## Raw diff`, one fenced `diff` block per file |
@@ -58,26 +58,26 @@ The HTML app has routes `overview`, `chapter-N`…, `files`, `raw-diff`,
    Note `run.repoFull` is `/local` when the IR owner is empty — strip
    the leading `/` (or use `repository.name`) so frontmatter stays sane.
 
-2. **Chapter summaries are emitted verbatim, diagrams once.**
-   `chapters[].mermaid` is *extracted from* `summary` by `run_data.rs`;
+2. **Segment summaries are emitted verbatim, diagrams once.**
+   `segments[].mermaid` is *extracted from* `summary` by `run_data.rs`;
    re-emitting it would duplicate the diagram. In the sample, both
-   mermaid blocks appear exactly once, inside their chapter summaries,
+   mermaid blocks appear exactly once, inside their segment summaries,
    as ` ```mermaid ` fences that GitHub renders natively. The one
    sanctioned edit to summary text: inside mermaid fences the exporter
    drops any `%%{init}` directive (breaks GitHub dark mode) and inserts
    `accTitle:`/`accDescr:` accessibility lines after the diagram-type
    line when absent. Everything else stays byte-for-byte.
 
-3. **Diffs appear once, under Raw diff; chapters link to them.**
-   HTML shows chapter-filtered diffs (`chapters[].fileViews[].renderedHtml`),
-   rebuilt per chapter. Repeating filtered patches per chapter in MD
-   duplicates any file touched by two chapters and bloats the document.
+3. **Diffs appear once, under Raw diff; segments link to them.**
+   HTML shows segment-filtered diffs (`segments[].segmentHtml[].renderedHtml`),
+   rebuilt per segment. Repeating filtered patches per segment in MD
+   duplicates any file touched by two segments and bloats the document.
    The experiment instead gives each file one full `patch` in Raw diff
-   and links chapter file lists to it (`[diff](#…)`). Tradeoff: MD
-   readers lose the chapter-scoped hunk isolation the HTML shows; a
+   and links segment file lists to it (`[diff](#…)`). Tradeoff: MD
+   readers lose the segment-scoped hunk isolation the HTML shows; a
    Rust exporter *could* regenerate filtered patches from
    `hunk_refs` + snapshot (the logic exists in `file_view_html`), but
-   the experiment favours one copy. Revisit if chapter-scoped diffs in
+   the experiment favours one copy. Revisit if segment-scoped diffs in
    MD turn out to matter.
 
 4. **Code fences are adaptive.**
@@ -108,10 +108,10 @@ The HTML app has routes `overview`, `chapter-N`…, `files`, `raw-diff`,
    header) and tuned for generated reviews:
    - Finding severity becomes a GitHub alert (`critical` → `[!CAUTION]`,
      `warning` → `[!WARNING]`, `info` → `[!NOTE]`) carrying location,
-     confidence, and id; `checkedClear` uses `[!TIP]`.
+     confidence, and id; `clearanceNote` uses `[!TIP]`.
    - Evidence blocks sit in `<details>` collapsibles (blank line after
      `<summary>`); diffs stay expanded — collapsing the primary review
-     content would be anti-purpose. Chapter key changes render as
+     content would be anti-purpose. Segment key changes render as
      `- [ ]` task-list items, mirroring their checkable state in HTML
      (a fresh export always starts unchecked; per-item state is not in
      run-data).
@@ -131,7 +131,7 @@ The HTML app has routes `overview`, `chapter-N`…, `files`, `raw-diff`,
 ## Deliberately excluded (lossy by design)
 
 - **`renderedHtml` diff views, CSS/JS chrome, tabs, keyboard shortcuts,
-  view-state marks** — presentation, not content. This is the whole
+  viewer-state marks** — presentation, not content. This is the whole
   3.9 MB → 24 KB reduction.
 - **`data` route / embedded raw IR JSON** — MD is a reading/sharing
   format; the IR already exists as `review.json` input. Embedding it
@@ -166,7 +166,7 @@ The HTML app has routes `overview`, `chapter-N`…, `files`, `raw-diff`,
 
 - Slug anchors (GitHub-only) vs explicit `<a id>` anchors (portable,
   noisier in source) vs no deep links at all.
-- Chapter-filtered patches in MD, or the single Raw diff copy?
+- Segment-filtered patches in MD, or the single Raw diff copy?
 - Should `--format md` also accept a standalone run-data JSON file
   (the prototype's input), or only IR + diff like HTML render?
 - Evidence language inference: extension map (prototype) vs always
@@ -175,7 +175,7 @@ The HTML app has routes `overview`, `chapter-N`…, `files`, `raw-diff`,
 ## Verification performed
 
 Prototype output was checked against the source `run-data.json`:
-all 3 chapter summaries verbatim modulo the injected mermaid
+all 3 segment summaries verbatim modulo the injected mermaid
 accessibility lines (mermaid fences exactly once each), all 3 findings
 with bodies and evidence, all 11 file patches verbatim, prologue key
 changes/focus areas present, YAML frontmatter parses (also clean under

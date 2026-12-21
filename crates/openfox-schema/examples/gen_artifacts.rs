@@ -5,10 +5,10 @@
 
 use openfox_schema::review::stable_finding_id;
 use openfox_schema::{
-    Chapter, Complexity, ComplexityLevel, DiffSide, Feedback, FileEntry, Finding, FocusArea,
+    Complexity, ComplexityLevel, DiffSide, Feedback, FileEntry, Finding, FocusArea,
     FocusAreaSeverity, FocusAreaType, HunkRef, KeyChange, LineRef, LineRefSide, Prologue,
     PrologueKeyChange, PullRequest, QualityReport, QualityStatus, Repository, Review, RiskLevel,
-    Severity, Summary,
+    Segment, Severity, Summary,
 };
 use schemars::schema_for;
 
@@ -68,8 +68,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             risk_context: "Areas requiring attention".to_owned(),
         },
-        chapters: vec![Chapter {
-            id: "chapter_001".to_owned(),
+        segments: vec![Segment {
+            id: "segment_001".to_owned(),
             title: "Data model changes".to_owned(),
             summary: "Introduces the new model".to_owned(),
             file_paths: vec!["src/model.rs".to_owned(), "src/main.rs".to_owned()],
@@ -103,8 +103,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             risk: Some(RiskLevel::Medium),
             risk_reasons: vec!["Invalid states reached production paths.".to_owned()],
             finding_ids: vec![finding_one.clone(), finding_two.clone()],
-            checked_clear: Some(
-                "The remaining hunks in this chapter were checked and are clear.".to_owned(),
+            clearance_note: Some(
+                "The remaining hunks in this segment were checked and are clear.".to_owned(),
             ),
         }],
         files: vec![

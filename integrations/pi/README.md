@@ -20,7 +20,7 @@ provider support.
 
 When a maintained Pi extension mechanism is verified, the integration should reuse the
 portable `openfox-review` skill content unchanged: inspect the git diff, group files into
-chapters, write the summary prologue and risk context, emit findings with severity,
+segments, write the summary prologue and risk context, emit findings with severity,
 evidence, file path, and line range, validate the canonical Review JSON, and never modify,
 commit, or push source. Until then, Pi users can run the same workflow by pointing any
 Pi-compatible prompt at that skill document manually.

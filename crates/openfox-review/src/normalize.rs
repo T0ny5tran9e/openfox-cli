@@ -4,14 +4,14 @@
 //! `openfox_schema::Review::parse` proves the document is a well-formed
 //! Review IR; [`validate_against_snapshot`] proves it is the review
 //! for *this* diff: exact SHAs and caller-supplied identity,
-//! chapters covering every changed file, and every finding pinned
+//! segments covering every changed file, and every finding pinned
 //! to a real file and real hunk lines for its side. Hard-tier
 //! failures are `SchemaClass` rejections with no IR emitted; the
 //! quality tier only downgrades `review.quality` to `degraded`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use openfox_diff::{DiffSnapshot, FileStatus, chapter_floor_exempt};
+use openfox_diff::{DiffSnapshot, FileStatus, segment_floor_exempt};
 use openfox_schema::{DiffSide, LineRefSide, QualityReport, QualityStatus, Review};
 
 use crate::error::ReviewError;
@@ -51,7 +51,7 @@ fn require_non_empty(field: &str, value: &str) -> Result<(), ReviewError> {
 /// have run `Review::parse` (schema class); this layer adds the
 /// diff-side and identity checks the schema cannot express.
 ///
-/// Two tiers (plan D2): the hard tier (identity, inventory, chapter
+/// Two tiers (plan D2): the hard tier (identity, inventory, segment
 /// file coverage, dangling `hunk_refs`, finding locations) fails
 /// closed with `SchemaClass` and no IR is emitted. The quality tier
 /// never fails: it overwrites the model-supplied `review.quality`
@@ -112,7 +112,7 @@ pub fn validate_against_snapshot(
 
     validate_files_inventory(review, snapshot)?;
     let by_path = snapshot_files_by_path(snapshot);
-    validate_chapters(review, snapshot, &by_path)?;
+    validate_segments(review, snapshot, &by_path)?;
     validate_findings(review, &by_path)?;
     validate_coverage(review, snapshot)?;
     review.quality = compute_quality(review, snapshot, &by_path);
@@ -154,11 +154,11 @@ fn compute_quality(
     by_path: &BTreeMap<&str, &openfox_diff::ChangedFile>,
 ) -> QualityReport {
     let mut warnings: Vec<String> = Vec::new();
-    for chapter in &review.chapters {
+    for segment in &review.segments {
         let mut churn: u64 = 0;
         let mut file_count: u64 = 0;
         let mut seen_paths: BTreeSet<&str> = BTreeSet::new();
-        for path in &chapter.file_paths {
+        for path in &segment.file_paths {
             if !seen_paths.insert(path.as_str()) {
                 continue;
             }
@@ -171,40 +171,40 @@ fn compute_quality(
         }
         // Substantive definition mirrors the Mode A floor in
         // `openfox-cli/src/show_cmd.rs` (`run_show`): keep both in sync.
-        // `checked_clear` is an optional note only and earns no floor credit.
-        // Docs-only chapters are exempt via the shared
-        // `chapter_floor_exempt` predicate in `openfox-diff` (keep in
+        // `clearance_note` is an optional note only and earns no floor credit.
+        // Docs-only segments are exempt via the shared
+        // `segment_floor_exempt` predicate in `openfox-diff` (keep in
         // sync with `floor_warnings` in `show_cmd.rs`).
         let substantive = churn >= 20 || file_count >= 3;
-        let has_finding = !chapter.finding_ids.is_empty();
-        let has_key_change = chapter
+        let has_finding = !segment.finding_ids.is_empty();
+        let has_key_change = segment
             .key_changes
             .iter()
             .any(|key_change| key_change_counts(key_change, by_path));
         if substantive
             && !has_finding
             && !has_key_change
-            && !chapter_floor_exempt(chapter.file_paths.iter().map(String::as_str), by_path)
+            && !segment_floor_exempt(segment.file_paths.iter().map(String::as_str), by_path)
         {
             warnings.push(format!(
-                "chapter {:?} is substantive ({} lines changed across {} files) but has no \
+                "segment {:?} is substantive ({} lines changed across {} files) but has no \
                  linked findings or key changes",
-                chapter.id, churn, file_count
+                segment.id, churn, file_count
             ));
         }
     }
     if review.findings.is_empty()
-        && review.chapters.iter().any(|chapter| {
-            !chapter_floor_exempt(chapter.file_paths.iter().map(String::as_str), by_path)
+        && review.segments.iter().any(|segment| {
+            !segment_floor_exempt(segment.file_paths.iter().map(String::as_str), by_path)
         })
-        && review.chapters.iter().all(|chapter| {
-            !chapter
+        && review.segments.iter().all(|segment| {
+            !segment
                 .key_changes
                 .iter()
                 .any(|key_change| key_change_counts(key_change, by_path))
         })
     {
-        warnings.push("review has no findings and no chapter key changes".to_owned());
+        warnings.push("review has no findings and no segment key changes".to_owned());
     }
     if warnings.is_empty() {
         QualityReport::default()
@@ -265,7 +265,7 @@ fn validate_files_inventory(review: &Review, snapshot: &DiffSnapshot) -> Result<
     Ok(())
 }
 
-fn validate_chapters(
+fn validate_segments(
     review: &Review,
     snapshot: &DiffSnapshot,
     by_path: &BTreeMap<&str, &openfox_diff::ChangedFile>,
@@ -276,33 +276,33 @@ fn validate_chapters(
         .map(|finding| finding.id.as_str())
         .collect();
     let mut covered: BTreeSet<&str> = BTreeSet::new();
-    for chapter in &review.chapters {
-        require_non_empty("chapter.id", &chapter.id)?;
-        require_non_empty("chapter.title", &chapter.title)?;
-        for path in &chapter.file_paths {
+    for segment in &review.segments {
+        require_non_empty("segment.id", &segment.id)?;
+        require_non_empty("segment.title", &segment.title)?;
+        for path in &segment.file_paths {
             if !by_path.contains_key(path.as_str()) {
                 return Err(reject(format!(
-                    "chapter {:?} references file {:?} absent from the diff",
-                    chapter.id, path
+                    "segment {:?} references file {:?} absent from the diff",
+                    segment.id, path
                 )));
             }
             covered.insert(path.as_str());
         }
-        for hunk_ref in &chapter.hunk_refs {
-            if !chapter
+        for hunk_ref in &segment.hunk_refs {
+            if !segment
                 .file_paths
                 .iter()
                 .any(|path| path == &hunk_ref.file_path)
             {
                 return Err(reject(format!(
-                    "chapter {:?} has dangling hunk_ref for file {:?} not in the chapter's file_paths",
-                    chapter.id, hunk_ref.file_path
+                    "segment {:?} has dangling hunk_ref for file {:?} not in the segment's file_paths",
+                    segment.id, hunk_ref.file_path
                 )));
             }
             let file = by_path.get(hunk_ref.file_path.as_str()).ok_or_else(|| {
                 reject(format!(
-                    "chapter {:?} has dangling hunk_ref for file {:?} absent from the diff",
-                    chapter.id, hunk_ref.file_path
+                    "segment {:?} has dangling hunk_ref for file {:?} absent from the diff",
+                    segment.id, hunk_ref.file_path
                 ))
             })?;
             let has_hunk = file
@@ -318,17 +318,17 @@ fn validate_chapters(
             };
             if !matches_hunk {
                 return Err(reject(format!(
-                    "chapter {:?} has dangling hunk_ref for {:?} old_start {} matching no hunk \
+                    "segment {:?} has dangling hunk_ref for {:?} old_start {} matching no hunk \
                      in the diff",
-                    chapter.id, hunk_ref.file_path, hunk_ref.old_start
+                    segment.id, hunk_ref.file_path, hunk_ref.old_start
                 )));
             }
         }
-        for finding_id in &chapter.finding_ids {
+        for finding_id in &segment.finding_ids {
             if !finding_ids.contains(finding_id.as_str()) {
                 return Err(reject(format!(
-                    "chapter {:?} references unknown finding {:?}",
-                    chapter.id, finding_id
+                    "segment {:?} references unknown finding {:?}",
+                    segment.id, finding_id
                 )));
             }
         }
@@ -336,7 +336,7 @@ fn validate_chapters(
     for file in &snapshot.files {
         if !covered.contains(file.path.as_str()) {
             return Err(reject(format!(
-                "changed file {:?} is not covered by any chapter",
+                "changed file {:?} is not covered by any segment",
                 file.path
             )));
         }
@@ -344,8 +344,8 @@ fn validate_chapters(
     Ok(())
 }
 
-/// Hard hunk-coverage gate (Stage `show` semantics): every non-ignored
-/// snapshot hunk must be referenced by exactly one chapter `hunk_refs`
+/// Hard hunk-coverage gate (`show` semantics): every non-ignored
+/// snapshot hunk must be referenced by exactly one segment `hunk_refs`
 /// entry. Missing, extra, or duplicate references reject the whole
 /// review with no IR emitted.
 fn validate_coverage(review: &Review, snapshot: &DiffSnapshot) -> Result<(), ReviewError> {
@@ -359,8 +359,8 @@ fn validate_coverage(review: &Review, snapshot: &DiffSnapshot) -> Result<(), Rev
         }
     }
     let mut counts: BTreeMap<(String, u64), usize> = BTreeMap::new();
-    for chapter in &review.chapters {
-        for hunk_ref in &chapter.hunk_refs {
+    for segment in &review.segments {
+        for hunk_ref in &segment.hunk_refs {
             *counts
                 .entry((hunk_ref.file_path.clone(), hunk_ref.old_start))
                 .or_default() += 1;
@@ -394,7 +394,7 @@ fn validate_coverage(review: &Review, snapshot: &DiffSnapshot) -> Result<(), Rev
     };
     fmt_bucket(
         "Missing hunks",
-        " \u{2014} not assigned to any chapter",
+        " \u{2014} not assigned to any segment",
         &missing,
         &mut msg,
     );
@@ -406,7 +406,7 @@ fn validate_coverage(review: &Review, snapshot: &DiffSnapshot) -> Result<(), Rev
     );
     fmt_bucket(
         "Duplicate hunks",
-        " \u{2014} assigned to multiple chapters",
+        " \u{2014} assigned to multiple segments",
         &duplicates,
         &mut msg,
     );

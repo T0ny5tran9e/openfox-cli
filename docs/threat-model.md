@@ -1,6 +1,6 @@
 # OpenFox threat model (local-first v1)
 
-OpenFox runs locally on a developer machine. It reads a local Git diff, may spawn a local agent CLI, and writes local JSON and HTML files. There is no server, no hosted publisher, and no remote API in v1, so the threat surface is local: hostile content in the reviewed tree, untrusted agent output, and secrets on the operator machine. This document is the slim v1 replacement for the hosted-era threat model. Each threat below names the mitigation present in code, or says plainly when a risk remains.
+OpenFox runs locally on a developer machine. It reads a local Git diff, may spawn a local agent CLI, and writes local JSON and HTML files. There is no hosted publisher and no remote API in v1; the only server is the operator-started loopback `openfox serve` (127.0.0.1 only, covered below), so the threat surface is local: hostile content in the reviewed tree, untrusted agent output, and secrets on the operator machine. This document is the slim v1 replacement for the hosted-era threat model. Each threat below names the mitigation present in code, or says plainly when a risk remains.
 
 Untrusted inputs are: diff content, file names and paths, commit messages, feedback file contents, agent output, and any text that later lands in rendered HTML.
 
@@ -13,7 +13,7 @@ Untrusted inputs are: diff content, file names and paths, commit messages, feedb
 ## 📁 Malicious repository files
 
 - **Threat.** The operator reviews an untrusted repository whose file contents, names, or history are hostile: script-like text in diffs, deceptive paths, huge files, altering branch or ref names.
-- **Mitigation in code.** Diff inventory comes from `git diff` machine output (`-z` formats in `crates/openfox-diff/`) parsed as data, never executed. File paths must be project-relative and normalized, findings may not reference unknown or binary files, and chapter coverage must match the snapshot. Review commands write only under `.openfox/` by default and never modify the reviewed tree.
+- **Mitigation in code.** Diff inventory comes from `git diff` machine output (`-z` formats in `crates/openfox-diff/`) parsed as data, never executed. File paths must be project-relative and normalized, findings may not reference unknown or binary files, and segment coverage must match the snapshot. Review commands write only under `.openfox/` by default and never modify the reviewed tree.
 - **Residual risk.** In Mode A the session agent reads repository files with its own tools, under that session's permissions. OpenFox validation bounds what enters the review document, but it does not sandbox the operator's agent session. Do not open an unfamiliar repository in a privileged agent session expecting OpenFox to make that safe.
 
 ## 🔑 Secret leakage to the agent subprocess environment and logs
@@ -28,10 +28,16 @@ Untrusted inputs are: diff content, file names and paths, commit messages, feedb
 - **Mitigation in code.** Schema validation rejects parent traversal segments (`..`) and requires repository-relative normalized paths (`crates/openfox-schema/src/validate.rs`). Default outputs stay inside the project under `.openfox/`. The ways to write elsewhere are an explicit operator-supplied output path and explicit operator-invoked `openfox install --scope global`, which writes only the named agent's artifact files and refuses to overwrite without `--force` (ADR-0025).
 - **Residual risk.** An explicitly chosen output path (or `openfox install --scope global` artifact path) is the operator's responsibility. If the operator points output at a symlinked location, writes follow the link. OpenFox does not resolve or police paths the operator deliberately selected.
 
+## 📡 Loopback serve surface
+
+- **Threat.** A stored run or a viewer-state POST body served over loopback is tampered with, or another local process talks to the serve port.
+- **Mitigation in code.** `openfox serve` binds `127.0.0.1` only, recomputes diffs and file contents per request from the stored scope, and validates viewer-state segment/key-change ids before writing the store (`crates/openfox-cli/src/serve_cmd.rs`). It is operator-started and runs until interrupted; there is no other listener.
+- **Residual risk.** Any local process that can reach the loopback port can read served runs and replace viewer state. Serve only in trusted local environments.
+
 ## 💉 HTML and script injection through findings
 
 - **Threat.** Finding titles, bodies, feedback text, or file paths contain markup or script that executes when the rendered review is opened, or breaks out of its text context in the page.
-- **Mitigation in code.** The renderer escapes all untrusted text in text and attribute contexts (`crates/openfox-render/src/escaping.rs`). Review strings are rendered as inert text, and credential-shaped documents are refused before any HTML is written. The output is one self-contained file with no network calls, so a rendered page cannot phone home even if content is hostile.
+- **Mitigation in code.** The renderer escapes all untrusted text in text and attribute contexts (`crates/openfox-render/src/escaping.rs`). Review strings are rendered as inert text, and credential-shaped documents are refused before any HTML is written. Exported single-file HTML with embedded run-data makes no network calls, so a rendered page cannot phone home even if content is hostile. (The serve/fetch fallback — `fetch("data.json")` when no embedded run-data is present — is the exception and only loads operator-supplied local data.)
 - **Residual risk.** Escaping is the primary defense and it must hold for every field. New IR fields or renderer templates need the same treatment before they render untrusted text. Treat any future unescaped interpolation as a bug, not a style choice.
 
 ## 🔧 Git subprocess safety

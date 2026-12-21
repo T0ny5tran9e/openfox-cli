@@ -23,4 +23,4 @@ pub use orchestration::{
     ReviewOutcome, compute_review_id, run_review,
 };
 pub use prompt::{PromptContext, build_prompt};
-pub use state::{ReviewState, ReviewStatus};
+pub use state::{ReviewStatus, ReviewerState};

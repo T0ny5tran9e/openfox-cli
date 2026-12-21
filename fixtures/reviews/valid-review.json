@@ -1,5 +1,5 @@
 {
-  "schema_version": "2",
+  "schema_version": "3",
   "review_id": "review_2873449c0ed7dde9",
   "repository": {
     "owner": "example",
@@ -44,9 +44,9 @@
     },
     "risk_context": "Areas requiring attention"
   },
-  "chapters": [
+  "segments": [
     {
-      "id": "chapter_001",
+      "id": "segment_001",
       "title": "Data model changes",
       "summary": "Introduces the new model",
       "file_paths": [
@@ -90,7 +90,7 @@
         "finding_c7339e742d9a55e7",
         "finding_79e1086a8dc5a719"
       ],
-      "checked_clear": "The remaining hunks in this chapter were checked and are clear."
+      "clearance_note": "The remaining hunks in this segment were checked and are clear."
     }
   ],
   "files": [

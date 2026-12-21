@@ -264,11 +264,11 @@ fn input(repo: &Path, base_ref: &str, head_ref: &str) -> OrchestrationInput {
 }
 
 /// Canned model JSON authored to the three-file fixture: one
-/// finding inside the first a.txt hunk (RIGHT line 3), chapters
+/// finding inside the first a.txt hunk (RIGHT line 3), segments
 /// covering all three changed files.
 fn canned_review(base_sha: &str, head_sha: &str) -> Value {
     json!({
-        "schema_version": "2",
+        "schema_version": "3",
         "review_id": expected_review_id(base_sha, head_sha),
         "repository": {"owner": "octo", "name": "demo", "id": 123},
         "pull_request": {"number": 42, "url": "https://example.invalid/octo/demo/pull/42"},
@@ -290,9 +290,9 @@ fn canned_review(base_sha: &str, head_sha: &str) -> Value {
             },
             "risk_context": "Text and binary edits; no credentials involved."
         },
-        "chapters": [
+        "segments": [
             {
-                "id": "chapter-1", "title": "Edited text",
+                "id": "segment-1", "title": "Edited text",
                 "summary": "Impact first: a.txt changes line 3 and appends line 13, so readers of the file see new content at both spots.",
                 "file_paths": ["a.txt"],
                 "hunk_refs": [
@@ -308,10 +308,10 @@ fn canned_review(base_sha: &str, head_sha: &str) -> Value {
                 "risk": "low",
                 "risk_reasons": ["If missed, the a.txt change goes unreviewed."],
                 "finding_ids": ["finding_001"],
-                "checked_clear": null
+                "clearance_note": null
             },
             {
-                "id": "chapter-2", "title": "Added and binary",
+                "id": "segment-2", "title": "Added and binary",
                 "summary": "Impact first: added.txt appears and binary.bin changes bytes, neither of which affects existing text readers.",
                 "file_paths": ["added.txt", "binary.bin"],
                 "hunk_refs": [{"file_path": "added.txt", "old_start": 0}],
@@ -319,7 +319,7 @@ fn canned_review(base_sha: &str, head_sha: &str) -> Value {
                 "risk": "low",
                 "risk_reasons": ["If missed, the new file goes unreviewed."],
                 "finding_ids": [],
-                "checked_clear": "Added and binary files were checked and are clear."
+                "clearance_note": "Added and binary files were checked and are clear."
             }
         ],
         "files": [
@@ -407,7 +407,7 @@ fn ignored_fixture() -> (TestRepo, String, String) {
 
 fn canned_review_ignored(base_sha: &str, head_sha: &str) -> Value {
     json!({
-        "schema_version": "2",
+        "schema_version": "3",
         "review_id": expected_review_id(base_sha, head_sha),
         "repository": {"owner": "octo", "name": "demo", "id": 123},
         "pull_request": {"number": 42, "url": "https://example.invalid/octo/demo/pull/42"},
@@ -427,9 +427,9 @@ fn canned_review_ignored(base_sha: &str, head_sha: &str) -> Value {
             },
             "risk_context": "Text edits; lockfile is inventory only."
         },
-        "chapters": [
+        "segments": [
             {
-                "id": "chapter-1", "title": "Edited text",
+                "id": "segment-1", "title": "Edited text",
                 "summary": "Impact first: a.txt changes line 3 and appends line 13.",
                 "file_paths": ["a.txt"],
                 "hunk_refs": [
@@ -445,10 +445,10 @@ fn canned_review_ignored(base_sha: &str, head_sha: &str) -> Value {
                 "risk": "low",
                 "risk_reasons": ["If missed, the a.txt change goes unreviewed."],
                 "finding_ids": ["finding_001"],
-                "checked_clear": null
+                "clearance_note": null
             },
             {
-                "id": "chapter-2", "title": "Lockfile",
+                "id": "segment-2", "title": "Lockfile",
                 "summary": "Impact first: the lockfile churned but is inventory only.",
                 "file_paths": ["package-lock.json"],
                 "hunk_refs": [],
@@ -456,7 +456,7 @@ fn canned_review_ignored(base_sha: &str, head_sha: &str) -> Value {
                 "risk": "low",
                 "risk_reasons": [],
                 "finding_ids": [],
-                "checked_clear": "Lockfile changes were checked and are clear."
+                "clearance_note": "Lockfile changes were checked and are clear."
             }
         ],
         "files": [
@@ -522,9 +522,9 @@ async fn qa_happy_fixture_produces_valid_review_ir() {
 
     let covered: std::collections::BTreeSet<&str> = outcome
         .review
-        .chapters
+        .segments
         .iter()
-        .flat_map(|chapter| chapter.file_paths.iter().map(String::as_str))
+        .flat_map(|segment| segment.file_paths.iter().map(String::as_str))
         .collect();
     assert_eq!(
         covered,
@@ -627,20 +627,20 @@ async fn qa_failure_garbage_model_output_is_rejected_without_ir() {
 }
 
 #[tokio::test]
-async fn qa_sanitizes_unknown_keys_and_rescues_chapter_files() {
+async fn qa_sanitizes_unknown_keys_and_rescues_segment_files() {
     let (repo, base_sha, head_sha) = three_file_fixture();
     let mut value = canned_review(&base_sha, &head_sha);
     value["unexpected_top_level"] = json!("drop me");
-    let chapter_one = value["chapters"][0]
+    let segment_one = value["segments"][0]
         .as_object_mut()
-        .expect("chapter object");
-    chapter_one.remove("file_paths");
-    chapter_one.insert("files".to_owned(), json!([{"path": "a.txt"}]));
-    let chapter_two = value["chapters"][1]
+        .expect("segment object");
+    segment_one.remove("file_paths");
+    segment_one.insert("files".to_owned(), json!([{"path": "a.txt"}]));
+    let segment_two = value["segments"][1]
         .as_object_mut()
-        .expect("chapter object");
-    chapter_two.remove("file_paths");
-    chapter_two.insert("files".to_owned(), json!(["added.txt", "binary.bin"]));
+        .expect("segment object");
+    segment_two.remove("file_paths");
+    segment_two.insert("files".to_owned(), json!(["added.txt", "binary.bin"]));
     value["findings"][0]["unexpected_finding_key"] = json!(true);
     value["findings"][0]["severity"] = json!("error");
     let mut second_finding = value["findings"][0].clone();
@@ -650,7 +650,7 @@ async fn qa_sanitizes_unknown_keys_and_rescues_chapter_files() {
         .as_array_mut()
         .expect("findings array")
         .push(second_finding);
-    value["chapters"][0]["finding_ids"]
+    value["segments"][0]["finding_ids"]
         .as_array_mut()
         .expect("finding_ids array")
         .push(json!("finding_002"));
@@ -660,7 +660,7 @@ async fn qa_sanitizes_unknown_keys_and_rescues_chapter_files() {
             "type": "correctness",
             "severity": "warning",
             "title": "Invented focus type must be dropped",
-            "description": "Not a stage focus-area type.",
+            "description": "Not a focus-area type.",
             "locations": ["a.txt"]
         },
         {
@@ -691,11 +691,11 @@ async fn qa_sanitizes_unknown_keys_and_rescues_chapter_files() {
     );
 
     assert_eq!(
-        outcome.review.chapters[0].file_paths,
+        outcome.review.segments[0].file_paths,
         vec!["a.txt".to_owned()]
     );
     assert_eq!(
-        outcome.review.chapters[1].file_paths,
+        outcome.review.segments[1].file_paths,
         vec!["added.txt".to_owned(), "binary.bin".to_owned()]
     );
     assert_eq!(outcome.review.findings.len(), 2);
@@ -710,7 +710,7 @@ async fn qa_sanitizes_unknown_keys_and_rescues_chapter_files() {
 async fn qa_failure_dangling_hunk_ref_file_is_rejected_without_ir() {
     let (repo, base_sha, head_sha) = three_file_fixture();
     let mut value = canned_review(&base_sha, &head_sha);
-    value["chapters"][0]["hunk_refs"] = json!([{"file_path": "ghost.txt", "old_start": 1}]);
+    value["segments"][0]["hunk_refs"] = json!([{"file_path": "ghost.txt", "old_start": 1}]);
     let provider = FakeProvider::responding(value.to_string());
     let input = input(repo.path(), "main", "feature/review-example");
 
@@ -726,7 +726,7 @@ async fn qa_failure_dangling_hunk_ref_file_is_rejected_without_ir() {
 async fn qa_failure_dangling_hunk_ref_old_start_is_rejected_without_ir() {
     let (repo, base_sha, head_sha) = three_file_fixture();
     let mut value = canned_review(&base_sha, &head_sha);
-    value["chapters"][0]["hunk_refs"] = json!([{"file_path": "a.txt", "old_start": 999}]);
+    value["segments"][0]["hunk_refs"] = json!([{"file_path": "a.txt", "old_start": 999}]);
     let provider = FakeProvider::responding(value.to_string());
     let input = input(repo.path(), "main", "feature/review-example");
 
@@ -739,14 +739,14 @@ async fn qa_failure_dangling_hunk_ref_old_start_is_rejected_without_ir() {
 }
 
 #[tokio::test]
-async fn qa_degraded_substantive_chapter_without_content_warns_but_emits_ir() {
+async fn qa_degraded_substantive_segment_without_content_warns_but_emits_ir() {
     let (repo, base_sha, head_sha) = three_file_fixture();
     let mut value = canned_review(&base_sha, &head_sha);
-    // One chapter over all 3 files (>= 3 files is substantive) with no
-    // findings, no key changes, and no checked_clear. The model claims
+    // One segment over all 3 files (>= 3 files is substantive) with no
+    // findings, no key changes, and no clearance_note. The model claims
     // quality "full"; the pipeline must overwrite it with "degraded".
-    value["chapters"] = json!([{
-        "id": "chapter-1", "title": "Everything", "summary": "All files in one chapter",
+    value["segments"] = json!([{
+        "id": "segment-1", "title": "Everything", "summary": "All files in one segment",
         "file_paths": ["a.txt", "added.txt", "binary.bin"],
         "hunk_refs": [
             {"file_path": "a.txt", "old_start": 1},
@@ -755,7 +755,7 @@ async fn qa_degraded_substantive_chapter_without_content_warns_but_emits_ir() {
         ],
         "key_changes": [], "risk": "low",
         "risk_reasons": ["If missed, everything goes unreviewed."],
-        "finding_ids": [], "checked_clear": null
+        "finding_ids": [], "clearance_note": null
     }]);
     value["findings"] = json!([]);
     let provider = FakeProvider::responding(value.to_string());
@@ -771,7 +771,7 @@ async fn qa_degraded_substantive_chapter_without_content_warns_but_emits_ir() {
             .quality
             .warnings
             .iter()
-            .any(|warning| warning.contains("chapter-1") && warning.contains("substantive")),
+            .any(|warning| warning.contains("segment-1") && warning.contains("substantive")),
         "warnings: {:?}",
         outcome.review.quality.warnings
     );
@@ -780,15 +780,15 @@ async fn qa_degraded_substantive_chapter_without_content_warns_but_emits_ir() {
 }
 
 #[test]
-fn substantive_chapter_with_checked_clear_only_degrades() {
+fn substantive_segment_with_clearance_note_only_degrades() {
     let (repo, base_sha, head_sha) = three_file_fixture();
     let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
     let mut value = canned_review(&base_sha, &head_sha);
-    // Substantive (3 files) chapter whose only floor content is a
-    // checked_clear attestation: checked_clear earns no floor credit,
+    // Substantive (3 files) segment whose only floor content is a
+    // clearance_note attestation: clearance_note earns no floor credit,
     // so the review must degrade (Council D1) rather than stay full.
-    value["chapters"] = json!([{
-        "id": "chapter-1", "title": "Everything", "summary": "All files in one chapter",
+    value["segments"] = json!([{
+        "id": "segment-1", "title": "Everything", "summary": "All files in one segment",
         "file_paths": ["a.txt", "added.txt", "binary.bin"],
         "hunk_refs": [
             {"file_path": "a.txt", "old_start": 1},
@@ -798,7 +798,7 @@ fn substantive_chapter_with_checked_clear_only_degrades() {
         "key_changes": [], "risk": "low",
         "risk_reasons": ["If missed, everything goes unreviewed."],
         "finding_ids": [],
-        "checked_clear": "Checked everything and found it clear."
+        "clearance_note": "Checked everything and found it clear."
     }]);
     value["findings"] = json!([]);
 
@@ -809,7 +809,7 @@ fn substantive_chapter_with_checked_clear_only_degrades() {
             .quality
             .warnings
             .iter()
-            .any(|warning| warning.contains("chapter-1")
+            .any(|warning| warning.contains("segment-1")
                 && warning.contains("substantive")
                 && warning.contains("no linked findings or key changes")),
         "warnings: {:?}",
@@ -823,11 +823,11 @@ async fn qa_unreferenced_hunks_reject_coverage_hard_fail() {
     let mut value = canned_review(&base_sha, &head_sha);
     value["findings"] = json!([]);
     value["summary"]["prologue"]["key_changes"] = json!([]);
-    for chapter in value["chapters"].as_array_mut().expect("chapters array") {
-        chapter["finding_ids"] = json!([]);
-        chapter["key_changes"] = json!([]);
-        chapter["hunk_refs"] = json!([]);
-        chapter["checked_clear"] = json!(null);
+    for segment in value["segments"].as_array_mut().expect("segments array") {
+        segment["finding_ids"] = json!([]);
+        segment["key_changes"] = json!([]);
+        segment["hunk_refs"] = json!([]);
+        segment["clearance_note"] = json!(null);
     }
     let provider = FakeProvider::responding(value.to_string());
     let input = input(repo.path(), "main", "feature/review-example");
@@ -845,7 +845,7 @@ async fn qa_unreferenced_hunks_reject_coverage_hard_fail() {
 }
 
 #[test]
-fn ignored_lockfile_chapter_is_never_substantive() {
+fn ignored_lockfile_segment_is_never_substantive() {
     let (repo, base_sha, head_sha) = ignored_fixture();
     let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
     let lockfile = snapshot
@@ -861,7 +861,7 @@ fn ignored_lockfile_chapter_is_never_substantive() {
     );
 
     let value = canned_review_ignored(&base_sha, &head_sha);
-    let review = validate_value(&value, &snapshot).expect("ignored chapter validates");
+    let review = validate_value(&value, &snapshot).expect("ignored segment validates");
     assert_eq!(review.quality.status, QualityStatus::Full);
     assert!(
         review.quality.warnings.is_empty(),
@@ -898,12 +898,12 @@ fn churn_fixture(name: &str, file_paths: &[&str], changed: usize) -> (TestRepo, 
     (repo, base_sha, head_sha)
 }
 
-/// Single-chapter review over `file_paths` (each `changed` lines churned
-/// in one hunk at line 1), no findings/key changes, checked_clear only.
+/// Single-segment review over `file_paths` (each `changed` lines churned
+/// in one hunk at line 1), no findings/key changes, clearance_note only.
 fn floor_value(base_sha: &str, head_sha: &str, file_paths: &[&str], changed: u64) -> Value {
     let mut value = canned_review(base_sha, head_sha);
-    value["chapters"] = json!([{
-        "id": "chapter-1", "title": "Fixture chapter",
+    value["segments"] = json!([{
+        "id": "segment-1", "title": "Fixture segment",
         "summary": "Impact first: the fixture files changed and readers need the new content reviewed carefully.",
         "file_paths": file_paths,
         "hunk_refs": file_paths
@@ -913,7 +913,7 @@ fn floor_value(base_sha: &str, head_sha: &str, file_paths: &[&str], changed: u64
         "key_changes": [], "risk": "low",
         "risk_reasons": ["If missed, the fixture change goes unreviewed."],
         "finding_ids": [],
-        "checked_clear": "Checked the changed lines and found them clear."
+        "clearance_note": "Checked the changed lines and found them clear."
     }]);
     value["files"] = Value::Array(
         file_paths
@@ -928,11 +928,11 @@ fn floor_value(base_sha: &str, head_sha: &str, file_paths: &[&str], changed: u64
 }
 
 #[test]
-fn docs_only_big_chapter_is_floor_exempt_and_global_full() {
+fn docs_only_big_segment_is_floor_exempt_and_global_full() {
     let (repo, base_sha, head_sha) = churn_fixture("docs-big", &["README.md"], 20);
     let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
     let value = floor_value(&base_sha, &head_sha, &["README.md"], 20);
-    let review = validate_value(&value, &snapshot).expect("docs-only chapter validates");
+    let review = validate_value(&value, &snapshot).expect("docs-only segment validates");
     assert_eq!(review.quality.status, QualityStatus::Full);
     assert!(
         review.quality.warnings.is_empty(),
@@ -942,13 +942,13 @@ fn docs_only_big_chapter_is_floor_exempt_and_global_full() {
 }
 
 #[test]
-fn solo_exempt_docs_chapter_stays_full_global() {
+fn solo_exempt_docs_segment_stays_full_global() {
     // Not substantive (2 lines, 1 file): only the global warning could
-    // degrade this review, and it must not fire for a solo exempt chapter.
+    // degrade this review, and it must not fire for a solo exempt segment.
     let (repo, base_sha, head_sha) = churn_fixture("docs-solo", &["README.md"], 1);
     let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
     let value = floor_value(&base_sha, &head_sha, &["README.md"], 1);
-    let review = validate_value(&value, &snapshot).expect("solo exempt chapter validates");
+    let review = validate_value(&value, &snapshot).expect("solo exempt segment validates");
     assert_eq!(review.quality.status, QualityStatus::Full);
     assert!(
         review.quality.warnings.is_empty(),
@@ -958,36 +958,36 @@ fn solo_exempt_docs_chapter_stays_full_global() {
 }
 
 #[test]
-fn mixed_docs_and_code_chapter_degrades() {
+fn mixed_docs_and_code_segment_degrades() {
     let (repo, base_sha, head_sha) = churn_fixture("mixed-floor", &["README.md", "main.rs"], 20);
     let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
     let value = floor_value(&base_sha, &head_sha, &["README.md", "main.rs"], 20);
-    let review = validate_value(&value, &snapshot).expect("mixed chapter validates");
+    let review = validate_value(&value, &snapshot).expect("mixed segment validates");
     assert_eq!(review.quality.status, QualityStatus::Degraded);
     assert!(
         review
             .quality
             .warnings
             .iter()
-            .any(|warning| warning.contains("chapter-1") && warning.contains("substantive")),
+            .any(|warning| warning.contains("segment-1") && warning.contains("substantive")),
         "warnings: {:?}",
         review.quality.warnings
     );
 }
 
 #[test]
-fn toml_only_big_chapter_degrades() {
+fn toml_only_big_segment_degrades() {
     let (repo, base_sha, head_sha) = churn_fixture("toml-floor", &["config.toml"], 20);
     let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
     let value = floor_value(&base_sha, &head_sha, &["config.toml"], 20);
-    let review = validate_value(&value, &snapshot).expect("toml-only chapter validates");
+    let review = validate_value(&value, &snapshot).expect("toml-only segment validates");
     assert_eq!(review.quality.status, QualityStatus::Degraded);
     assert!(
         review
             .quality
             .warnings
             .iter()
-            .any(|warning| warning.contains("chapter-1") && warning.contains("substantive")),
+            .any(|warning| warning.contains("segment-1") && warning.contains("substantive")),
         "warnings: {:?}",
         review.quality.warnings
     );
@@ -998,12 +998,12 @@ fn ignored_multi_hunk_file_without_attestation_does_not_degrade() {
     let (repo, base_sha, head_sha) = ignored_fixture();
     let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
     let mut value = canned_review_ignored(&base_sha, &head_sha);
-    // No checked_clear, findings, or key changes on the lockfile
-    // chapter: ignored churn/hunks must not make it substantive or
+    // No clearance_note, findings, or key changes on the lockfile
+    // segment: ignored churn/hunks must not make it substantive or
     // unreferenced, so the review stays full.
-    value["chapters"][1]["checked_clear"] = json!(null);
+    value["segments"][1]["clearance_note"] = json!(null);
 
-    let review = validate_value(&value, &snapshot).expect("ignored chapter validates");
+    let review = validate_value(&value, &snapshot).expect("ignored segment validates");
     assert_eq!(review.quality.status, QualityStatus::Full);
     assert!(
         review.quality.warnings.is_empty(),
@@ -1013,28 +1013,28 @@ fn ignored_multi_hunk_file_without_attestation_does_not_degrade() {
 }
 
 #[test]
-fn dangling_hunk_ref_zero_and_cross_chapter_cases_are_rejected() {
+fn dangling_hunk_ref_zero_and_cross_segment_cases_are_rejected() {
     let (repo, base_sha, head_sha) = three_file_fixture();
     let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
 
     // old_start 0 on a modified file with no real hunk starting at 0.
     let mut value = canned_review(&base_sha, &head_sha);
-    value["chapters"][0]["hunk_refs"] = json!([{"file_path": "a.txt", "old_start": 0}]);
+    value["segments"][0]["hunk_refs"] = json!([{"file_path": "a.txt", "old_start": 0}]);
     let error = validate_value(&value, &snapshot).expect_err("0-on-modified must fail");
     let reason = expect_schema_class(&error);
     assert!(reason.contains("dangling hunk_ref"), "reason: {reason}");
 
     // old_start 0 on a modified binary file (no hunks at all).
     let mut value = canned_review(&base_sha, &head_sha);
-    value["chapters"][1]["hunk_refs"] = json!([{"file_path": "binary.bin", "old_start": 0}]);
+    value["segments"][1]["hunk_refs"] = json!([{"file_path": "binary.bin", "old_start": 0}]);
     let error = validate_value(&value, &snapshot).expect_err("0-on-binary must fail");
     let reason = expect_schema_class(&error);
     assert!(reason.contains("dangling hunk_ref"), "reason: {reason}");
 
-    // A real hunk of another chapter's file is still dangling here.
+    // A real hunk of another segment's file is still dangling here.
     let mut value = canned_review(&base_sha, &head_sha);
-    value["chapters"][0]["hunk_refs"] = json!([{"file_path": "added.txt", "old_start": 0}]);
-    let error = validate_value(&value, &snapshot).expect_err("cross-chapter ref must fail");
+    value["segments"][0]["hunk_refs"] = json!([{"file_path": "added.txt", "old_start": 0}]);
+    let error = validate_value(&value, &snapshot).expect_err("cross-segment ref must fail");
     let reason = expect_schema_class(&error);
     assert!(reason.contains("dangling hunk_ref"), "reason: {reason}");
     assert!(reason.contains("file_paths"), "reason: {reason}");
@@ -1045,12 +1045,12 @@ fn blank_and_ghost_key_changes_do_not_satisfy_quality_floor() {
     let (repo, base_sha, head_sha) = three_file_fixture();
     let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
 
-    // One substantive chapter (3 files) over every file, all hunks
+    // One substantive segment (3 files) over every file, all hunks
     // referenced, varying only the single key change.
     let substantive = |key_changes: Value| {
         let mut value = canned_review(&base_sha, &head_sha);
-        value["chapters"] = json!([{
-            "id": "chapter-1", "title": "Everything", "summary": "All files in one chapter",
+        value["segments"] = json!([{
+            "id": "segment-1", "title": "Everything", "summary": "All files in one segment",
             "file_paths": ["a.txt", "added.txt", "binary.bin"],
             "hunk_refs": [
                 {"file_path": "a.txt", "old_start": 1},
@@ -1059,7 +1059,7 @@ fn blank_and_ghost_key_changes_do_not_satisfy_quality_floor() {
             ],
             "key_changes": key_changes, "risk": "low",
             "risk_reasons": ["If missed, everything goes unreviewed."],
-            "finding_ids": [], "checked_clear": null
+            "finding_ids": [], "clearance_note": null
         }]);
         value["findings"] = json!([]);
         value
@@ -1078,7 +1078,7 @@ fn blank_and_ghost_key_changes_do_not_satisfy_quality_floor() {
             .quality
             .warnings
             .iter()
-            .any(|warning| warning.contains("chapter-1") && warning.contains("substantive")),
+            .any(|warning| warning.contains("segment-1") && warning.contains("substantive")),
         "warnings: {:?}",
         review.quality.warnings
     );
@@ -1096,7 +1096,7 @@ fn blank_and_ghost_key_changes_do_not_satisfy_quality_floor() {
             .quality
             .warnings
             .iter()
-            .any(|warning| warning.contains("chapter-1") && warning.contains("substantive")),
+            .any(|warning| warning.contains("segment-1") && warning.contains("substantive")),
         "warnings: {:?}",
         review.quality.warnings
     );
@@ -1168,7 +1168,7 @@ async fn empty_diff_is_terminal_complete_without_provider_call() {
     assert_eq!(provider.call_count(), 0);
     assert_eq!(outcome.review.base_sha, sha);
     assert_eq!(outcome.review.head_sha, sha);
-    assert!(outcome.review.chapters.is_empty());
+    assert!(outcome.review.segments.is_empty());
     assert!(outcome.review.findings.is_empty());
     assert!(outcome.review.files.is_empty());
     let outcome_text = outcome
@@ -1225,7 +1225,7 @@ fn prompt_frames_diff_as_data_and_marks_binary_files() {
     assert!(prompt.contains("\"hunk_refs\""), "prompt: {prompt}");
     assert!(prompt.contains("\"key_changes\""), "prompt: {prompt}");
     assert!(prompt.contains("\"risk_reasons\""), "prompt: {prompt}");
-    assert!(prompt.contains("\"checked_clear\""), "prompt: {prompt}");
+    assert!(prompt.contains("\"clearance_note\""), "prompt: {prompt}");
     assert!(
         prompt.contains("never substitutes") && prompt.contains("exit 6"),
         "prompt floor disclosure: {prompt}"

@@ -1,5 +1,7 @@
 # OpenFox
 
+<p align="center"><img src="crates/openfox-render/assets/openfox.png" alt="OpenFox" width="160"></p>
+
 [![License](https://img.shields.io/github/license/T0ny5tran9e/openfox-cli.svg)](./LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-dea584?logo=rust&logoColor=white)](https://www.rust-lang.org/tools/install)
 
@@ -18,14 +20,14 @@ cargo run -p openfox-cli --bin openfox -- diff --repo . --base HEAD~1 --head HEA
 
 `doctor` reports what is probed on this machine (provider config, agent CLIs, git) and installs nothing. A provider must be configured before any agent-backed command works — see [Configuration](#configuration).
 
-Run a full chapter-based review, then render it:
+Run a full segment-based review, then render it:
 
 ```bash
-openfox chapters --opencode ./project
-openfox render --input .openfox/review.json --output .openfox/review.html
+openfox segments --opencode ./project
+openfox render --input ./project/.openfox/review.json --output .openfox/review.html
 ```
 
-`chapters` writes `<project>/.openfox/review.json`; `render` embeds the diff when it can resolve one (explicit `--diff` file, a sibling `diff.json`, or `--project`), and `--format md` writes GitHub-flavored markdown instead of HTML. Inspect feedback captured from the rendered page without applying it:
+`segments` writes `<project>/.openfox/review.json`; `render` embeds the diff when it can resolve one (explicit `--diff` file, a sibling `diff.json`, or `--project`), and `--format md` writes GitHub-flavored markdown instead of HTML. Inspect feedback captured from the rendered page without applying it:
 
 ```bash
 openfox feedback inspect --input .openfox/feedback.json
@@ -45,16 +47,16 @@ OpenFox is a nine-crate Rust workspace; `openfox-cli` is the only binary. State 
 | `openfox-review` | Orchestration: diff → prompt → bounded provider call → validated Review IR |
 | `openfox-render` | Single-file HTML and markdown rendering of a Review IR document |
 | `openfox-feedback` | Feedback capture model, export, validation, and re-import |
-| `openfox-store` | SQLite persistence for runs, chapters, and view state |
+| `openfox-store` | SQLite persistence for runs, segments, and view state |
 | `openfox-cli` | The `openfox` binary: clap parsing, `--json` mode, exit-code contract |
 
 ```mermaid
 flowchart LR
     accTitle: OpenFox local pipeline
-    accDescr: A local Git diff is split into chapters, reviewed by an agent provider, validated into Review IR, rendered to one offline file, and amended by local feedback files
+    accDescr: A local Git diff is split into segments, reviewed by an agent provider, validated into Review IR, rendered to one offline file, and amended by local feedback files
 
-    diff[Local Git diff] --> chapters[Chapter plan]
-    chapters --> agent[Agent provider]
+    diff[Local Git diff] --> segments[Segment plan]
+    segments --> agent[Agent provider]
     agent --> ir[Validated Review IR]
     ir --> html[Offline HTML or markdown]
     feedback[Local feedback file] --> agent
@@ -62,38 +64,38 @@ flowchart LR
 
 ## Two modes of operation
 
-- **Mode A, agent-native.** You are already inside an OpenCode session in the project. Copy `integrations/opencode/commands/openfox-partition.md` and `openfox-resolve.md` into the project's `.opencode/commands/`, then run `/openfox-partition <chapter-id-or-scope>`. No nested process starts: the surrounding agent authors chapter content in-session, `openfox prep` fixes the scope, and `openfox show` validates coverage, stores the run, and exports HTML.
-- **Mode B, standalone CLI.** You run the `openfox` binary directly. When a review needs an agent, OpenFox starts the installed agent CLI as a child process under the pinned contract in `docs/agent-integration.md`. `opencode` is the only supported contract in v1; `claude-code`, `pi`, and `direct` are accepted names and installable artifacts, but their review adapters are not claimed.
+- **Mode A, agent-native.** You are already inside an OpenCode session in the project. Copy `integrations/opencode/commands/openfox-partition.md` and `openfox-resolve.md` into the project's `.opencode/commands/`, then run `/openfox-partition <segment-id-or-scope>`. No nested process starts: the surrounding agent authors segment content in-session, `openfox prep` fixes the scope, and `openfox show` validates coverage, stores the run, and exports HTML.
+- **Mode B, standalone CLI.** You run the `openfox` binary directly. When a review needs an agent, OpenFox starts the installed agent CLI as a child process under the pinned contract in `docs/agent-integration.md`. `opencode` is the only supported contract in v1; `claude-code`, `pi`, and `direct` are accepted `--agent` names whose review adapters are not claimed; installable artifacts are `opencode`, `claude-code`, `pi`, and `cursor`.
 
 ## Commands
 
-Every command accepts the global `--json` flag (exactly one JSON object on stdout) and is non-interactive. The happy path is `chapters` → `render`; the full flag list is in the [CLI reference](docs/cli-reference.md).
+Every command accepts the global `--json` flag (exactly one JSON object on stdout) and is non-interactive. The happy path is `segments` → `render`; the full flag list is in the [CLI reference](docs/cli-reference.md).
 
 | Command | What it does |
 |---|---|
-| `openfox chapters [--opencode] [PROJECT]` | Chapter-based review; writes `<project>/.openfox/review.json` |
-| `openfox chapter --id <ID> [PROJECT]` | Review containing one chapter only |
+| `openfox segments [--opencode] [PROJECT]` | Segment-based review; writes `<project>/.openfox/review.json` |
+| `openfox segment --id <ID> [PROJECT]` | Review containing one segment only |
 | `openfox review [PROJECT]` | Diff to validated Review IR JSON on stdout, or `--output` path |
 | `openfox diff` | Changed-file inventory as JSON, no agent call |
 | `openfox render --input <IR> --output <FILE>` | Render one offline HTML file (or `--format md`); embeds the diff when resolvable |
-| `openfox prep` / `openfox show` / `openfox serve` | Deterministic prep artifact; validate + store agent chapters and export HTML; serve a stored run over loopback HTTP |
+| `openfox prep` / `openfox show` / `openfox serve` | Deterministic prep artifact; validate + store agent segments and export HTML; serve a stored run over loopback HTTP |
 | `openfox feedback inspect` / `validate` | Show what a feedback file targets; check schema, generation, and head SHA |
 | `openfox provider list` / `check` | List known providers; probe one |
 | `openfox doctor` | Report local readiness; installs nothing |
 | `openfox install <AGENT>` | Copy shipped agent artifacts (`opencode`, `claude-code`, `pi`, `cursor`) into project or global scope |
 
-Exit codes: `0` success, `1` general/agent failure, `2` argument/config error, `3` provider failure, `4` schema validation failure, `5` git/diff failure, `6` degraded quality (outputs still written), `8` stale feedback, `9` security refusal (for example credential-shaped render input).
+Exit codes: `0` success, `1` general failure (render/export or write failures), `2` argument/config error, `3` provider/agent failure, `4` schema validation failure, `5` git/diff failure, `6` degraded quality (outputs still written), `8` stale feedback, `9` security refusal (for example credential-shaped render input).
 
 ## Configuration
 
-Agent-backed commands need a provider and a model. Set them with environment variables or a project config file; `openfox doctor` prints exactly what is missing:
+Agent-backed commands need a provider; a model is required only for `direct`/`pi` (opencode and claude-code own model selection when no model is set). Set them with flags, environment variables, or a project config file; `openfox doctor` prints exactly what is missing:
 
 ```bash
 export OPENFOX_LLM_PROVIDER=<provider>
 export OPENFOX_LLM_MODEL=<model>
 ```
 
-Optional knobs include `OPENFOX_LLM_TIMEOUT_SECONDS` (default 600) and `OPENFOX_LLM_MAX_OUTPUT_BYTES`. Configuration resolution order is project `.openfox/config.toml`, then user config, then built-in safe defaults — OpenFox reads config files and never writes them. Model inference goes to the provider named in your config (the opencode subprocess inherits your OpenCode setup); configure a local model if you want diffs to stay on-machine. See `docs/provider-contract.md` for the full contract.
+Optional knobs include `OPENFOX_LLM_TIMEOUT_SECONDS` (default 600) and `OPENFOX_LLM_MAX_OUTPUT_BYTES`. Configuration resolution order per field is explicit flag > `OPENFOX_LLM_*` environment variable > project `.openfox/config.toml` > user config > built-in safe defaults (timeout, output cap, and fallback switch only; provider has no default) — OpenFox reads config files and never writes them. Model inference goes to the provider named in your config (the opencode subprocess inherits your OpenCode setup); configure a local model if you want diffs to stay on-machine. See `docs/provider-contract.md` for the full contract.
 
 ## Local development
 

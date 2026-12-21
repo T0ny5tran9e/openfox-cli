@@ -13,6 +13,6 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-This product was implemented independently. Reference projects are
-recorded in docs/upstream-references.lock and THIRD-PARTY-NOTICES.md;
-no upstream source files are copied into this distribution.
+This product was implemented independently. The only vendored
+third-party asset (the Mermaid browser bundle) is recorded in
+THIRD-PARTY-NOTICES.md under its own license.

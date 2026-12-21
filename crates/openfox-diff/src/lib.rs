@@ -27,8 +27,8 @@ pub mod text_diff;
 pub use error::{DiffError, EXIT_CODE_GIT_DIFF};
 pub use git::resolve_ref;
 pub use model::{
-    ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind, chapter_floor_exempt,
-    is_floor_exempt_path,
+    ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind, is_floor_exempt_path,
+    segment_floor_exempt,
 };
 pub use prep::{format_prep, format_prep_snapshot};
 pub use scope::{ContentRef, ResolvedScope, ScopeKind, ScopeKindArg, content_refs, resolve_scope};

@@ -83,18 +83,21 @@ fn install_opencode_project_writes_command_files() {
     let installed = json["installed"].as_array().expect("installed is array");
     assert_eq!(installed.len(), 2);
 
-    let chapter = proj.join(".opencode/commands/openfox-partition.md");
-    let chapter_text = fs::read_to_string(&chapter).expect("openfox-partition.md exists");
-    assert!(!chapter_text.is_empty(), "openfox-partition.md is non-empty");
+    let segment = proj.join(".opencode/commands/openfox-partition.md");
+    let segment_text = fs::read_to_string(&segment).expect("openfox-partition.md exists");
     assert!(
-        chapter_text.contains("# Stage chapter"),
+        !segment_text.is_empty(),
+        "openfox-partition.md is non-empty"
+    );
+    assert!(
+        segment_text.contains("# OpenFox segment"),
         "openfox-partition.md contains its heading"
     );
     let resolve = proj.join(".opencode/commands/openfox-resolve.md");
     let resolve_text = fs::read_to_string(&resolve).expect("openfox-resolve.md exists");
     assert!(!resolve_text.is_empty(), "openfox-resolve.md is non-empty");
     assert!(
-        resolve_text.contains("# Stage resolve"),
+        resolve_text.contains("# OpenFox resolve"),
         "openfox-resolve.md contains its heading"
     );
 }
@@ -365,7 +368,9 @@ fn install_preflight_refuses_before_any_write() {
     let out = run_in(&args, &proj, &home);
     assert_eq!(code(&out), 1, "stdout: {}", stdout(&out));
     assert!(
-        !proj.join(".opencode/commands/openfox-partition.md").exists(),
+        !proj
+            .join(".opencode/commands/openfox-partition.md")
+            .exists(),
         "preflight refusal writes no command files at all"
     );
     assert_eq!(
