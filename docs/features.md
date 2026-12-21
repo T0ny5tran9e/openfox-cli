@@ -1,13 +1,13 @@
 ---
 title: "OpenFox feature catalog"
-date: 2026-12-18
+date: 2026-12-20
 branch: main
 source_of_truth: docs/spec.md
 ---
 
 # OpenFox feature catalog
 
-Source of truth is `docs/spec.md`. Status date is 2026-12-18 on branch `main`.
+Source of truth is `docs/spec.md`. Status date is 2026-12-20 on branch `main`.
 Statuses are honest per current evidence in the acceptance checklist and completion report, so fake-agent passes are not marked as live-model passes. Rows depending on a live-model run, on Mode A in-session execution, or on the online security scans are in-progress, not done.
 
 ## 🧭 Chapter review pipeline (`REVIEW`)
@@ -57,7 +57,7 @@ Recorded stage features the refinement deliberately does not ship this pass, per
 | `F-AGENT-001` | Pinned OpenCode Mode B adapter, `opencode run --format json`, prompt on stdin, NDJSON `part.text`, no shell, no silent fallback | done (fake + transport smoke + live attempt 5 PASS; single-model evidence) | v1 | Spec Agent contract; ADR-0004 in `docs/decisions.md`; checklist row Fake-agent tests pass without credentials (fake + transport smoke only; full live unverified, see `F-AGENT-002`) |
 | `F-AGENT-002` | Real-model Mode B chapter run completing all chapters live | done (single recorded live run) | v1 | Checklist row Real-model full review, PASS (one recorded run). Attempt 1 (2026-12-15): exit 4 unknown field files in 87s - sanitizer fix applied. Attempt 2: provider timeout 600s exit 3 (default model). Attempt 3: exit 4 missing required summary in 110s (opencode/deepseek-v4.1-flash-free). Attempt 4 (2026-12-15, post-skeleton prompt, opencode/deepseek-v4.1-flash-free): exit 4 in 88s - severity "error" outside critical|warning|info enum; severity-alias normalization + skeleton interpolation applied after; Attempt 5 (2026-12-15, interpolated skeleton + severity-alias normalization, opencode/deepseek-v4.1-flash-free): PASS exit 0 in 89s - 4 chapters, 5 findings (all planted dummy defects found), fresh .openfox/review.json, dummy tree clean. Single flash model on the dummy diff only; re-verify on other models. |
 | `F-AGENT-003` | Mode A commands `/openfox-partition` and `/openfox-resolve` under `integrations/opencode/commands/` (prep -> author -> show flow, ADR-0014; round-4 workflow calibrations per ADR-0019) | in-progress (flow verified end-to-end on polar prototype via CLI-driven agent output 2026-12-17; slash-command in-session execution itself remains operator-verified) | v1 | Checklist row Agent-native commands exist; `show_prep.rs` integration tests; prototype `.openfox/review.html` regenerated through `prep`/`show` and checked in headed Playwright against the stage run |
-| `F-AGENT-004` | Claude, Pi, and direct adapters beyond OpenCode, Pi integration is README-only | deferred | v1 | --agent also accepts claude-code, pi, and direct from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode. Also deferred, fallback-provider bound partitioning per completion report known limitations |
+| `F-AGENT-004` | Claude, Pi, and direct adapters beyond OpenCode, Pi integration is README-only | deferred | v1 | --agent also accepts claude-code, pi, and direct from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode. Install artifacts via `openfox install` do not change this deferred adapter status. Also deferred, fallback-provider bound partitioning per completion report known limitations |
 
 ## 📁 Local artifacts (`LOCAL`)
 
@@ -75,6 +75,7 @@ Recorded stage features the refinement deliberately does not ship this pass, per
 |---|---|---|---|---|
 | `F-CLI-001` | Global `--json` mode, one JSON object on stdout, and the shared exit-code contract | done | v1 | Spec Exit codes and Global `--json`; `docs/cli-reference.md` Global options and Exit codes; `crates/openfox-cli/tests/cli.rs` `json_outcome` helper and `--json` tests |
 | `F-CLI-002` | `openfox doctor` local readiness report that installs and edits nothing | done | v1 | Spec Commands, `openfox doctor`; `docs/cli-reference.md` doctor section; `crates/openfox-cli/tests/cli.rs` `doctor_exits_zero_with_probed_report` |
+| `F-CLI-003` | `openfox install` explicit agent-artifact copy per agent and scope, with preflight refusal, `--force` overwrite, and `--dry-run` no-writes; installing for claude-code/pi/cursor claims no review adapter | done (cargo workspace green, 260 passed, 2026-12-20) | v1 | Spec Commands, `openfox install`; `docs/cli-reference.md` install section; `crates/openfox-cli/tests/install.rs` (12 install tests); ADR-0025 in `docs/decisions.md` |
 
 ## 📦 License, crates, and CI (`DIST`)
 

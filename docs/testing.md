@@ -40,6 +40,7 @@ CLI tests run the built `openfox` binary against temporary projects and assert s
 - `openfox prep` writes the dual-number artifact and prints only its path; `openfox show` hard-fails coverage gaps (exit `4`, nothing stored, prior export untouched), sanitizes key-change refs, synthesizes the Other chapter, stores the run in SQLite, validates the rendered HTML structurally before writing it, and exports one HTML file; `openfox serve` answers the HTML, chapters, diff.patch, and view-state routes over loopback. See `crates/openfox-cli/tests/show_prep.rs` and `crates/openfox-diff/tests/scope_prep.rs`.
 - `openfox feedback inspect` lists targets without modifying files. `openfox feedback validate` exits `8` on stale generation or head SHA, `4` on schema failure, and `0` on a current, well-formed file.
 - `openfox doctor` exits `0` with tools present and reports missing tools as findings when they are absent. It creates and modifies no files.
+- `openfox install` tests cover per-agent and per-scope artifact paths and contents, `--dry-run` writing nothing with exit `0`, unknown agent/skill exiting `2`, an existing target without `--force` exiting `1`, `--force` overwriting, and preflight refusing before any write. See `crates/openfox-cli/tests/install.rs`.
 - Global `--json` on every command yields exactly one JSON object on stdout, with diagnostics confined to stderr.
 
 ## 🧭 Guided-review refinement coverage

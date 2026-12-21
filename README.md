@@ -63,6 +63,7 @@ Mode A in-session execution is operator-verified; its machine validation is `ope
 | `openfox feedback inspect` | Show what a feedback file targets |
 | `openfox feedback validate` | Check schema, generation, and head SHA |
 | `openfox doctor` | Report local readiness, install nothing |
+| `openfox install opencode --scope project` | Copy the shipped agent artifact for one agent into the project or global agent home |
 | Global `--json` | Every command can emit one JSON object on stdout |
 
 The full flag list lives in the CLI reference[^cli-reference].
@@ -83,16 +84,16 @@ flowchart LR
 
 Mode B uses the installed OpenCode CLI, pinned at v1.19.6 behavior[^opencode-cli]: `opencode run --format json`, prompt on stdin, `--model` optional, project as the working directory, NDJSON output. OpenFox never builds a shell string, never picks a model you did not name, and never falls back silently. If the agent call fails, the command fails with a structured error. Files/processes are local; model inference goes to your OpenCode-configured provider, which receives the prompt including diff text, unless you configure a local model.
 
-Mode A needs the command files copied into `.opencode/commands/` as described under Two modes, plus the OpenCode session you are already in.
+Mode A needs the command files copied into `.opencode/commands/` as described under Two modes, plus the OpenCode session you are already in. Use `openfox install opencode --scope project` as the copy mechanism.
 
-Other agent CLIs are not claimed in v1. --agent also accepts claude-code/pi/direct, unsupported in v1 (may break); the only supported contract is opencode. They follow the **same trait, later**, once their own contract is pinned and tested.
+Other agent CLIs are not claimed in v1. --agent also accepts claude-code/pi/direct, unsupported in v1 (may break); the only supported contract is opencode. claude-code, pi, and cursor artifacts are installable via `openfox install`, but their review adapters remain unclaimed. They follow the **same trait, later**, once their own contract is pinned and tested.
 
 ## 🚫 What v1 does not do
 
 - No hosted publishing, including Surge or any other static host.
 - No GitHub pull request automation and no GitHub API tokens.
 - No automatic commit, push, or merge.
-- No global config installs. OpenFox writes inside your project and nowhere else by default.
+- No global config installs, except explicit `openfox install --scope global`, which writes only the named agent's artifact paths. OpenFox writes inside your project and nowhere else by default.
 - No required direct LLM API. Your agent CLI and its own auth handle the model side.
 - No hosted database and no server process beyond the operator-started loopback `openfox serve`. State lives in `.openfox/` (JSON files plus the `openfox.sqlite` run store).
 

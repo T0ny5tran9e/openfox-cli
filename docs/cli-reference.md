@@ -244,6 +244,32 @@ openfox doctor --json
 - Missing optional tools are findings in the report. Absence is reported, never hidden and never auto-fixed.
 - With `--json`, the report is one JSON object on stdout.
 
+## 📥 `openfox install`
+
+Copies the shipped agent artifacts for one named agent into the project or the global agent home. Syntax: `openfox install <AGENT> [--scope project|global] [--project <path>] [--skill <name>] [--force] [--dry-run]` (plus the global `--json` flag). Only this explicit command writes agent artifacts; review and `doctor` install nothing (ADR-0025).
+
+```bash
+openfox install opencode --scope project
+openfox install claude-code --scope global
+openfox install opencode --dry-run
+```
+
+| Flag | Meaning |
+|---|---|
+| `<agent>` | Agent whose artifact to install (positional): `opencode`, `claude-code`, `pi`, or `cursor` |
+| `--scope <kind>` | `project` or `global`. Default: `project` |
+| `--project <path>` | Project directory for project scope. Default: `.` |
+| `--skill <name>` | Skill to install. Default: `openfox-review`, the only shipped skill |
+| `--force` | Overwrite existing targets. Without it, preflight refuses before writing anything |
+| `--dry-run` | Validate and report the planned files, write nothing, exit `0` |
+
+- Artifact mapping, project scope: `opencode` installs commands `openfox-partition.md` and `openfox-resolve.md` at `.opencode/commands/`; `claude-code` installs the skill at `.claude/skills/openfox-review/SKILL.md`; `pi` installs the skill at `.agents/skills/openfox-review/SKILL.md`; `cursor` installs the rule at `.cursor/rules/openfox-review.mdc`.
+- Artifact mapping, global scope: `opencode` installs the same two commands at `~/.config/opencode/commands/`; `claude-code` at `~/.claude/skills/openfox-review/SKILL.md`; `pi` at `~/.agents/skills/openfox-review/SKILL.md`; `cursor` at `~/.cursor/rules/openfox-review.mdc`. The opencode global path honors `XDG_CONFIG_HOME` when set, else `~/.config`.
+- Preflight: if ANY target exists and `--force` is absent, the command refuses BEFORE writing anything, exit `1`, with the message `refusing to overwrite existing '<path>' (pass --force)`.
+- Exit mapping: unknown agent, unknown skill, or global scope with `HOME` unset exits `2` (`invalid_args`); an existing target without `--force` exits `1` as above; a write failure exits `1`; `--dry-run` exits `0` and writes nothing.
+- With `--json`, stdout is one object: `{status,code,error,message,agent,scope,skill,dry_run,installed:[{target,source,bytes,action}]}`.
+- The install set is not the review adapter set: installing an artifact for claude-code, pi, or cursor claims no review adapter for them. Only opencode is a claimed review contract in v1.
+
 ## 📤 Exit codes
 
 | Code | Meaning |

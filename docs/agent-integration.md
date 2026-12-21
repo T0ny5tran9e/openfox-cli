@@ -5,7 +5,7 @@ This document pins how OpenFox v1 talks to OpenCode. Mode B (standalone CLI) use
 ## 📌 Pinned version
 
 - **Pinned OpenCode behavior:** v1.19.6, pinned to observed OpenCode v1.19.6 source behavior (`packages/opencode/src/cli/cmd/run.ts`) plus adapter tests. Upstream docs publish no NDJSON event schema, stdin, or exit-code guarantee.
-- **Integration surface:** the `opencode` binary the operator already has installed. OpenFox installs nothing, downloads nothing, and edits no OpenCode configuration.
+- **Integration surface:** the `opencode` binary the operator already has installed. The review and `doctor` paths install nothing, download nothing, and edit no OpenCode configuration. Only explicit `openfox install` copies agent artifacts (see Installing agent artifacts below).
 - **Scope of the pin:** invocation shape, stdin handling, working directory, model forwarding, output format, exit codes, timeouts, and output caps. Anything outside that list is not promised and must not be assumed by callers.
 - **When the installed OpenCode differs:** `openfox doctor` reports the detected version, and a mismatch is unsupported, not a silent adaptation. The operator upgrades or pins a supported version.
 
@@ -105,6 +105,12 @@ Agent-produced text is sanitized before strict IR validation: unknown keys strip
 - The project directory that would become the child current directory.
 
 `doctor` never installs, upgrades, or reconfigures OpenCode. It reports state and exits.
+
+## 📥 Installing agent artifacts
+
+Only explicit `openfox install` copies agent artifacts. Artifact kinds and paths per agent and scope live in the `openfox install` section of [docs/cli-reference.md](cli-reference.md); they are not duplicated here.
+
+- Installing an artifact for claude-code, pi, or cursor pins no review invocation, output, or exit contract for that agent. The same-trait-later rule is unaffected, and only opencode is a claimed review contract in v1.
 
 [^opencode-cli]: [OpenCode CLI documentation: `opencode run` and `--format json`](https://opencode.ai/docs/cli/)
 [^opencode-docs]: [OpenCode documentation](https://opencode.ai/docs/)

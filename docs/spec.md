@@ -30,7 +30,7 @@ The following are explicitly out. A v1 build must not add them back through flag
 - GitHub pull request automation, including creating or updating pull requests, posting comments, and reading pull request state through the GitHub API.
 - API tokens for hosted services. v1 needs no GitHub token and no hosting token.
 - Automatic commit, push, or merge of reviewed code.
-- Global config installs. v1 reads project-local config and, at most, a user config the operator already has. It never installs itself into global tool configuration.
+- Global config installs. v1 reads project-local config and, at most, a user config the operator already has. It never installs itself into global tool configuration. Carve-out (ADR-0025): explicit operator-invoked `openfox install --scope global` may write only the named agent's artifact paths.
 - A required direct LLM API. v1 does not require the operator to hold a direct provider API key. The agent runs through an agent CLI the operator already uses. --agent also accepts claude-code, pi, and direct from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode.
 - A hosted database or a server process beyond the operator-started loopback `openfox serve`. Run state lives in a local SQLite store under `.openfox/` (ADR-0014), superseding the earlier files-only rule; every other command runs, writes files, and exits.
 
@@ -121,6 +121,15 @@ The Stage pipeline surface (ADR-0014): deterministically snapshot a diff scope i
 
 - Reports local readiness: Rust toolchain, Git, the OpenCode CLI and its version, and project-local configuration.
 - Missing optional tools are reported as findings, not hidden. `doctor` never installs anything and never edits global config.
+
+### `openfox install`
+
+Copies the shipped agent artifacts for one named agent into the project or the global agent home. Flags, artifact kinds, and paths per agent and scope live in `docs/cli-reference.md`.
+
+- Only this explicit command writes agent artifacts. Review and `doctor` paths install nothing.
+- Preflight refuses before writing anything when a target exists without `--force` (exit `1`). `--dry-run` validates, exits `0`, and writes nothing.
+- Unknown agent, unknown skill, or global scope with `HOME` unset exits `2`.
+- Installing an artifact for claude-code, pi, or cursor claims no review adapter for them; only opencode is a claimed review contract in v1 (ADR-0025).
 
 ### Global `--json`
 
@@ -347,8 +356,8 @@ The flow reads as follows:
 ## 🛡 Safety rules
 
 - No command prompts interactively. Every command is scriptable.
-- No command writes outside the project unless the operator passes an explicit output path.
-- No command installs global configuration, edits shell profiles, or modifies tool configuration outside the project.
+- No command writes outside the project unless the operator passes an explicit output path or explicitly invokes `openfox install --scope global` (ADR-0025).
+- No command installs global configuration, edits shell profiles, or modifies tool configuration outside the project. The sole carve-out is explicit operator-invoked `openfox install --scope global`, which may write only the named agent's artifact paths, by analogy with an explicit `--output` path (ADR-0025).
 - The renderer escapes all untrusted text and refuses input that looks like credentials before writing HTML.
 - Agent output is untrusted. It crosses into the review only after schema validation and post-validation.
 - Secrets the operator holds for other tools are never copied into prompts, reviews, feedback files, or diagnostics.
@@ -385,6 +394,7 @@ v1 is done when all of the following hold:
 - `openfox render --input .openfox/review.json --output .openfox/review.html` writes one offline HTML file.
 - `openfox feedback inspect` and `openfox feedback validate` handle local feedback files, including stale rejection.
 - `openfox doctor` reports local readiness without installing or editing anything.
+- `openfox install <agent> --scope project|global` copies the correct artifact per agent and scope; `--dry-run` exits 0 and writes nothing; unknown agent/skill exits 2; existing target without `--force` exits 1.
 - Global `--json` emits exactly one JSON object on stdout for every command.
 - Mode A `/openfox-partition` produces the same local files inside a current OpenCode session, with no nested process, via `openfox prep` → author → `openfox show` (verified end-to-end on the polar prototype fixture; in-session slash execution itself remains operator-verified).
 - `openfox prep` writes the dual-number artifact and `openfox show` validates coverage, stores the run in SQLite, and exports one HTML file; `openfox serve` serves a stored run over loopback with per-request recomputation.

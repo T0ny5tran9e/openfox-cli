@@ -27,6 +27,7 @@ use crate::review_cmd::run_review_cmd;
 mod config;
 mod error;
 mod feedback_cmd;
+mod install_cmd;
 mod probes;
 mod provider_cmd;
 mod review_cmd;
@@ -72,6 +73,8 @@ enum Command {
     Provider(ProviderArgs),
     /// Check the local installation (probed reality, absent = warning).
     Doctor(ProbeArgs),
+    /// Install agent skills, commands, or rules (project or global scope).
+    Install(InstallArgs),
 }
 
 #[derive(Debug, clap::Args)]
@@ -268,6 +271,27 @@ struct ProbeArgs {
     /// Repository worktree whose `.openfox/config.toml` is read.
     #[arg(long, default_value = ".")]
     repo: PathBuf,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct InstallArgs {
+    /// Agent to install for: opencode, claude-code, pi, or cursor.
+    pub(crate) agent: String,
+    /// Install scope: project (inside --project) or global (user home/config dirs).
+    #[arg(long, value_parser = ["project", "global"], default_value = "project")]
+    pub(crate) scope: String,
+    /// Project directory for project scope. Default: current directory.
+    #[arg(long, default_value = ".")]
+    pub(crate) project: PathBuf,
+    /// Skill to install. Only `openfox-review` ships in v1.
+    #[arg(long, default_value = "openfox-review")]
+    pub(crate) skill: String,
+    /// Overwrite existing target files.
+    #[arg(long)]
+    pub(crate) force: bool,
+    /// Print the planned files and write nothing.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -508,6 +532,7 @@ async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
             }
         },
         Command::Doctor(probe) => run_doctor(&probe.repo).await,
+        Command::Install(args) => crate::install_cmd::run_install(args),
     }
 }
 fn print_json(outcome: &JsonOutcome<'_>) {

@@ -25,8 +25,8 @@ Untrusted inputs are: diff content, file names and paths, commit messages, feedb
 ## 🧭 Path traversal in outputs
 
 - **Threat.** A crafted path in a diff, feedback file, or review document causes OpenFox to write outside the project, or a finding points outside the reviewed tree.
-- **Mitigation in code.** Schema validation rejects parent traversal segments (`..`) and requires repository-relative normalized paths (`crates/openfox-schema/src/validate.rs`). Default outputs stay inside the project under `.openfox/`. The one way to write elsewhere is an explicit operator-supplied output path.
-- **Residual risk.** An explicitly chosen output path is the operator's responsibility. If the operator points output at a symlinked location, writes follow the link. OpenFox does not resolve or police paths the operator deliberately selected.
+- **Mitigation in code.** Schema validation rejects parent traversal segments (`..`) and requires repository-relative normalized paths (`crates/openfox-schema/src/validate.rs`). Default outputs stay inside the project under `.openfox/`. The ways to write elsewhere are an explicit operator-supplied output path and explicit operator-invoked `openfox install --scope global`, which writes only the named agent's artifact files and refuses to overwrite without `--force` (ADR-0025).
+- **Residual risk.** An explicitly chosen output path (or `openfox install --scope global` artifact path) is the operator's responsibility. If the operator points output at a symlinked location, writes follow the link. OpenFox does not resolve or police paths the operator deliberately selected.
 
 ## 💉 HTML and script injection through findings
 

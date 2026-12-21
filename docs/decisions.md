@@ -13,7 +13,7 @@ The older hosted Cycle 1 register (D1 through D15) is superseded for v1 wherever
 
 ## 🏠 ADR-0001: Local-first operation, no hosted features
 
-- **Status:** Accepted (no-database clause superseded by ADR-0014: local SQLite store under `.openfox/` only, no hosted service)
+- **Status:** Accepted (no-database clause superseded by ADR-0014: local SQLite store under `.openfox/` only, no hosted service; global-installs clause superseded by ADR-0025: explicit `openfox install` only, see ADR-0025)
 - **Context:** The hosted design published reviews to a public URL, posted pull request comments, and kept deployment state in a remote registry. That design needs hosting tokens, pull request API access, and workflow credentials before a developer can review a local diff. Most local review work needs none of that.
 - **Decision:** OpenFox v1 is local-first. Inputs are local Git repositories and local files. Outputs are local files under `.openfox/` by default. The following are explicitly out of scope for v1:
   - Surge or any other hosted publishing.
@@ -357,6 +357,21 @@ The older hosted Cycle 1 register (D1 through D15) is superseded for v1 wherever
   - Reusing a review_id with changed content is now loud instead of silent; the remedy (fresh stamp-derived id) is named in the error and in both command twins' recovery steps.
   - Finding continuity becomes auditable from outcome JSON plus the skill's pre-write snapshot delta table, though preservation remains author-enforced (no machine continuity check) — recorded as the known prose-compliance residue.
   - Evidence: `show_prep` collision/generated_at-only/warnings-only/summary-only/identical/corrupt-prior tests plus prior_finding_ids presence-absence in both branches; workspace tests green.
+
+## 📥 ADR-0025: Explicit opt-in agent-artifact install with a global-scope carve-out
+
+- **Status:** Accepted (supersedes ONLY ADR-0001's global-installs clause; ADR-0001 otherwise stands)
+- **Context:** ADR-0001 puts "Global config installs of any kind" out of scope for v1, on the ground that automatic writes to global tool configuration would surprise the operator and reopen a hosted surface. Operators still need a repeatable, explicit way to copy the shipped agent artifacts (OpenCode commands, portable skills, rules) into a project or a global agent home, instead of copying files by hand. The need is for an operator-invoked copy step, not for silent configuration, auto-install from `doctor` or review paths, or a claim that every installable agent is a supported review adapter.
+- **Decision:**
+  - Only explicit `openfox install <AGENT> [--scope project|global] [--project <path>] [--skill <name>] [--force] [--dry-run]` writes agent artifacts. Artifact kinds and paths per agent and scope are defined once in `docs/cli-reference.md` (the `openfox install` section) and are not duplicated here.
+  - Preflight is atomic: if ANY target exists and `--force` is absent, the command refuses BEFORE writing anything, with exit `1` and the message `refusing to overwrite existing '<path>' (pass --force)`. `--force` is the only overwrite path.
+  - `--dry-run` runs the same validation, exits `0`, writes nothing, and reports the planned files. Unknown agent, unknown skill (`openfox-review` is the only shipped skill), or global scope with `HOME` unset exits `2` (`invalid_args`).
+  - Installing an artifact for claude-code, pi, or cursor does NOT claim a review adapter for them. The install set is not the review `--agent` set; only opencode is a claimed review contract in v1, and the same-trait-later rule for other adapters is unaffected.
+  - This record supersedes ONLY ADR-0001's global-installs clause. ADR-0001's other out-of-scope items stand unchanged.
+- **Consequences:**
+  - Global-scope writes happen only through this explicit operator command, to the named agent's artifact paths, by analogy with the explicit `--output` path. No other command installs or edits global configuration.
+  - A refused preflight leaves every target untouched, so a partial multi-file install (for example the two OpenCode command files) cannot strand one new file beside one old file.
+  - Evidence: `crates/openfox-cli/tests/install.rs` (per-agent/per-scope paths and contents, dry-run no-writes, preflight refusal, `--force` overwrite, unknown agent/skill exit `2`).
 
 [^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
 [^pulldown-cmark]: [pulldown-cmark on GitHub](https://github.com/raphlinus/pulldown-cmark)

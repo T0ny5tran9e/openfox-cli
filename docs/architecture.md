@@ -14,7 +14,7 @@ OpenFox v1 is a nine-crate local Rust workspace. Every review flows through one 
 | `openfox-feedback` | Feedback validation, stale checks, and the grouped re-import display model |
 | `openfox-store` | SQLite run store at `<repo>/.openfox/openfox.sqlite`: scope triple, prologue, chapters, key changes, findings, files inventory, and reviewer view state (never the diff), with Stage-canonical hashed external ids |
 | `openfox-render` | Single-file offline HTML template (`render`/`render_with_diff` inject tokens into the stage-derived `assets/review-template.html` with one embedded `#run-data` JSON block), shell escaping and JSON neutralization, credential refusal over run-data, template inline JS renderer with escape-first Markdown subset for prose fields, feedback.js retained via an IR shim |
-| `openfox-cli` | The `openfox` binary: `chapters`, `chapter`, `review`, `diff`, `render`, `prep`, `show`, `serve`, `feedback`, and `doctor` commands, global `--json`, `diff.json` sidecar writing, render diff resolution, SQLite store wiring, loopback serving, exit codes including degraded `6` |
+| `openfox-cli` | The `openfox` binary: `chapters`, `chapter`, `review`, `diff`, `render`, `prep`, `show`, `serve`, `feedback`, `doctor`, and `install` commands, global `--json`, `diff.json` sidecar writing, render diff resolution, SQLite store wiring, loopback serving, exit codes including degraded `6` |
 
 Removed in the local-first refactor:
 
@@ -58,7 +58,7 @@ Both modes consume the same prep artifact format and target the same Review IR. 
 
 ## 💾 Local state
 
-All state lives in the project directory, under `.openfox/` by default.
+All OpenFox state lives in the project directory, under `.openfox/` by default. Agent artifacts written by `openfox install` are not OpenFox state; they are agent files in the agent directories below.
 
 | Path | Content |
 |---|---|
@@ -70,8 +70,9 @@ All state lives in the project directory, under `.openfox/` by default.
 | `.openfox/agent-output.json` | Agent-authored Review IR handed to `show` in Mode A |
 | `.openfox/feedback.json` | Reviewer feedback awaiting validation or folded into a later run |
 | `.openfoxignore` (repo root) | Operator ignore patterns layered over the default-ignore list at diff acquisition time. Not local state, an input the operator edits |
+| Project agent dirs (`.opencode/commands/`, `.claude/skills/`, `.agents/skills/`, `.cursor/rules/`) and matching global agent homes | Agent artifacts written by `openfox install` (ADR-0025). Not OpenFox state. Paths per `docs/cli-reference.md` |
 
-Deleting `.openfox/` deletes all local OpenFox state (files, SQLite store, prep artifacts) and nothing else; the next `show` recreates the store. The reviewed code tree is never modified by review, render, feedback, prep, show, or serve commands.
+Deleting `.openfox/` deletes all local OpenFox state (files, SQLite store, prep artifacts) and nothing else; the next `show` recreates the store. The reviewed code tree is never modified by review, render, feedback, prep, show, or serve commands. `openfox install` writes only its named agent artifact paths, which are non-state agent files, and likewise leaves reviewed source untouched.
 
 ## 📄 Data flow invariants
 
@@ -93,7 +94,7 @@ Deleting `.openfox/` deletes all local OpenFox state (files, SQLite store, prep 
 - **Renderer shell (Rust).** Emits no network calls and no review sections. Every IR-derived string the shell itself shows (document title, noscript title, chapter titles, prologue outcome) is HTML-escaped plain text, IR strings are never emitted as `href` or `src` values, and the embedded run-data JSON has `<`, `>`, and `&` unicode-escaped so untrusted text cannot break out of its container. The CSP meta hash-locks scripts (`default-src 'none'` plus `sha256-` hashes over the exact emitted script bytes, plus the vendored mermaid bundle hash only when a diagram is injected) and allows inline styles (`style-src 'unsafe-inline'`) because template-v2 markup carries data-dependent `style` attributes. The credential scan still runs at emit time in Rust over the serialized run-data (IR plus generated patch/rendered diff text), refusing fail-closed with `CredentialLike` and never echoing the matched value.
 - **JS renderer trust boundary.** Everything else the page shows is built in the browser by the template renderer script from the `#run-data` block. Prose fields (prologue prose, chapter summaries, finding bodies, key-change text) are HTML-escaped first and only then transformed by the inline subset, so raw HTML stays visible text; titles, ids, paths, and URLs stay plain escaped text, and the prologue `diagram` field and fenced mermaid blocks render client-side as SVG from the conditionally injected vendored mermaid bundle (ADR-0014), falling back to styled `<pre>` source; hand-rolled line-local diff token highlighting (no dependency) applies to Rust-generated diff markup only. Diff bodies are the one deliberate HTML insertion: Rust generates Pierre-style split markup from escaped diff lines at emit time and the template inserts it verbatim, so untrusted diff text still cannot become markup. The appended feedback script reads the raw IR through a shim (`window.__openfoxReview` copied from `window.__tplData.ir` after first render) and inserts user text only via `textContent`. Swapping the `#run-data` contents and calling `window.__openfoxRender()` re-renders through the same boundary; there is no second, less careful path around it.
 - **Sidecar trust boundary.** `render` trusts an explicit `--diff` file only after read, parse, and base/head SHA checks against the review, failing as exit `5` on any mismatch. A sibling `diff.json` is trusted only when it exists, parses, and its SHAs match the review, otherwise it is ignored and resolution falls through. `--project` re-acquisition derives the diff from the review SHAs, never from sidecar contents.
-- **Local files.** Commands write inside the project by default. An explicit `--output` path is the only way to write elsewhere, and the operator chooses it.
+- **Local files.** Commands write inside the project by default. Two explicit operator paths write elsewhere, and the operator chooses both: an explicit `--output` path, and `openfox install --scope global`, which writes only the named agent's artifact paths.
 - **No remote boundary.** v1 has no hosted publisher, no pull request API, and no token surface. That absence is a design property, recorded in `docs/decisions.md`.
 
 ## 🧩 Extension points, honestly scoped

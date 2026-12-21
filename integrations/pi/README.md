@@ -1,12 +1,15 @@
 # Pi integration
 
-There is deliberately **no Pi integration in this tree yet**.
+There is deliberately **no Pi adapter or extension integration in this tree yet**.
 
 OpenFox ships portable review integrations that rely only on documented, stable host
 mechanisms: a skill document a host can load (`../agent-skills/openfox-review/SKILL.md`,
 copied for Claude Code under `../claude-code/skills/openfox-review/SKILL.md`) and OpenCode
 command files using plain `$ARGUMENTS` substitution
 (`../opencode/commands/openfox-partition.md`, `../opencode/commands/openfox-resolve.md`).
+For Pi, that portable skill is now installable via `openfox install pi`
+(project `.agents/skills/openfox-review/SKILL.md`, global `~/.agents/skills/openfox-review/SKILL.md`),
+with still no Pi adapter or extension mechanism claimed.
 
 No equivalent Pi extension mechanism has been verified against a maintained Pi release.
 Until one is — a documented way for Pi to load a skill or command whose invocation,
