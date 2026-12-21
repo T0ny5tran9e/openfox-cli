@@ -1,6 +1,0 @@
-# Todo 23 (Gate G6): planted fake JWT in the credential-refusal test fixture.
-# crates/fox-render/tests/render.rs:282 holds the classic jwt.io example
-# payload (eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0...)
-# as a test input proving render() refuses credential-shaped IR without
-# echoing it. It is not a credential. Fingerprint pins file+rule+line only.
-crates/fox-render/tests/render.rs:jwt:282

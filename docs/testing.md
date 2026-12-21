@@ -74,10 +74,10 @@ Renderer output is exercised in headless Chromium, Firefox, and WebKit through t
 
 ## 🔒 Security and hygiene checks
 
-- `cargo audit` and `cargo deny check` bans/licenses/sources pass in CI; `deny.toml` is a dependency-license policy (allows Apache-2.0/MIT/ISC/BSD etc.), the project itself is Apache-2.0 only (see ADR-0006 in `docs/decisions.md`).
-- A secret scan runs over the tree. Test fixtures use planted fake secrets only, fingerprinted as fixtures, never real credentials.
-- Workflow and config audits assert that no job requires a hosting token or a GitHub API token, mirroring the out-of-scope list in `docs/spec.md` Section 3.
-- Grep guards in CI fail the build if removed crate names (`fox-github`, `fox-deploy`) or hosted publish commands reappear in `crates/` or in the CLI surface.
+- `cargo audit` and `cargo deny check` bans/licenses/sources pass locally; `deny.toml` is a dependency-license policy (allows Apache-2.0/MIT/ISC/BSD etc.), the project itself is Apache-2.0 only (see ADR-0006 in `docs/decisions.md`).
+- Test fixtures use planted fake secrets only, fingerprinted as fixtures, never real credentials.
+- No workflow or config in the tree requires a hosting token or a GitHub API token, mirroring the out-of-scope list in `docs/spec.md` Section 3.
+- Removed crate names (`fox-github`, `fox-deploy`) and hosted publish commands must not reappear in `crates/` or in the CLI surface (grep guards, checked by hand).
 
 ## 🚀 Running everything
 
