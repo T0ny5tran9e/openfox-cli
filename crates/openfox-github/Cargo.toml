@@ -1,0 +1,21 @@
+[package]
+name = "openfox-github"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+openfox-schema = { path = "../openfox-schema" }
+# reqwest with rustls (aws-lc-rs provider tree). The permissive-family
+# transitive licenses (ISC/BSD/MIT-0/Unicode/CDLA) are covered by the
+# narrow per-crate exceptions in deny.toml; the allow list itself stays
+# MIT/Apache-2.0 only and copyleft remains denied.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

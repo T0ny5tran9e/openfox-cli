@@ -1,0 +1,20 @@
+[package]
+name = "openfox-deploy"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Spec §6 mandates reqwest with rustls; feature set copied exactly from
+# crates/openfox-github/Cargo.toml (aws-lc-rs tree covered by the adjudicated
+# narrow deny.toml exceptions, see docs/provider-contract.md / g5.txt).
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+base64 = "0.22"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
