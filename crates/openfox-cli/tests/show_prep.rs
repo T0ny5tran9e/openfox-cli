@@ -1499,6 +1499,88 @@ fn http_post(port: &str, path: &str, body: &str) -> String {
     )
 }
 
+#[cfg(unix)]
+#[test]
+fn show_host_html_publishes_export_and_reports_url() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, base, head) = make_repo();
+    let input = dir.join("agent.json");
+    fs::write(
+        &input,
+        agent_output(
+            &base,
+            &head,
+            r##"[{ "file_path": "file.rs", "old_start": 1 }]"##,
+            "",
+        ),
+    )
+    .expect("agent output");
+
+    let fake_root = std::env::temp_dir().join(format!(
+        "openfox-show-test-{}-host-fake-surge",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&fake_root);
+    let bin_dir = fake_root.join("bin");
+    fs::create_dir_all(&bin_dir).expect("fake surge bin dir");
+    let args_file = fake_root.join("args.txt");
+    let index_file = fake_root.join("index.html");
+    let surge_bin = bin_dir.join("surge");
+    fs::write(
+        &surge_bin,
+        r##"#!/bin/sh
+printf '%s\n' "$@" >> "$FAKE_SURGE_ARGS"
+cp "$1/index.html" "$FAKE_SURGE_INDEX"
+echo "   Success! - Published to $2"
+"##,
+    )
+    .expect("fake surge script");
+    fs::set_permissions(&surge_bin, fs::Permissions::from_mode(0o755))
+        .expect("fake surge executable");
+    let path_env = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args([
+            "--json",
+            "show",
+            input.to_str().expect("utf8 path"),
+            "--repo",
+            dir.to_str().expect("utf8 dir"),
+            "--host-html",
+            "my-show.surge.sh",
+        ])
+        .env("PATH", &path_env)
+        .env("FAKE_SURGE_ARGS", &args_file)
+        .env("FAKE_SURGE_INDEX", &index_file)
+        .output()
+        .expect("openfox binary runs");
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    assert_eq!(json["host_url"], "https://my-show.surge.sh", "json: {json}");
+
+    let args_text = fs::read_to_string(&args_file).expect("fake surge args recorded");
+    let recorded: Vec<&str> = args_text.lines().collect();
+    assert_eq!(recorded.len(), 2, "surge args: {recorded:?}");
+    assert_eq!(recorded[1], "my-show.surge.sh");
+    let export = dir.join(".openfox").join("review.html");
+    assert_eq!(
+        fs::read(&index_file).expect("staged index.html recorded"),
+        fs::read(&export).expect("exported html")
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&fake_root);
+}
+
 #[test]
 fn serve_theme_from_config_and_invalid_fails_fast_and_500s() {
     let (dir, base, head) = make_repo();

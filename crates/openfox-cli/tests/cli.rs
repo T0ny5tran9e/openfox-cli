@@ -902,6 +902,297 @@ fn review_with_output_writes_sibling_diff_sidecar() {
     let _ = fs::remove_dir_all(&home);
 }
 
+#[cfg(unix)]
+fn run_with_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_openfox"));
+    command.args(args);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("openfox binary runs")
+}
+
+#[cfg(unix)]
+struct FakeSurge {
+    bin_dir: PathBuf,
+    args_file: PathBuf,
+    index_file: PathBuf,
+    root: PathBuf,
+}
+
+#[cfg(unix)]
+fn fake_surge(tag: &str, succeed: bool) -> FakeSurge {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!(
+        "openfox-cli-test-{}-{tag}-fake-surge",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let bin_dir = root.join("bin");
+    fs::create_dir_all(&bin_dir).expect("fake surge bin dir");
+    let script = if succeed {
+        r##"#!/bin/sh
+printf '%s\n' "$@" >> "$FAKE_SURGE_ARGS"
+cp "$1/index.html" "$FAKE_SURGE_INDEX"
+echo "   Success! - Published to $2"
+"##
+    } else {
+        r##"#!/bin/sh
+printf '%s\n' "$@" >> "$FAKE_SURGE_ARGS"
+echo "Aborted - not logged in and no terminal to ask. Run surge login or set SURGE_TOKEN." >&2
+exit 1
+"##
+    };
+    let surge = bin_dir.join("surge");
+    fs::write(&surge, script).expect("fake surge script");
+    fs::set_permissions(&surge, fs::Permissions::from_mode(0o755)).expect("fake surge executable");
+    FakeSurge {
+        bin_dir,
+        args_file: root.join("args.txt"),
+        index_file: root.join("index.html"),
+        root,
+    }
+}
+
+#[cfg(unix)]
+fn run_with_fake_surge(args: &[&str], fake: &FakeSurge) -> Output {
+    let path_env = format!(
+        "{}:{}",
+        fake.bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    run_with_env(
+        args,
+        &[
+            ("PATH", path_env.as_str()),
+            (
+                "FAKE_SURGE_ARGS",
+                fake.args_file.to_str().expect("utf8 path"),
+            ),
+            (
+                "FAKE_SURGE_INDEX",
+                fake.index_file.to_str().expect("utf8 path"),
+            ),
+        ],
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn render_host_html_publishes_staged_html_and_reports_url() {
+    let fake = fake_surge("host-ok", true);
+    let fixture = valid_review_fixture();
+    let rendered = temp_output("host-ok.html");
+    let output = run_with_fake_surge(
+        &[
+            "render",
+            "--input",
+            fixture.to_str().expect("utf8 path"),
+            "--output",
+            rendered.to_str().expect("utf8 path"),
+            "--host-html",
+            "my-review.surge.sh",
+            "--json",
+        ],
+        &fake,
+    );
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let outcome = json_outcome(&output);
+    assert_eq!(outcome["status"], "ok");
+    assert_eq!(outcome["host_url"], "https://my-review.surge.sh");
+    assert_no_panic(&output);
+
+    let args_text = fs::read_to_string(&fake.args_file).expect("fake surge args recorded");
+    let args: Vec<&str> = args_text.lines().collect();
+    assert_eq!(args.len(), 2, "surge args: {args:?}");
+    assert_eq!(args[1], "my-review.surge.sh");
+    assert_eq!(
+        fs::read(&fake.index_file).expect("staged index.html recorded"),
+        fs::read(&rendered).expect("rendered output")
+    );
+    let human_rendered = temp_output("host-ok-human.html");
+    let human = run_with_fake_surge(
+        &[
+            "render",
+            "--input",
+            fixture.to_str().expect("utf8 path"),
+            "--output",
+            human_rendered.to_str().expect("utf8 path"),
+            "--host-html",
+            "my-review.surge.sh",
+        ],
+        &fake,
+    );
+    assert_eq!(code(&human), 0, "stderr: {}", stderr(&human));
+    assert!(
+        stdout(&human).contains("hosted https://my-review.surge.sh"),
+        "human stdout: {}",
+        stdout(&human)
+    );
+    let _ = fs::remove_file(&rendered);
+    let _ = fs::remove_file(&human_rendered);
+    let _ = fs::remove_dir_all(&fake.root);
+}
+
+#[cfg(unix)]
+#[test]
+fn render_host_html_surge_failure_exits_one_and_keeps_local_file() {
+    let fake = fake_surge("host-fail", false);
+    let fixture = valid_review_fixture();
+    let rendered = temp_output("host-fail.html");
+    let output = run_with_fake_surge(
+        &[
+            "render",
+            "--input",
+            fixture.to_str().expect("utf8 path"),
+            "--output",
+            rendered.to_str().expect("utf8 path"),
+            "--host-html",
+            "my-review.surge.sh",
+            "--json",
+        ],
+        &fake,
+    );
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let outcome = json_outcome(&output);
+    assert_eq!(outcome["status"], "error");
+    assert_eq!(outcome["code"], 1);
+    assert_eq!(outcome["error"], "general");
+    assert!(
+        outcome["message"]
+            .as_str()
+            .expect("message")
+            .contains("surge publish"),
+        "outcome: {outcome}"
+    );
+    assert!(
+        outcome["message"]
+            .as_str()
+            .expect("message")
+            .contains("not logged in"),
+        "surge diagnostics surfaced: {outcome}"
+    );
+    assert!(rendered.exists(), "local HTML kept when publish fails");
+    assert_no_panic(&output);
+    let _ = fs::remove_file(&rendered);
+    let _ = fs::remove_dir_all(&fake.root);
+}
+
+#[cfg(unix)]
+#[test]
+fn render_host_html_without_surge_or_npx_exits_one() {
+    let empty_bin = std::env::temp_dir().join(format!(
+        "openfox-cli-test-{}-host-missing-bin",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&empty_bin);
+    fs::create_dir_all(&empty_bin).expect("empty bin dir");
+    let fixture = valid_review_fixture();
+    let rendered = temp_output("host-missing.html");
+    let output = run_with_env(
+        &[
+            "render",
+            "--input",
+            fixture.to_str().expect("utf8 path"),
+            "--output",
+            rendered.to_str().expect("utf8 path"),
+            "--host-html",
+            "my-review.surge.sh",
+            "--json",
+        ],
+        &[("PATH", empty_bin.to_str().expect("utf8 path"))],
+    );
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let outcome = json_outcome(&output);
+    assert_eq!(outcome["code"], 1);
+    assert!(
+        outcome["message"]
+            .as_str()
+            .expect("message")
+            .contains("surge CLI not found"),
+        "outcome: {outcome}"
+    );
+    assert!(rendered.exists(), "local HTML kept when surge is missing");
+    assert_no_panic(&output);
+    let _ = fs::remove_file(&rendered);
+    let _ = fs::remove_dir_all(&empty_bin);
+}
+
+#[cfg(unix)]
+#[test]
+fn render_host_html_invalid_domain_exits_two_before_writing() {
+    let fake = fake_surge("host-bad-domain", true);
+    let fixture = valid_review_fixture();
+    let rendered = temp_output("host-bad-domain.html");
+    let output = run_with_fake_surge(
+        &[
+            "render",
+            "--input",
+            fixture.to_str().expect("utf8 path"),
+            "--output",
+            rendered.to_str().expect("utf8 path"),
+            "--host-html",
+            "https://my-review.surge.sh/review.html",
+            "--json",
+        ],
+        &fake,
+    );
+    assert_eq!(code(&output), 2, "stderr: {}", stderr(&output));
+    let outcome = json_outcome(&output);
+    assert_eq!(outcome["error"], "invalid_args");
+    assert!(!rendered.exists(), "invalid domain writes no output file");
+    assert!(
+        !fake.args_file.exists(),
+        "surge never invoked for an invalid domain"
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&fake.root);
+}
+
+#[cfg(unix)]
+#[test]
+fn render_host_html_with_markdown_format_exits_two() {
+    let fake = fake_surge("host-md", true);
+    let fixture = valid_review_fixture();
+    let rendered = temp_output("host-md.md");
+    let output = run_with_fake_surge(
+        &[
+            "render",
+            "--input",
+            fixture.to_str().expect("utf8 path"),
+            "--output",
+            rendered.to_str().expect("utf8 path"),
+            "--format",
+            "md",
+            "--host-html",
+            "my-review.surge.sh",
+            "--json",
+        ],
+        &fake,
+    );
+    assert_eq!(code(&output), 2, "stderr: {}", stderr(&output));
+    let outcome = json_outcome(&output);
+    assert_eq!(outcome["error"], "invalid_args");
+    assert!(!rendered.exists(), "hosted markdown render writes no file");
+    assert!(!fake.args_file.exists(), "surge never invoked for md");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&fake.root);
+}
+
+#[test]
+fn show_host_html_with_no_export_exits_two() {
+    let output = run(&[
+        "show",
+        "agent.json",
+        "--no-export",
+        "--host-html",
+        "my-review.surge.sh",
+    ]);
+    assert_eq!(code(&output), 2, "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "", "usage errors never pollute stdout");
+    assert_no_panic(&output);
+}
+
 fn theme_project(name: &str, config_toml: Option<&str>) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("openfox-cli-theme-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);

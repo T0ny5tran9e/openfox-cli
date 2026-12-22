@@ -1010,6 +1010,7 @@ dependencies = [
  "clap",
  "openfox-agent",
  "openfox-core",
+ "openfox-deploy",
  "openfox-diff",
  "openfox-feedback",
  "openfox-render",

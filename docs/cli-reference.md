@@ -111,6 +111,7 @@ openfox render --input .openfox/review.json --output .openfox/review.html
 openfox render --input .openfox/review.json --output .openfox/review.html --diff .openfox/diff.json
 openfox render --input .openfox/review.json --output .openfox/review.html --project ./p
 openfox render --input .openfox/review.json --output .openfox/review.md --format md
+openfox render --input .openfox/review.json --output .openfox/review.html --host-html my-review.surge.sh
 ```
 
 | Flag | Meaning |
@@ -118,6 +119,7 @@ openfox render --input .openfox/review.json --output .openfox/review.md --format
 | `--input <path>` | Review IR JSON to render. Required |
 | `--output <path>` | Destination file (HTML or markdown, per `--format`). Required |
 | `--format <html\|md>` | Output format. Default: `html` |
+| `--host-html <domain>` | After writing the local file, publish the HTML to surge.sh at this bare domain (e.g. `my-review.surge.sh`). HTML format only; see the hosting bullet below |
 | `--diff <path>` | Explicit diff snapshot JSON (a `diff.json` sidecar) to embed. Takes precedence over the sibling sidecar and `--project`. Read, parse, or SHA mismatch failures are exit `5` |
 | `--project <path>` | Repository worktree to re-acquire the diff from, by the review base and head SHAs, when no diff file resolves. Alias: `--repo` |
 
@@ -126,6 +128,7 @@ openfox render --input .openfox/review.json --output .openfox/review.md --format
 - Rendering an invalid document fails validation (exit `4`) and writes nothing.
 - Diff resolution order is `--diff`, then a sibling `diff.json` next to `--input` whose base and head SHAs match the review, then `--project` re-acquisition by the review SHAs, then no diff. A corrupt, stale, or mismatched sibling sidecar falls through silently, a failed `--project` re-acquisition falls through to a no-diff render, and only an explicit `--diff` failure is an error (exit `5`). The resolved diff, when any, is embedded in the HTML and is the source of truth; the sidecar is only a cache.
 - A degraded-quality review (`quality.status` of `degraded`) still writes the HTML file, then exits `6` with a warning on stderr in human mode. In `--json` mode the single outcome object carries the standard outcome keys plus the full `quality` report, with `"error": "degraded_quality"`.
+- Hosting (`--host-html <domain>`) publishes the written HTML to surge.sh as a subprocess (`surge <dir> <domain>`, falling back to `npx --yes surge@latest` when no surge binary is on PATH), per the non-interactive workflow in <https://surge.sh/docs/agents.md>. The page becomes **public** at `https://<domain>` — anyone with the URL can read the review, diff included, so only host reviews you mean to share. Credentials come from the `SURGE_TOKEN` environment variable or a saved surge login, inherited through the child environment (never argv, never printed); stdin is null so surge aborts instead of prompting when credentials are missing. The HTML is staged as `index.html` in a temp directory, which is removed after publishing, so surge's `CNAME` write never touches the output directory. A malformed domain (anything but a bare host name), or `--host-html` with `--format md`, exits `2` before anything is written. A publish failure (missing CLI, missing login, refused domain) exits `1` naming surge's own trailing diagnostics; the local HTML file is kept. On success the human output is `hosted https://<domain>` and the `--json` outcome gains a `host_url` key (also present on a degraded exit-`6` outcome, which still exits `6`).
 
 ## 🧪 `openfox prep`
 
@@ -168,6 +171,7 @@ openfox show .openfox/agent-output.json --no-export
 | `--scope`, `--base`, `--head` | Scope to recompute; repeat the exact `prep` scope |
 | `--export <path>` | HTML export path. Default: `<repo>/.openfox/review.html` |
 | `--no-export` | Store only; skip the HTML export |
+| `--host-html <domain>` | After writing the export, publish it to surge.sh at this bare domain (e.g. `my-review.surge.sh`); conflicts with `--no-export`. See the hosting bullet under `render` |
 
 - Coverage is hard: every non-ignored hunk must be referenced by exactly one segment `hunk_refs` entry. Missing, extra, or duplicate hunks fail with exit `4`, listing each offending `filePath`/`oldStart`; nothing is stored and any prior export is untouched. Malformed or mis-shaped JSON — including `segments`/`files`/`findings`/`quality` nested inside `summary` — fails the same exit-`4` schema class with the nesting mistake named in the message (ADR-0021). The segment id `segment-supporting` is reserved — `show` synthesizes that segment for ignored and zero-hunk files listed in `file_paths`. Files already listed in an authored supporting segment are listed again in the synthetic segment (its file list is snapshot-derived). Authored `files[]` counts/status are advisory: `show` overwrites the inventory from the recomputed snapshot before storing/exporting (ADR-0016; the overwrite is silent — show stdout carries no files/overwritten key).
 - Quality floor: after sanitize, a substantive authored segment (at least 20 changed lines across non-ignored files, or at least 3 non-ignored files) with neither a linked finding nor a surviving key change forces `degraded` quality and exit `6` (outputs still written); a `clearance_note` note alone does not satisfy the floor (ADR-0015); docs/config-only segments are floor-exempt (ADR-0023) and the synthetic supporting segment is exempt by construction.

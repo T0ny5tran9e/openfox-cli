@@ -695,6 +695,10 @@ fn normalized_review_value(review: &Review) -> Result<serde_json::Value, CliErro
 }
 
 pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
+    // Fail fast on a malformed --host-html domain, before storing.
+    if let Some(domain) = &args.host_html {
+        crate::host_cmd::validate_host_domain(domain)?;
+    }
     // Resolve the HTML theme before storing anything: a malformed
     // [theme] config must fail before the run is persisted, not after.
     // Skipped when no export will be rendered (--no-export).
@@ -948,6 +952,7 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
                 .unwrap_or_else(|| args.repo.join(".openfox").join("review.html")),
         )
     };
+    let mut host_url: Option<String> = None;
     if let Some(path) = &export_path {
         let contents = read_contents(&args.repo, &scope);
         let render_state = openfox_render::RenderViewerState {
@@ -982,6 +987,11 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
         };
         std::fs::write(&tmp_path, &html).map_err(|e| CliError::General(e.to_string()))?;
         std::fs::rename(&tmp_path, path).map_err(|e| CliError::General(e.to_string()))?;
+        // Hosting runs only after the export is written; a publish
+        // failure is exit 1 with the stored run and export kept.
+        if let Some(domain) = &args.host_html {
+            host_url = Some(crate::host_cmd::host_html(path, domain)?);
+        }
     }
 
     let export_display = export_path
@@ -1005,6 +1015,9 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
             detail.valid_ranges.join(",")
         ));
     }
+    let host_suffix = host_url
+        .as_ref()
+        .map_or_else(String::new, |url| format!("\nhosted {url}"));
     if is_degraded(&review.quality) {
         let mut human = format!(
             "show {key} segments={} dropped_refs={} dropped_key_changes={} export={export_display}",
@@ -1013,6 +1026,7 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
             dropped_kcs
         );
         human.push_str(&dropped_suffix);
+        human.push_str(&host_suffix);
         let mut value = serde_json::json!({
             "status": "degraded", "code": 6, "error": "degraded_quality",
             "message": "review quality degraded",
@@ -1029,6 +1043,9 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
         if let Some(ids) = &prior_finding_ids {
             value["prior_finding_ids"] = ids.clone();
         }
+        if let Some(url) = &host_url {
+            value["host_url"] = serde_json::Value::String(url.clone());
+        }
         return Ok(CmdOutcome {
             human,
             json: value.to_string(),
@@ -1043,6 +1060,7 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
         has_synthetic
     );
     human.push_str(&dropped_suffix);
+    human.push_str(&host_suffix);
     let mut value = serde_json::json!({
         "status": "ok", "code": 0, "error": "success",
         "scope_key": key,
@@ -1056,6 +1074,9 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
     });
     if let Some(ids) = &prior_finding_ids {
         value["prior_finding_ids"] = ids.clone();
+    }
+    if let Some(url) = &host_url {
+        value["host_url"] = serde_json::Value::String(url.clone());
     }
     Ok(CmdOutcome {
         human,

@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 openfox-core = { path = "../openfox-core" }
+openfox-deploy = { path = "../openfox-deploy" }
 openfox-diff = { path = "../openfox-diff" }
 openfox-feedback = { path = "../openfox-feedback" }
 openfox-agent = { path = "../openfox-agent" }

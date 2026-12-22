@@ -10,7 +10,8 @@
 //! `provider list` / `provider check <provider>` / `doctor` report
 //! probed local reality without network or real credentials.
 //! Local-first v1: `segments`/`segment`/`diff` run entirely against
-//! a local project; no hosted publishing or PR automation exists.
+//! a local project by default; the hosted surface is opt-in only —
+//! the `--host-html` upload of generated HTML to surge.sh.
 //! No code path reads stdin or prompts interactively.
 
 use std::fs;
@@ -27,6 +28,7 @@ use crate::review_cmd::run_review_cmd;
 mod config;
 mod error;
 mod feedback_cmd;
+mod host_cmd;
 mod install_cmd;
 mod probes;
 mod provider_cmd;
@@ -180,6 +182,12 @@ struct RenderArgs {
     /// base/head SHAs, when no diff file resolves.
     #[arg(long, alias = "repo")]
     project: Option<PathBuf>,
+    /// Publish the rendered HTML to surge.sh at this bare domain
+    /// (e.g. my-review.surge.sh); the page becomes public at
+    /// https://<domain>. Requires SURGE_TOKEN or a saved surge login.
+    /// HTML format only.
+    #[arg(long, value_name = "DOMAIN")]
+    host_html: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -231,6 +239,11 @@ pub(crate) struct ShowArgs {
     /// Store the run without exporting HTML.
     #[arg(long)]
     pub(crate) no_export: bool,
+    /// Publish the exported HTML to surge.sh at this bare domain
+    /// (e.g. my-review.surge.sh); the page becomes public at
+    /// https://<domain>. Requires SURGE_TOKEN or a saved surge login.
+    #[arg(long, value_name = "DOMAIN", conflicts_with = "no_export")]
+    pub(crate) host_html: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -388,7 +401,19 @@ fn run_render(
     format: &str,
     diff: Option<&Path>,
     project: Option<&Path>,
-) -> Result<openfox_schema::QualityReport, CliError> {
+    host_html: Option<&str>,
+) -> Result<(openfox_schema::QualityReport, Option<String>), CliError> {
+    if let Some(domain) = host_html {
+        if format == "md" {
+            return Err(CliError::InvalidArgs(
+                "--host-html requires --format html (surge.sh serves the rendered HTML); \
+                 got --format md"
+                    .to_owned(),
+            ));
+        }
+        // Fail fast on a malformed domain, before rendering or writing.
+        crate::host_cmd::validate_host_domain(domain)?;
+    }
     let text = fs::read_to_string(input).map_err(|err| CliError::InputUnreadable {
         path: input.to_path_buf(),
         reason: err.to_string(),
@@ -427,8 +452,7 @@ fn run_render(
                     CliError::SecurityRefusal(err.to_string())
                 }
                 other => CliError::General(other.to_string()),
-            },
-        )?
+            })?
     };
     fs::write(output, rendered).map_err(|err| {
         CliError::General(format!(
@@ -436,7 +460,29 @@ fn run_render(
             output.display()
         ))
     })?;
-    Ok(review.quality.clone())
+    // Hosting runs only after the local file is written; a publish
+    // failure is exit 1 with the local HTML kept.
+    let host_url = match host_html {
+        Some(domain) => Some(crate::host_cmd::host_html(output, domain)?),
+        None => None,
+    };
+    Ok((review.quality.clone(), host_url))
+}
+
+/// Insert `host_url` into a `--json` outcome object rendered by
+/// [`ok_json_string`]/[`degraded_json_string`]; a parse failure (which
+/// cannot happen for those fixed shapes) keeps the original string.
+fn with_host_url(json: String, host_url: &Option<String>) -> String {
+    let Some(url) = host_url else {
+        return json;
+    };
+    match serde_json::from_str::<serde_json::Value>(&json) {
+        Ok(mut value) => {
+            value["host_url"] = serde_json::Value::String(url.clone());
+            value.to_string()
+        }
+        Err(_) => json,
+    }
 }
 /// Stdout payload for a successful command in each output mode.
 /// `json` is always exactly one JSON object (the Review IR itself
@@ -532,18 +578,28 @@ async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
         Command::Show(args) => crate::show_cmd::run_show(args),
         Command::Serve(args) => crate::serve_cmd::run_serve(args, cli.json),
         Command::Render(args) => {
-            let quality = run_render(
+            let (quality, host_url) = run_render(
                 &args.input,
                 &args.output,
                 &args.format,
                 args.diff.as_deref(),
                 args.project.as_deref(),
+                args.host_html.as_deref(),
             )?;
+            let human = host_url
+                .as_ref()
+                .map_or_else(String::new, |url| format!("hosted {url}"));
             Ok(if is_degraded(&quality) {
                 CmdOutcome {
-                    human: String::new(),
-                    json: degraded_json_string(&quality),
+                    human,
+                    json: with_host_url(degraded_json_string(&quality), &host_url),
                     exit_code: 6,
+                }
+            } else if host_url.is_some() {
+                CmdOutcome {
+                    human,
+                    json: with_host_url(ok_json_string(), &host_url),
+                    exit_code: 0,
                 }
             } else {
                 CmdOutcome::silent()
