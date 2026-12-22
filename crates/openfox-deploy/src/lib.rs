@@ -10,12 +10,15 @@
 //! ```
 //!
 //! Trust rules (spec §13, §12.2, §18.7):
-//! - The domain secret component is 128 bits from `/dev/urandom`, hex
-//!   encoded: `pr-<pr_number>-<32 hex chars>.surge.sh`. It is NEVER derived
-//!   from PR number, repository name, SHA, or artifact content, and a
-//!   domain is NEVER inferred from comment text: teardown resolves only
-//!   through a registry record whose repository, PR, deployment_id, and
-//!   domain all match the caller's identity exactly.
+//! - The domain grammar is
+//!   `pr-<pr_number>-<deployment_id>-<repository_slug>.<base_domain>`
+//!   where `deployment_id` is the secret random component: 128 bits from
+//!   `/dev/urandom`, hex encoded, NEVER derived from PR number,
+//!   repository name, SHA, or artifact content. `pr_number`, the
+//!   repository slug, and the configured base domain are public naming
+//!   components. A domain is NEVER inferred from comment text: teardown
+//!   resolves only through a registry record whose repository, PR,
+//!   deployment_id, and domain all match the caller's identity exactly.
 //! - Publishing records the deployment AFTER the Surge publish succeeds;
 //!   if that registry write fails the deployment is orphaned and the
 //!   typed error says so (manual teardown by exact domain).
@@ -46,13 +49,13 @@ mod surge;
 
 pub use contents::{ContentsStore, GITHUB_TOKEN_ENV_VAR};
 pub use error::DeployError;
-pub use host::{publish_html_file, validate_host_domain};
-pub use label::{domain_for, mint_label_hex};
+pub use host::{publish_html_file, validate_base_domain, validate_host_domain};
+pub use label::{domain_for, mint_label_hex, repository_slug};
 pub use registry::{
     DeploymentRecord, DeploymentStatus, FileStore, REGISTRY_COMMIT_MESSAGE, REGISTRY_PATH,
     RegistryStore,
 };
-pub use surge::{SURGE_TOKEN_ENV_VAR, SurgeProvider};
+pub use surge::{SURGE_BASE_DOMAIN_ENV_VAR, SURGE_TOKEN_ENV_VAR, SurgeProvider};
 
 use std::fmt;
 use std::path::PathBuf;
@@ -65,6 +68,8 @@ pub struct PublishRequest {
     pub artifact_path: PathBuf,
     /// Immutable GitHub repository id.
     pub repository_id: u64,
+    /// Repository name (public naming component; slugified for the domain).
+    pub repository_name: String,
     /// Pull request number.
     pub pr_number: u64,
     /// Review generation id.
@@ -216,6 +221,8 @@ pub(crate) fn validate_publish_request(request: &PublishRequest) -> Result<(), D
             "pr_number must be non-zero".to_owned(),
         ));
     }
+    // Normalized slug is used later by domain_for; validation only here.
+    repository_slug(&request.repository_name)?;
     validate_field("review_id", &request.review_id)?;
     validate_field("head_sha", &request.head_sha)?;
     validate_field("now", &request.now)?;

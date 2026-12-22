@@ -6,7 +6,9 @@ use std::path::PathBuf;
 
 use openfox_deploy::{DeployProvider, FileStore, PublishRequest, RegistryStore, SurgeProvider};
 
-use super::common::{contents_store, github_client, map_deploy, map_github, parse_repo};
+use super::common::{
+    contents_store, github_client, map_deploy, map_github, parse_repo, surge_base_domain,
+};
 use crate::CmdOutcome;
 use crate::error::CliError;
 use crate::review_cmd::rfc3339_now;
@@ -109,20 +111,38 @@ pub(crate) async fn run_publish(args: &PublishArgs) -> Result<CmdOutcome, CliErr
             "--repository-id must be positive when given".to_owned(),
         ));
     }
-    let repository_id = if let Some(id) = args.repository_id {
-        id
-    } else if review.repository.id != 0 {
-        review.repository.id
+    // The Surge base domain comes only from the environment (fail
+    // closed, no default) and is resolved before any repository-id API
+    // call so a misconfigured job fails before spending a request.
+    let surge_base_domain = surge_base_domain()?;
+    // Trusted repository name for the minted domain: the IR name for a
+    // stamped remote review (cross-checked above), else the parsed
+    // --repo name. The API path below overrides with the canonical
+    // name returned by GitHub; flag/IR ids never trigger an API call
+    // just to canonicalize the name.
+    let trusted_name = if review.repository.owner != "local" {
+        review.repository.name.clone()
     } else {
-        github_client(&args.github_base_url)?
+        name.clone()
+    };
+    let (repository_id, repository_name) = if let Some(id) = args.repository_id {
+        (id, trusted_name)
+    } else if review.repository.id != 0 {
+        (review.repository.id, trusted_name)
+    } else {
+        let repo = github_client(&args.github_base_url)?
             .resolve_repository(&owner, &name)
             .await
-            .map_err(map_github)?
-            .id
+            .map_err(map_github)?;
+        (repo.id, repo.name)
     };
+    // Fail on an unslugifiable repository name before provider/store
+    // construction and any registry load; the provider re-validates.
+    openfox_deploy::repository_slug(&repository_name).map_err(map_deploy)?;
     let request = PublishRequest {
         artifact_path: args.input.clone(),
         repository_id,
+        repository_name,
         pr_number: args.pr,
         review_id: review.review_id.clone(),
         head_sha: review.head_sha.clone(),
@@ -131,14 +151,16 @@ pub(crate) async fn run_publish(args: &PublishArgs) -> Result<CmdOutcome, CliErr
     match &args.registry_file {
         Some(path) => {
             let provider = SurgeProvider::new(FileStore::new(path.clone()), &args.surge_executable)
-                .with_require_token(!args.dry_run);
+                .with_require_token(!args.dry_run)
+                .with_base_domain(surge_base_domain.clone());
             publish_with(provider, args, &owner, &name, &request).await
         }
         None => {
             let store =
                 contents_store(&owner, &name, &args.registry_branch, &args.github_base_url)?;
-            let provider =
-                SurgeProvider::new(store, &args.surge_executable).with_require_token(!args.dry_run);
+            let provider = SurgeProvider::new(store, &args.surge_executable)
+                .with_require_token(!args.dry_run)
+                .with_base_domain(surge_base_domain.clone());
             publish_with(provider, args, &owner, &name, &request).await
         }
     }

@@ -71,6 +71,7 @@ fn run(args: &[String], cwd: &Path, home: &Path) -> Output {
         .env_remove("OPENFOX_USER_CONFIG")
         .env_remove("GITHUB_TOKEN")
         .env_remove("SURGE_TOKEN")
+        .env("OPENFOX_SURGE_BASE_DOMAIN", "previews.example.com")
         .output()
         .expect("openfox binary runs")
 }
@@ -155,6 +156,7 @@ fn publish_dry_run_prints_plan_without_mutation_or_token() {
         .current_dir(&dir)
         .env("HOME", &home)
         .env("SURGE_TOKEN", SENTINEL)
+        .env("OPENFOX_SURGE_BASE_DOMAIN", "previews.example.com")
         .env_remove("GITHUB_TOKEN")
         .output()
         .expect("openfox binary runs");
@@ -163,6 +165,10 @@ fn publish_dry_run_prints_plan_without_mutation_or_token() {
     let out = stdout(&output);
     assert!(out.contains("dry-run"), "plan on stdout: {out}");
     assert!(out.contains("pr-42-"), "minted domain in plan: {out}");
+    assert!(
+        out.contains("-project.previews.example.com"),
+        "domain ends with repo name + base domain: {out}"
+    );
     assert!(out.contains("generation: 1"), "generation 1: {out}");
     assert!(!out.contains(SENTINEL), "token never printed");
     assert!(!stderr(&output).contains(SENTINEL), "token never on stderr");
@@ -191,12 +197,71 @@ fn publish_dry_run_json_is_single_object_with_generation() {
     assert_eq!(value["status"], "ok");
     assert_eq!(value["dry_run"], true);
     assert_eq!(value["generation"], 1);
+    let domain = value["domain"].as_str().expect("domain string");
+    assert!(domain.starts_with("pr-42-"), "{domain}");
     assert!(
-        value["domain"]
-            .as_str()
-            .expect("domain string")
-            .starts_with("pr-42-")
+        domain.ends_with("-project.previews.example.com"),
+        "{domain}"
     );
+    let deployment_id = value["deployment_id"]
+        .as_str()
+        .expect("deployment_id string");
+    assert_eq!(deployment_id.len(), 32, "{deployment_id}");
+    assert!(
+        deployment_id
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        "{deployment_id}"
+    );
+    assert!(domain.contains(deployment_id), "{domain}");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn publish_real_mode_spawns_and_records_before_comment_token_failure() {
+    // Real publish: spawn+record succeed; comment step fails closed (exit 7) without GITHUB_TOKEN.
+    let dir = temp_dir("pub-real");
+    let home = temp_dir("pub-real-home");
+    let html = html_file(&dir);
+    let registry = dir.join("registry.json");
+    let (surge, marker) = fake_surge(&dir);
+    let output = Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args(publish_args(&html, &registry, &surge, &[]))
+        .current_dir(&dir)
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("OPENFOX_USER_CONFIG")
+        .env("SURGE_TOKEN", SENTINEL)
+        .env("OPENFOX_SURGE_BASE_DOMAIN", "previews.example.com")
+        .env_remove("GITHUB_TOKEN")
+        .output()
+        .expect("openfox binary runs");
+    assert_eq!(code(&output), 7, "stderr: {}", stderr(&output));
+    assert!(!stdout(&output).contains(SENTINEL), "token never printed");
+    assert!(!stderr(&output).contains(SENTINEL), "token never on stderr");
+    let marker_text = fs::read_to_string(&marker).expect("fake surge marker");
+    assert!(marker_text.contains("token-present"), "{marker_text}");
+    let domain = marker_text
+        .lines()
+        .find(|line| line.ends_with("-project.previews.example.com"))
+        .expect("spawned domain line")
+        .to_owned();
+    let registry_text = fs::read_to_string(&registry).expect("registry written");
+    let records: serde_json::Value =
+        serde_json::from_str(&registry_text).expect("registry is JSON");
+    let records = records.as_array().expect("registry is an array");
+    assert_eq!(records.len(), 1, "{registry_text}");
+    assert_eq!(records[0]["status"], "active", "{registry_text}");
+    assert_eq!(records[0]["domain"], domain, "{registry_text}");
+    assert_eq!(records[0]["repository_id"], 123, "{registry_text}");
+    assert_eq!(records[0]["pr_number"], 42, "{registry_text}");
+    let deployment_id = records[0]["deployment_id"]
+        .as_str()
+        .expect("deployment_id string");
+    assert_eq!(deployment_id.len(), 32, "{deployment_id}");
+    assert!(domain.contains(deployment_id), "{domain}");
     assert_no_panic(&output);
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&home);
@@ -421,6 +486,7 @@ fn teardown_real_fake_surge_marks_cleaned_and_rerun_noops() {
             .current_dir(&dir)
             .env("HOME", &home)
             .env("SURGE_TOKEN", SENTINEL)
+            .env_remove("OPENFOX_SURGE_BASE_DOMAIN")
             .env_remove("GITHUB_TOKEN");
         cmd.output().expect("openfox binary runs")
     };
@@ -500,12 +566,11 @@ fn publish_local_default_review_with_repository_id_dry_runs() {
         serde_json::from_str(stdout(&output).trim()).expect("stdout is one JSON object");
     assert_eq!(value["status"], "ok");
     assert_eq!(value["dry_run"], true);
+    let domain = value["domain"].as_str().expect("domain string");
+    assert!(domain.starts_with("pr-42-"), "{domain}");
     assert!(
-        value["domain"]
-            .as_str()
-            .expect("domain string")
-            .starts_with("pr-42-"),
-        "{value}"
+        domain.ends_with("-project.previews.example.com"),
+        "{domain}"
     );
     assert!(!marker.exists(), "dry-run spawns no surge");
     assert!(!registry.exists(), "dry-run writes no registry");
@@ -573,6 +638,7 @@ fn reconcile_dry_run_then_real_tears_down_only_closed_pr() {
         .current_dir(&dir)
         .env("HOME", &home)
         .env("SURGE_TOKEN", SENTINEL)
+        .env_remove("OPENFOX_SURGE_BASE_DOMAIN")
         .env_remove("GITHUB_TOKEN")
         .output()
         .expect("openfox binary runs");
@@ -591,6 +657,100 @@ fn reconcile_dry_run_then_real_tears_down_only_closed_pr() {
         after.contains(&other_domain),
         "other deployment record kept: {after}"
     );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn publish_missing_base_domain_env_dry_run_exits_2_without_mutation() {
+    let dir = temp_dir("pub-nobase");
+    let home = temp_dir("pub-nobase-home");
+    let html = html_file(&dir);
+    let registry = dir.join("registry.json");
+    let (surge, marker) = fake_surge(&dir);
+    let output = Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args(publish_args(&html, &registry, &surge, &["--dry-run"]))
+        .current_dir(&dir)
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("OPENFOX_USER_CONFIG")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("SURGE_TOKEN")
+        .env_remove("OPENFOX_SURGE_BASE_DOMAIN")
+        .output()
+        .expect("openfox binary runs");
+    assert_eq!(code(&output), 2, "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("OPENFOX_SURGE_BASE_DOMAIN"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!registry.exists(), "refusal writes no registry");
+    assert!(!marker.exists(), "refusal spawns no surge");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn publish_invalid_base_domain_env_exits_2() {
+    for bad in [
+        "https://bad.example/x",
+        "*.openfox.surge.sh",
+        "previews..example.com",
+        "   ",
+    ] {
+        let dir = temp_dir("pub-badbase");
+        let home = temp_dir("pub-badbase-home");
+        let html = html_file(&dir);
+        let registry = dir.join("registry.json");
+        let (surge, marker) = fake_surge(&dir);
+        let output = Command::new(env!("CARGO_BIN_EXE_openfox"))
+            .args(publish_args(&html, &registry, &surge, &["--dry-run"]))
+            .current_dir(&dir)
+            .env("HOME", &home)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("OPENFOX_USER_CONFIG")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("SURGE_TOKEN")
+            .env("OPENFOX_SURGE_BASE_DOMAIN", bad)
+            .output()
+            .expect("openfox binary runs");
+        assert_eq!(code(&output), 2, "{bad:?}: stderr: {}", stderr(&output));
+        assert!(!registry.exists(), "{bad:?}: refusal writes no registry");
+        assert!(!marker.exists(), "{bad:?}: refusal spawns no surge");
+        assert_no_panic(&output);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&home);
+    }
+}
+
+#[test]
+fn teardown_legacy_record_succeeds_with_different_base_domain_env() {
+    let dir = temp_dir("td-legacybase");
+    let home = temp_dir("td-legacybase-home");
+    let registry = seed_registry(&dir);
+    let (surge, marker) = fake_surge(&dir);
+    let output = Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args(teardown_args(&registry, &surge, &[]))
+        .current_dir(&dir)
+        .env("HOME", &home)
+        .env("SURGE_TOKEN", SENTINEL)
+        .env("OPENFOX_SURGE_BASE_DOMAIN", "other.example.org")
+        .env_remove("GITHUB_TOKEN")
+        .output()
+        .expect("openfox binary runs");
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let marked = fs::read_to_string(&marker).expect("marker written");
+    let lines: Vec<&str> = marked.lines().collect();
+    assert_eq!(
+        lines,
+        vec![DOMAIN, "teardown", "token-present"],
+        "persisted legacy domain used, env base ignored: {marked}"
+    );
+    let after = fs::read_to_string(&registry).expect("registry readable");
+    assert!(after.contains("\"cleaned\""), "record cleaned: {after}");
     assert_no_panic(&output);
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&home);

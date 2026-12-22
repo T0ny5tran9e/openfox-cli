@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use openfox_deploy::{
-    DeployError, DeployProvider, DeploymentStatus, FileStore, PublishRequest, RegistryStore,
-    SurgeProvider, domain_for, mint_label_hex,
+    DeployError, DeployProvider, DeploymentRecord, DeploymentStatus, FileStore, PublishRequest,
+    RegistryStore, SurgeProvider, domain_for, mint_label_hex, repository_slug,
 };
 
 const FAKE_TOKEN: &str = "fake-token-value-for-fake-surge-0123456789";
@@ -88,6 +88,7 @@ fn request(path: PathBuf, pr_number: u64) -> PublishRequest {
     PublishRequest {
         artifact_path: path,
         repository_id: 4242,
+        repository_name: "openfox-cli".to_owned(),
         pr_number,
         review_id: "review_test_1".to_owned(),
         head_sha: "a".repeat(40),
@@ -98,8 +99,9 @@ fn request(path: PathBuf, pr_number: u64) -> PublishRequest {
 fn provider(dir: &Path, mode: FakeMode) -> (SurgeProvider<FileStore>, PathBuf, PathBuf) {
     let (exe, marker) = fake_surge(dir, mode);
     let registry = dir.join("registry.json");
-    let provider =
-        SurgeProvider::new(FileStore::new(registry), exe.clone()).with_token_override(FAKE_TOKEN);
+    let provider = SurgeProvider::new(FileStore::new(registry), exe.clone())
+        .with_token_override(FAKE_TOKEN)
+        .with_base_domain("previews.example.com");
     (provider, exe, marker)
 }
 
@@ -137,8 +139,22 @@ async fn qa_happy_mocked_surge_lifecycle_publish_registry_teardown_reteardown() 
     );
     assert_eq!(
         record.domain,
-        domain_for(42, &record.deployment_id),
-        "domain is pr-<n>-<label>.surge.sh"
+        domain_for(
+            42,
+            "openfox-cli",
+            4242,
+            &record.deployment_id,
+            "previews.example.com",
+        )
+        .expect("domain grammar"),
+        "domain is pr-<n>-<deployment_id>-<slug>.<base>"
+    );
+    assert_eq!(
+        record.domain,
+        format!(
+            "pr-42-{}-openfox-cli.previews.example.com",
+            record.deployment_id
+        )
     );
 
     let (records, _) = provider.store().load().await.expect("load registry");
@@ -254,7 +270,13 @@ async fn dry_run_mutates_nothing_and_prints_no_token() {
         "domain shape: {}",
         plan.domain
     );
-    assert!(plan.domain.ends_with(".surge.sh"));
+    assert_eq!(
+        plan.domain,
+        format!(
+            "pr-7-{}-openfox-cli.previews.example.com",
+            plan.deployment_id
+        )
+    );
     assert!(is_hex32(&plan.deployment_id));
     let shown = plan.to_string();
     assert!(shown.contains(&plan.domain));
@@ -301,7 +323,134 @@ async fn mint_format_and_uniqueness() {
         assert!(is_hex32(&label), "32 lowercase hex: {label}");
         assert!(seen.insert(label), "labels are unique");
     }
-    assert_eq!(domain_for(42, "abc"), "pr-42-abc.surge.sh");
+    let valid_id = "0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        domain_for(42, "openfox-cli", 4242, valid_id, "previews.example.com")
+            .expect("valid domain"),
+        "pr-42-0123456789abcdef0123456789abcdef-openfox-cli.previews.example.com"
+    );
+    for invalid_id in [
+        "abc".to_owned(),
+        "A".repeat(32),
+        "g".repeat(32),
+        "a".repeat(33),
+        String::new(),
+    ] {
+        let err = domain_for(42, "openfox-cli", 4242, &invalid_id, "previews.example.com")
+            .expect_err("invalid deployment_id refused");
+        assert!(
+            matches!(err, DeployError::InvalidInput(_)),
+            "{invalid_id:?}: {err:?}"
+        );
+        assert_eq!(err.exit_code(), 2, "{invalid_id:?}: {err}");
+    }
+    for (pr_number, repository_id) in [(0, 4242), (42, 0)] {
+        let err = domain_for(
+            pr_number,
+            "openfox-cli",
+            repository_id,
+            valid_id,
+            "previews.example.com",
+        )
+        .expect_err("zero ids refused");
+        assert!(matches!(err, DeployError::InvalidInput(_)), "{err:?}");
+    }
+}
+
+#[test]
+fn repository_slug_normalizes_and_rejects() {
+    assert_eq!(
+        repository_slug("My_Repo.Name").expect("slug"),
+        "my-repo-name"
+    );
+    assert_eq!(repository_slug("my---repo").expect("slug"), "my-repo");
+    assert_eq!(repository_slug("-my-repo-").expect("slug"), "my-repo");
+    assert_eq!(
+        repository_slug("OpenFox.CLI_x").expect("slug"),
+        "openfox-cli-x"
+    );
+    for raw in ["", "___", "---", "...", "my-répo", "café"] {
+        let err = repository_slug(raw).expect_err("invalid slug refused");
+        assert!(
+            matches!(err, DeployError::InvalidInput(_)),
+            "{raw:?}: {err:?}"
+        );
+        assert_eq!(err.exit_code(), 2, "{raw:?}: {err}");
+    }
+}
+
+#[test]
+fn long_repository_slug_is_shortened_with_repository_id_suffix() {
+    let valid_id = "0123456789abcdef0123456789abcdef";
+    let domain = domain_for(42, &"a".repeat(100), 4242, valid_id, "previews.example.com")
+        .expect("shortened domain");
+    let label = domain.split('.').next().expect("label");
+    assert!(
+        label.ends_with("-r4242"),
+        "repository_id suffix kept: {label}"
+    );
+    assert!(label.len() <= 63, "label within 63 chars: {label}");
+    assert!(domain.ends_with("-r4242.previews.example.com"), "{domain}");
+    assert!(
+        domain.starts_with(&format!("pr-42-{valid_id}-")),
+        "{domain}"
+    );
+}
+
+#[test]
+fn slug_budget_boundaries_and_shortening_edges() {
+    let valid_id = "0123456789abcdef0123456789abcdef";
+    // PR 42 budget is 24: exactly-at-budget slug is kept unshortened.
+    let exact = domain_for(42, &"a".repeat(24), 4242, valid_id, "previews.example.com")
+        .expect("exact-budget slug");
+    assert_eq!(
+        exact,
+        format!("pr-42-{valid_id}-{}.previews.example.com", "a".repeat(24))
+    );
+    assert_eq!(exact.split('.').next().expect("label").len(), 63);
+    // Budget+1 triggers shortening: 18-char prefix + "-r4242" = 24.
+    let over = domain_for(42, &"a".repeat(25), 4242, valid_id, "previews.example.com")
+        .expect("over-budget slug");
+    assert_eq!(
+        over,
+        format!(
+            "pr-42-{valid_id}-{}-r4242.previews.example.com",
+            "a".repeat(18)
+        )
+    );
+    // A hyphen exactly at the cut is trimmed before the suffix.
+    let hyphen_cut = format!("{}-{}", "a".repeat(17), "b".repeat(20));
+    let trimmed = domain_for(42, &hyphen_cut, 4242, valid_id, "previews.example.com")
+        .expect("hyphen-cut slug");
+    assert!(
+        trimmed.contains(&format!("{}-r4242.", "a".repeat(17))),
+        "{trimmed}"
+    );
+    assert!(!trimmed.contains("--r4242"), "{trimmed}");
+    // Suffix alone cannot fit when pr digits + repo id digits exhaust budget.
+    let err = domain_for(
+        u64::MAX,
+        &"a".repeat(30),
+        u64::MAX,
+        valid_id,
+        "previews.example.com",
+    )
+    .expect_err("impossible budget refused");
+    assert!(matches!(err, DeployError::InvalidInput(_)), "{err:?}");
+    assert_eq!(err.exit_code(), 2);
+    // A validator-legal 253-char base still overflows with the generated label.
+    let long_base = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(61)
+    );
+    assert_eq!(long_base.len(), 253);
+    let err = domain_for(42, "openfox-cli", 4242, valid_id, &long_base)
+        .expect_err("overlong hostname refused");
+    assert!(matches!(err, DeployError::InvalidInput(_)), "{err:?}");
+    assert_eq!(err.exit_code(), 2);
 }
 
 #[tokio::test]
@@ -337,7 +486,8 @@ async fn require_token_missing_refuses_before_spawn() {
     let provider = SurgeProvider::new(FileStore::new(dir.path().join("registry.json")), exe)
         // Empty override resolves to no token regardless of the ambient env.
         .with_token_override("")
-        .with_require_token(true);
+        .with_require_token(true)
+        .with_base_domain("previews.example.com");
     let err = provider
         .publish(&request(artifact(dir.path()), 42))
         .await
@@ -392,5 +542,155 @@ async fn reconcile_tears_down_only_closed_prs_and_is_idempotent() {
         text.matches("[teardown]").count(),
         1,
         "torn down once: {text}"
+    );
+}
+
+#[tokio::test]
+async fn missing_base_domain_fails_before_spawn_and_registry_write() {
+    let dir = TempDir::new();
+    let (exe, marker) = fake_surge(dir.path(), FakeMode::Ok);
+    let registry = dir.path().join("registry.json");
+    let provider =
+        SurgeProvider::new(FileStore::new(registry), exe).with_token_override(FAKE_TOKEN);
+    let req = request(artifact(dir.path()), 42);
+
+    let err = provider
+        .publish(&req)
+        .await
+        .expect_err("unconfigured base refused");
+    assert!(matches!(err, DeployError::InvalidInput(_)), "{err:?}");
+    assert!(
+        err.to_string().contains("OPENFOX_SURGE_BASE_DOMAIN"),
+        "{err}"
+    );
+    assert_eq!(err.exit_code(), 2);
+    let dry_err = provider
+        .dry_run(&req)
+        .expect_err("unconfigured base dry-run refused");
+    assert!(
+        matches!(dry_err, DeployError::InvalidInput(_)),
+        "{dry_err:?}"
+    );
+    assert!(!marker.exists(), "surge never spawned");
+    let (records, _) = provider.store().load().await.expect("load registry");
+    assert!(records.is_empty(), "no registry record written");
+}
+
+#[tokio::test]
+async fn invalid_base_domain_fails_before_spawn_and_registry_write() {
+    let dir = TempDir::new();
+    let (provider, _exe, marker) = provider(dir.path(), FakeMode::Ok);
+    let provider = provider.with_base_domain("https://previews.example.com");
+    let req = request(artifact(dir.path()), 42);
+
+    let err = provider
+        .publish(&req)
+        .await
+        .expect_err("invalid base refused");
+    assert!(matches!(err, DeployError::InvalidInput(_)), "{err:?}");
+    assert!(
+        err.to_string().contains("OPENFOX_SURGE_BASE_DOMAIN"),
+        "{err}"
+    );
+    assert_eq!(err.exit_code(), 2);
+    let dry_err = provider
+        .dry_run(&req)
+        .expect_err("invalid base dry-run refused");
+    assert!(
+        matches!(dry_err, DeployError::InvalidInput(_)),
+        "{dry_err:?}"
+    );
+    assert!(!marker.exists(), "surge never spawned");
+    let (records, _) = provider.store().load().await.expect("load registry");
+    assert!(records.is_empty(), "no registry record written");
+}
+
+#[tokio::test]
+async fn invalid_repository_name_fails_before_spawn_and_registry_write() {
+    let dir = TempDir::new();
+    let (provider, _exe, marker) = provider(dir.path(), FakeMode::Ok);
+    let mut req = request(artifact(dir.path()), 42);
+    req.repository_name = "___".to_owned();
+
+    let err = provider
+        .publish(&req)
+        .await
+        .expect_err("invalid repository slug refused");
+    assert!(matches!(err, DeployError::InvalidInput(_)), "{err:?}");
+    assert_eq!(err.exit_code(), 2);
+    let dry_err = provider
+        .dry_run(&req)
+        .expect_err("invalid repo dry-run refused");
+    assert!(
+        matches!(dry_err, DeployError::InvalidInput(_)),
+        "{dry_err:?}"
+    );
+    assert!(!marker.exists(), "surge never spawned");
+    let (records, _) = provider.store().load().await.expect("load registry");
+    assert!(records.is_empty(), "no registry record written");
+}
+
+#[tokio::test]
+async fn legacy_record_teardown_and_reconcile_use_stored_domain() {
+    let dir = TempDir::new();
+    let (provider, _exe, marker) = provider(dir.path(), FakeMode::Ok);
+    let legacy_id = "c".repeat(32);
+    let legacy = DeploymentRecord {
+        repository_id: 4242,
+        pr_number: 99,
+        review_id: "review_legacy".to_owned(),
+        head_sha: "b".repeat(40),
+        domain: format!("pr-99-{legacy_id}.surge.sh"),
+        deployment_id: legacy_id.clone(),
+        status: DeploymentStatus::Active,
+        created_at: NOW1.to_owned(),
+        updated_at: NOW1.to_owned(),
+    };
+    let reconcile_id = "d".repeat(32);
+    let reconcile_record = DeploymentRecord {
+        repository_id: 4242,
+        pr_number: 100,
+        review_id: "review_legacy_2".to_owned(),
+        head_sha: "b".repeat(40),
+        domain: format!("pr-100-{reconcile_id}.surge.sh"),
+        deployment_id: reconcile_id.clone(),
+        status: DeploymentStatus::Active,
+        created_at: NOW1.to_owned(),
+        updated_at: NOW1.to_owned(),
+    };
+    provider
+        .store()
+        .put(&[legacy.clone(), reconcile_record.clone()], None)
+        .await
+        .expect("seed legacy registry");
+
+    provider
+        .teardown(&legacy.identity(), NOW2)
+        .await
+        .expect("legacy teardown by stored domain");
+    let text = marker_text(&marker);
+    assert!(
+        text.contains(&format!("[{}][teardown]", legacy.domain)),
+        "stored legacy domain spawned despite custom base: {text}"
+    );
+
+    let report = provider
+        .reconcile(&[(4242, 100)], NOW2)
+        .await
+        .expect("legacy reconcile");
+    assert_eq!(report.torn_down, vec![reconcile_record.domain.clone()]);
+    assert!(report.failed.is_empty());
+    let text = marker_text(&marker);
+    assert!(
+        text.contains(&format!("[{}][teardown]", reconcile_record.domain)),
+        "reconcile spawned stored legacy domain: {text}"
+    );
+
+    let (records, _) = provider.store().load().await.expect("load registry");
+    assert!(
+        records
+            .iter()
+            .all(|r| r.status == DeploymentStatus::Cleaned),
+        "{records:?}"
     );
 }

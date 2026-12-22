@@ -57,7 +57,9 @@ pub struct DeploymentRecord {
     pub review_id: String,
     /// Head SHA the review was generated for.
     pub head_sha: String,
-    /// Exact Surge domain (`pr-<n>-<32-hex-label>.surge.sh`).
+    /// Exact Surge domain (`pr-<n>-<32-hex-label>-<repo-slug>.<base>`).
+    /// Opaque at rest: legacy records keep their stored domain and
+    /// teardown/reconcile use it verbatim, never a reconstruction.
     pub domain: String,
     /// Deployment identity: the random hex label minted at publish.
     pub deployment_id: String,

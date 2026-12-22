@@ -20,6 +20,10 @@ use crate::{
 /// Environment variable carrying the Surge token to the child process.
 pub const SURGE_TOKEN_ENV_VAR: &str = "SURGE_TOKEN";
 
+/// Environment variable naming the configured Surge base domain for
+/// registry-tracked deployments (no default domain exists).
+pub const SURGE_BASE_DOMAIN_ENV_VAR: &str = "OPENFOX_SURGE_BASE_DOMAIN";
+
 /// [`DeployProvider`] backed by the Surge CLI and a [`RegistryStore`].
 pub struct SurgeProvider<S> {
     store: S,
@@ -27,6 +31,7 @@ pub struct SurgeProvider<S> {
     working_dir: Option<PathBuf>,
     require_token: bool,
     token_override: Option<String>,
+    base_domain: Option<String>,
 }
 
 impl<S: RegistryStore + Sync> SurgeProvider<S> {
@@ -39,6 +44,7 @@ impl<S: RegistryStore + Sync> SurgeProvider<S> {
             working_dir: None,
             require_token: false,
             token_override: None,
+            base_domain: None,
         }
     }
 
@@ -64,6 +70,24 @@ impl<S: RegistryStore + Sync> SurgeProvider<S> {
     pub fn with_token_override(mut self, token: impl Into<String>) -> Self {
         self.token_override = Some(token.into());
         self
+    }
+
+    /// Configure the Surge base domain for registry-tracked deployments
+    /// (the value of `OPENFOX_SURGE_BASE_DOMAIN`). It is validated when
+    /// a publish/dry-run computes its domain, before any spawn or
+    /// registry write; there is no default base domain.
+    pub fn with_base_domain(mut self, base_domain: impl Into<String>) -> Self {
+        self.base_domain = Some(base_domain.into());
+        self
+    }
+
+    fn configured_base_domain(&self) -> Result<String, DeployError> {
+        match &self.base_domain {
+            Some(raw) => crate::host::validate_base_domain(raw),
+            None => Err(DeployError::InvalidInput(format!(
+                "{SURGE_BASE_DOMAIN_ENV_VAR} is not configured: set a bare base domain such as previews.example.com"
+            ))),
+        }
     }
 
     /// The registry store backing this provider.
@@ -136,8 +160,15 @@ impl<S: RegistryStore + Sync> SurgeProvider<S> {
 impl<S: RegistryStore + Sync> DeployProvider for SurgeProvider<S> {
     async fn publish(&self, request: &PublishRequest) -> Result<DeploymentRecord, DeployError> {
         validate_publish_request(request)?;
+        let base = self.configured_base_domain()?;
         let label = mint_label_hex()?;
-        let domain = domain_for(request.pr_number, &label);
+        let domain = domain_for(
+            request.pr_number,
+            &request.repository_name,
+            request.repository_id,
+            &label,
+            &base,
+        )?;
         let record = DeploymentRecord {
             repository_id: request.repository_id,
             pr_number: request.pr_number,
@@ -260,9 +291,16 @@ impl<S: RegistryStore + Sync> DeployProvider for SurgeProvider<S> {
 
     fn dry_run(&self, request: &PublishRequest) -> Result<PublishPlan, DeployError> {
         validate_publish_request(request)?;
+        let base = self.configured_base_domain()?;
         let label = mint_label_hex()?;
         Ok(PublishPlan {
-            domain: domain_for(request.pr_number, &label),
+            domain: domain_for(
+                request.pr_number,
+                &request.repository_name,
+                request.repository_id,
+                &label,
+                &base,
+            )?,
             deployment_id: label,
             artifact_path: request.artifact_path.clone(),
             repository_id: request.repository_id,

@@ -26,43 +26,50 @@ use crate::error::{DeployError, redact};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Validate and normalize an explicit publish domain: a bare host name
-/// such as `my-review.surge.sh` (no scheme, path, userinfo, or port),
-/// lowercased. A malformed domain is invalid input (CLI exit 2), raised
-/// before any rendering, storing, or subprocess work by the callers.
-pub fn validate_host_domain(domain: &str) -> Result<String, DeployError> {
-    let normalized = domain.trim().to_ascii_lowercase();
-    let reject = |why: &str| {
-        DeployError::InvalidInput(format!(
-            "--host-html expects a bare domain like my-review.surge.sh ({why}): '{domain}'"
-        ))
-    };
+/// Shared bare-host validation core. On error returns the reason; the
+/// public wrappers format it with their own context prefix. When
+/// `strip_trailing_dot` is set, exactly one trailing dot is removed
+/// before validation (FQDN root dot for configured base domains).
+fn validate_bare_host(
+    raw: &str,
+    strip_trailing_dot: bool,
+    no_dot_reason: &'static str,
+) -> Result<String, &'static str> {
+    let mut normalized = raw.trim().to_ascii_lowercase();
+    if strip_trailing_dot && let Some(stripped) = normalized.strip_suffix('.') {
+        normalized = stripped.to_owned();
+    }
     if normalized.is_empty() {
-        return Err(reject("domain is empty"));
+        return Err("domain is empty");
     }
     if normalized.contains("://")
         || normalized.contains('/')
         || normalized.contains('\\')
         || normalized.contains('@')
         || normalized.contains(':')
-        || normalized.chars().any(char::is_whitespace)
+        || normalized.contains('*')
+        || normalized
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err(reject(
-            "pass only the host name, without scheme, path, or port",
-        ));
+        return Err("pass only the host name, without scheme, path, port, userinfo, or wildcard");
     }
     if !normalized
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
     {
-        return Err(reject(
-            "domain may only contain letters, digits, '.', and '-'",
-        ));
+        return Err("domain may only contain letters, digits, '.', and '-'");
     }
     if !normalized.contains('.') {
-        return Err(reject("domain must contain a dot, e.g. my-review.surge.sh"));
+        return Err(no_dot_reason);
+    }
+    if normalized.len() > 253 {
+        return Err("domain exceeds 253 characters");
     }
     for label in normalized.split('.') {
+        if label.len() > 63 {
+            return Err("each label must be at most 63 characters");
+        }
         let valid_label = !label.is_empty()
             && label
                 .chars()
@@ -73,12 +80,43 @@ pub fn validate_host_domain(domain: &str) -> Result<String, DeployError> {
                 .last()
                 .is_some_and(|c| c.is_ascii_alphanumeric());
         if !valid_label {
-            return Err(reject(
-                "each dot-separated label must start and end with a letter or digit",
-            ));
+            return Err("each dot-separated label must start and end with a letter or digit");
         }
     }
     Ok(normalized)
+}
+
+/// Validate and normalize an explicit publish domain: a bare host name
+/// such as `my-review.surge.sh` (no scheme, path, userinfo, or port),
+/// lowercased. A malformed domain is invalid input (CLI exit 2), raised
+/// before any rendering, storing, or subprocess work by the callers.
+pub fn validate_host_domain(domain: &str) -> Result<String, DeployError> {
+    validate_bare_host(
+        domain,
+        false,
+        "domain must contain a dot, e.g. my-review.surge.sh",
+    )
+    .map_err(|why| {
+        DeployError::InvalidInput(format!(
+            "--host-html expects a bare domain like my-review.surge.sh ({why}): '{domain}'"
+        ))
+    })
+}
+
+/// Validate and normalize a configured Surge base domain
+/// (`OPENFOX_SURGE_BASE_DOMAIN`): trim, lowercase, strip one trailing
+/// dot, then the same bare-host rules as [`validate_host_domain`]
+/// (no scheme/path/port/userinfo/wildcard/whitespace/control, only
+/// `[a-z0-9.-]`, must contain a dot, non-empty labels starting and
+/// ending alphanumeric, labels at most 63 chars, total at most 253).
+/// Errors name `OPENFOX_SURGE_BASE_DOMAIN`.
+pub fn validate_base_domain(raw: &str) -> Result<String, DeployError> {
+    validate_bare_host(raw, true, "domain must contain a dot, e.g. previews.example.com")
+        .map_err(|why| {
+            DeployError::InvalidInput(format!(
+                "OPENFOX_SURGE_BASE_DOMAIN expects a bare domain like previews.example.com ({why}): '{raw}'"
+            ))
+        })
 }
 
 /// The surge invocations to try, in order, as `(program, args)`: the
@@ -187,7 +225,7 @@ pub fn publish_html_file(html_path: &Path, domain: &str) -> Result<String, Deplo
 
 #[cfg(test)]
 mod tests {
-    use super::{publish_html_file, surge_attempts, validate_host_domain};
+    use super::{publish_html_file, surge_attempts, validate_base_domain, validate_host_domain};
     use crate::error::DeployError;
     use std::path::Path;
 
@@ -226,6 +264,49 @@ mod tests {
             );
             assert_eq!(err.exit_code(), 2, "{domain:?}: {err}");
         }
+    }
+
+    #[test]
+    fn base_domains_strip_one_trailing_dot_and_name_env_var_on_error() {
+        assert_eq!(
+            validate_base_domain("  Previews.Example.COM. ").expect("valid"),
+            "previews.example.com"
+        );
+        for domain in [
+            "",
+            ".",
+            "previews.example.com..",
+            "https://previews.example.com",
+            "previews.example.com/x",
+            "user@previews.example.com",
+            "previews.example.com:443",
+            "*.example.com",
+            "nodot",
+            "-bad.example.com",
+            "a..example.com",
+            "pre views.example.com",
+            "under_score.example.com",
+            &format!("{}.example.com", "a".repeat(64)),
+        ] {
+            let domain: &str = domain;
+            let err = validate_base_domain(domain).expect_err(domain);
+            assert!(
+                matches!(err, DeployError::InvalidInput(_)),
+                "{domain:?}: {err:?}"
+            );
+            assert!(
+                err.to_string().contains("OPENFOX_SURGE_BASE_DOMAIN"),
+                "{domain:?}: {err}"
+            );
+        }
+        let too_long = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(63)
+        );
+        assert!(validate_base_domain(&too_long).is_err());
     }
 
     #[test]

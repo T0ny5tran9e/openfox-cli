@@ -45,6 +45,28 @@ pub(crate) fn github_client(base_url: &str) -> Result<GithubClient, CliError> {
     GithubClient::new(token, base_url).map_err(map_github)
 }
 
+/// Surge base domain for `deploy publish`, read from the
+/// `OPENFOX_SURGE_BASE_DOMAIN` env var (mirrors the `github_client`
+/// env pattern). Fail closed: a missing/empty/whitespace value is an
+/// argument error with NO default domain, and a malformed value is
+/// rejected by openfox-deploy's validator (invalid input, exit 2).
+/// Only publish resolves this; teardown/reconcile/host-html keep using
+/// persisted/explicit domains and never consult the env var.
+pub(crate) fn surge_base_domain() -> Result<String, CliError> {
+    let raw = std::env::var(openfox_deploy::SURGE_BASE_DOMAIN_ENV_VAR)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            CliError::InvalidArgs(format!(
+                "{} is not set: deploy publish requires a Surge base domain \
+                 (e.g. previews.example.com)",
+                openfox_deploy::SURGE_BASE_DOMAIN_ENV_VAR
+            ))
+        })?;
+    openfox_deploy::validate_base_domain(&raw).map_err(map_deploy)
+}
+
 /// Production registry store: contents API on the default branch,
 /// token from `GITHUB_TOKEN`. openfox-deploy's `from_env` pins branch
 /// `main`; reading the same env var here keeps `--registry-branch`
