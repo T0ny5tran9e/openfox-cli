@@ -4,10 +4,11 @@ import type { Page } from "playwright/test";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-// Cross-browser suite against the canonical template-v2 renderer: the
+// Cross-browser suite against the canonical stage-UI renderer: the
 // template asset renders into <main id="app"> from the single #run-data
-// JSON block (routes overview/segments/files/raw-diff/data as tabbed
-// sections), sets html[data-review-ready] when render completes, and
+// JSON block (routes overview/segments/files/raw-diff/data as run-nav
+// sections under the stage header), sets html[data-review-ready] when
+// render completes, and
 // exposes window.__openfoxRender for JSON swaps. Marks (segment/file)
 // are ephemeral in this template; key-change checks and per-line
 // comments persist in localStorage. The OpenFox feedback panel
@@ -29,7 +30,10 @@ interface OpenedFixture {
   readonly consoleErrors: readonly string[];
 }
 
-async function openFixture(page: Page): Promise<OpenedFixture> {
+async function openFixture(
+  page: Page,
+  url: string = fixtureUrl,
+): Promise<OpenedFixture> {
   const externalRequests: string[] = [];
   const consoleErrors: string[] = [];
   page.on("console", (message) => {
@@ -55,7 +59,7 @@ async function openFixture(page: Page): Promise<OpenedFixture> {
       await route.abort();
     }
   });
-  await page.goto(fixtureUrl);
+  await page.goto(url);
   await expect(page.locator("html")).toHaveAttribute(
     "data-review-ready",
     "true",
@@ -96,30 +100,35 @@ test("loads as one offline file with segments, findings, and diff", async ({
   );
   expect(shimReview).toMatchObject({ review_id: "review_browser1" });
 
-  // Template chrome: tabs nav (overview, 2 segments, files, raw diff,
-  // data), run meta, status bar.
-  await expect(page.locator("nav#tabs .tab")).toHaveCount(6);
-  await expect(
-    page.locator('nav#tabs .tab[href="#overview"] .tab-count'),
-  ).toHaveText("2");
-  await expect(
-    page.locator('nav#tabs .tab[href="#files"] .tab-count'),
-  ).toHaveText("3");
-  await expect(page.locator("#runmeta")).toContainText("project");
-  await expect(page.locator("#runmeta")).toContainText("3 files");
-  await expect(page.locator("#runmeta")).toContainText("review_browser1");
-  await expect(page.locator("#sb-left")).toHaveText("NORMAL");
+  // Stage chrome: brand header with the openfox logo + theme toggle,
+  // run-nav pills (Chapters 2 / Files changed 3), run id block.
+  await expect(page.locator("header #ofx-logo")).toBeVisible();
+  await expect(page.locator("header:has(#ofx-logo)")).toContainText("OpenFox");
+  await expect(page.locator("#theme-toggle")).toBeVisible();
+  await expect(page.locator('#overview [data-nav="overview"]')).toContainText(
+    "Chapters",
+  );
+  await expect(page.locator('#overview [data-nav="overview"]')).toContainText(
+    "2",
+  );
+  await expect(page.locator('#overview [data-nav="files"]')).toContainText(
+    "Files changed",
+  );
+  await expect(page.locator('#overview [data-nav="files"]')).toContainText(
+    "3",
+  );
+  await expect(page.locator("#overview")).toContainText("review_browser1");
 
   // Overview route is the default visible section.
   await expect(page.locator("#overview")).toBeVisible();
   const prologue = page.locator("#ofx-prologue-card");
-  await expect(prologue).toContainText("why this change?");
+  await expect(prologue).toContainText("Why this change?");
   await expect(prologue).toContainText(
     "single entry point for state transitions",
   );
-  await expect(prologue).toContainText("root cause");
+  await expect(prologue).toContainText("Root cause");
   await expect(prologue).toContainText("bypassing validation");
-  await expect(prologue).toContainText("what it does");
+  await expect(prologue).toContainText("What it does");
   await expect(prologue).toContainText("What changed and why");
   await expect(prologue).toContainText("medium");
   await expect(prologue).toContainText("Two call sites updated");
@@ -248,13 +257,13 @@ test("Reviewer checklist card highlights its diff rows and its checkbox checks",
   await expect(highlighted.first()).toContainText("new_code();");
 });
 
-test("segment row and tabs jump to their sections", async ({ page }) => {
+test("segment row and run nav jump to their sections", async ({ page }) => {
   await openFixture(page);
-  await page.locator('.tab[href="#segment-2"]').click();
+  await page.locator(".chlist .chrow").nth(1).click();
   await expect(page.locator("#segment-2")).toBeVisible();
   expect(new URL(page.url()).hash).toBe("#segment-2");
 
-  await page.locator('.tab[href="#files"]').click();
+  await page.locator('#segment-2 [data-nav="files"]').click();
   await expect(page.locator("#files")).toBeVisible();
   expect(new URL(page.url()).hash).toBe("#files");
 });
@@ -554,7 +563,7 @@ test("JSON swap re-renders the new data without a reload", async ({ page }) => {
     Reflect.get(window, "__swapMarker"),
   );
   expect(marker).toBe("alive");
-  await expect(page.locator("#theme-toggle")).toHaveCount(0);
+  await expect(page.locator("#theme-toggle")).toHaveCount(1);
 });
 
 test("empty patches surface a no-diff banner instead of blank code", async ({
@@ -587,4 +596,42 @@ test("empty patches surface a no-diff banner instead of blank code", async ({
   await expect(page.locator(".nodiff-banner")).toContainText(
     "No diff embedded",
   );
+});
+
+test("theme v1 fixture loads offline with TUI chrome", async ({ page }) => {
+  const v1Url: string = pathToFileURL(
+    join(process.cwd(), "target/browser-fixtures/review-v1.html"),
+  ).href;
+  const { externalRequests, consoleErrors } = await openFixture(page, v1Url);
+  await expect(page.locator("nav#tabs .tab")).toHaveCount(6);
+  await expect(page.locator("#sb-left")).toHaveText("NORMAL");
+  await expect(page.locator("#overview")).toBeVisible();
+  const bg0: unknown = await page.evaluate(() =>
+    getComputedStyle(document.documentElement)
+      .getPropertyValue("--bg0")
+      .trim(),
+  );
+  expect(bg0).toContain("08090b");
+  expect(externalRequests).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test("theme v2 fixture loads offline with stage chrome and stage palette", async ({
+  page,
+}) => {
+  const v2Url: string = pathToFileURL(
+    join(process.cwd(), "target/browser-fixtures/review-v2.html"),
+  ).href;
+  const { externalRequests, consoleErrors } = await openFixture(page, v2Url);
+  await expect(page.locator("header #ofx-logo")).toBeVisible();
+  await expect(page.locator('#overview [data-nav="overview"]')).toBeVisible();
+  const primary: unknown = await page.evaluate(() =>
+    getComputedStyle(document.documentElement)
+      .getPropertyValue("--primary")
+      .trim(),
+  );
+  expect(primary).toContain(".13 145");
+  expect(primary).not.toContain(".2 142");
+  expect(externalRequests).toEqual([]);
+  expect(consoleErrors).toEqual([]);
 });

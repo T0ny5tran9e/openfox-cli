@@ -32,6 +32,47 @@ pub(crate) fn project_config_path(repo: &Path) -> PathBuf {
     repo.join(".openfox").join("config.toml")
 }
 
+/// HTML theme version from `<repo>/.openfox/config.toml` `[theme]`
+/// `version`. A missing file, section, or key defaults to v3;
+/// malformed TOML or an unknown version is an exit-2 error.
+pub(crate) fn theme_version(repo: &Path) -> Result<openfox_render::ThemeVersion, CliError> {
+    let path = project_config_path(repo);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(openfox_render::ThemeVersion::default());
+        }
+        Err(err) => {
+            return Err(CliError::InvalidArgs(format!(
+                "theme config: cannot read {}: {err}",
+                path.display()
+            )));
+        }
+    };
+    theme_version_from_toml(&text)
+}
+
+fn theme_version_from_toml(text: &str) -> Result<openfox_render::ThemeVersion, CliError> {
+    #[derive(serde::Deserialize, Default)]
+    struct ThemeFile {
+        theme: Option<ThemeSection>,
+    }
+    #[derive(serde::Deserialize)]
+    struct ThemeSection {
+        version: Option<String>,
+    }
+    let parsed: ThemeFile = toml::from_str(text)
+        .map_err(|err| CliError::InvalidArgs(format!("theme config: {err}")))?;
+    match parsed.theme.and_then(|section| section.version) {
+        None => Ok(openfox_render::ThemeVersion::default()),
+        Some(version) => openfox_render::ThemeVersion::parse(&version).ok_or_else(|| {
+            CliError::InvalidArgs(format!(
+                "theme config: unknown theme version '{version}': expected v1, v2, or v3"
+            ))
+        }),
+    }
+}
+
 /// Config resolution for commands that require a valid config
 /// (`review`): any error is exit 2 naming its field (§14.2).
 pub(crate) fn resolve_required_config(
@@ -173,4 +214,49 @@ pub(crate) fn build_provider(
         }
     };
     Ok(provider)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::theme_version_from_toml;
+    use openfox_render::ThemeVersion as TV;
+    use std::path::Path;
+
+    #[test]
+    fn theme_version_from_toml_defaults_and_parses() {
+        assert_eq!(theme_version_from_toml("").unwrap(), TV::V2);
+        assert_eq!(
+            theme_version_from_toml("[llm]\nprovider = \"opencode\"\n").unwrap(),
+            TV::V2
+        );
+        assert_eq!(
+            theme_version_from_toml("[theme]\nversion = \"v1\"\n").unwrap(),
+            TV::V1
+        );
+        assert_eq!(
+            theme_version_from_toml("[theme]\nversion = \"themev2\"\n").unwrap(),
+            TV::V2
+        );
+        assert!(theme_version_from_toml("[theme]\nversion = \"v9\"\n").is_err());
+        assert!(theme_version_from_toml("[theme\n").is_err());
+        assert_eq!(theme_version_from_toml("[theme]\n").unwrap(), TV::V2);
+        assert!(theme_version_from_toml("[theme]\nversion = \"\"\n").is_err());
+        assert!(theme_version_from_toml("[theme]\nversion = 2\n").is_err());
+    }
+
+    #[test]
+    fn theme_version_file_wrapper_defaults_and_errors() {
+        let missing = Path::new("/definitely/not/a/real/repo-openfox-theme-test");
+        assert_eq!(super::theme_version(missing).unwrap(), TV::V2);
+
+        let base = std::env::temp_dir().join(format!("openfox-theme-cfg-{}", std::process::id()));
+        let cfg = base.join(".openfox").join("config.toml");
+        std::fs::create_dir_all(&cfg).expect("config path as directory");
+        let err = super::theme_version(&base).expect_err("directory config must fail");
+        assert!(
+            matches!(err, crate::error::CliError::InvalidArgs(_)),
+            "{err:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

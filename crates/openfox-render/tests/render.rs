@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use openfox_diff::{ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind};
 use openfox_render::{
-    FileContents, RenderError, RenderViewerState, render, render_md, render_md_with_diff,
-    render_with_diff, render_with_diff_and_contents, validate_html_document,
+    FileContents, RenderError, RenderViewerState, ThemeVersion, render, render_md,
+    render_md_with_diff, render_with_diff, render_with_diff_and_contents, validate_html_document,
 };
 use openfox_schema::{
     Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FocusArea, FocusAreaSeverity,
@@ -235,9 +235,13 @@ fn ir_of(html: &str) -> Review {
     serde_json::from_value(run_data(html)["ir"].clone()).expect("ir decodes to Review")
 }
 
-fn assert_csp_hashes_match_emitted_bytes(html: &str) {
+fn assert_csp_hashes_match_emitted_bytes(
+    html: &str,
+    expected_styles: usize,
+    expect_font_src: bool,
+) {
     let styles = style_blocks(html);
-    assert_eq!(styles.len(), 2, "two template style blocks");
+    assert_eq!(styles.len(), expected_styles, "template style blocks");
     let scripts = executable_scripts(html);
     assert_eq!(scripts.len(), 4, "mermaid, renderer, shim, feedback");
     let csp = between(
@@ -265,6 +269,84 @@ fn assert_csp_hashes_match_emitted_bytes(html: &str) {
         "template inline style attributes allowed: {csp}"
     );
     assert!(csp.contains("img-src data:"), "favicon data URI: {csp}");
+    if expect_font_src {
+        assert!(
+            csp.contains("font-src data:"),
+            "embedded font subsets: {csp}"
+        );
+    } else {
+        assert!(!csp.contains("font-src"), "no embedded fonts: {csp}");
+    }
+}
+
+#[test]
+fn theme_version_parsing_and_default() {
+    assert_eq!(ThemeVersion::default(), ThemeVersion::V2);
+    for (input, expected) in [
+        ("v1", ThemeVersion::V1),
+        ("V2", ThemeVersion::V2),
+        (" themev3 ", ThemeVersion::V3),
+        ("THEMEV1", ThemeVersion::V1),
+        ("v3", ThemeVersion::V3),
+        ("V3", ThemeVersion::V3),
+        ("themev2", ThemeVersion::V2),
+        (" v1 ", ThemeVersion::V1),
+    ] {
+        assert_eq!(ThemeVersion::parse(input), Some(expected), "{input}");
+    }
+    for input in ["", " ", "v0", "v4", "stage", "v10", "1", "v1.0", "theme1"] {
+        assert_eq!(ThemeVersion::parse(input), None, "{input}");
+    }
+}
+
+#[test]
+fn themed_render_selects_template_asset() {
+    let review = fixture();
+    let v1 = render_with_diff_and_contents(&review, None, None, None, ThemeVersion::V1)
+        .expect("v1 renders");
+    assert!(v1.contains("id=\"tabs\""), "v1 keeps the TUI tabs nav");
+    assert!(v1.contains("id=\"sb-left\""), "v1 keeps the TUI status bar");
+    assert!(v1.contains("--bg0:#08090b"), "v1 keeps the old palette");
+    assert!(!v1.contains("oklch(58% .2 142)"), "v1 has no v3 palette");
+
+    let v2 = render_with_diff_and_contents(&review, None, None, None, ThemeVersion::V2)
+        .expect("v2 renders");
+    assert!(v2.contains("data-nav=\"overview\""), "v2 is the stage UI");
+    assert!(
+        !v2.contains("oklch(58% .2 142)"),
+        "v2 palette is the unmodified stage palette"
+    );
+
+    let v3 = render_with_diff_and_contents(&review, None, None, None, ThemeVersion::V3)
+        .expect("v3 renders");
+    assert!(v3.contains("data-nav=\"overview\""), "v3 keeps v2 markup");
+    assert!(
+        v3.contains("--primary:oklch(58% .2 142)"),
+        "v3 primary is retuned to the icon green"
+    );
+    assert!(
+        v3.contains("--surface-0:oklch(14.5% .02 262)"),
+        "v3 surfaces are retuned to the icon navy"
+    );
+    assert_ne!(v1, v2);
+    assert_ne!(v2, v3);
+    assert_ne!(v1, v3);
+    for html in [&v1, &v2, &v3] {
+        assert!(
+            validate_html_document(html).is_empty(),
+            "themed output must validate structurally"
+        );
+    }
+    assert_csp_hashes_match_emitted_bytes(&v1, 2, false);
+    assert_csp_hashes_match_emitted_bytes(&v2, 3, true);
+    assert_csp_hashes_match_emitted_bytes(&v3, 3, true);
+    let at = v2.find("\n</style>\n</head>").expect("v2 patch anchor");
+    assert!(
+        v3.starts_with(&v2[..at]) && v3.ends_with(&v2[at..]),
+        "v3 output is v2 with only the palette block inserted"
+    );
+
+    assert_eq!(render(&review).expect("default renders"), v2);
 }
 
 #[test]
@@ -272,28 +354,27 @@ fn shell_renders_template_chrome_noscript_and_matching_csp_hashes() {
     let review = fixture();
     let html = render(&review).expect("fixture renders");
 
-    assert!(html.starts_with("<!DOCTYPE html>\n<html lang=\"en\">"));
+    assert!(html.starts_with("<!DOCTYPE html>\n<html lang=\"en\" class=\"dark\">"));
     assert!(html.contains("<meta charset=\"utf-8\">"));
     assert!(
         html.contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
     );
     assert!(html.contains("<title>Review summary</title>"));
 
-    // Static template chrome: brand bar, tabs nav, run meta, app shell.
+    // Static template chrome: brand header with the openfox logo and theme
+    // toggle, help dialog, app shell. The run nav (Chapters / Files
+    // changed) is rendered per route by the template script.
     let body = body_markup(&html);
-    assert!(body.contains("brand-name"), "brand kept: {body}");
-    assert!(body.contains(">OPENFOX<"), "brand text: {body}");
-    assert!(body.contains("id=\"tabs\""), "tabs nav: {body}");
-    assert!(body.contains("id=\"runmeta\""), "run meta: {body}");
-    assert!(body.contains("id=\"sb-left\""), "status bar: {body}");
+    assert!(
+        body.contains("id=\"ofx-logo\""),
+        "openfox logo kept: {body}"
+    );
+    assert!(body.contains(">OpenFox<"), "brand text: {body}");
+    assert!(body.contains("id=\"theme-toggle\""), "theme toggle: {body}");
     assert!(body.contains("id=\"help-dialog\""), "help dialog: {body}");
     assert!(
         body.contains("<main id=\"app\"><div class=\"loading\">"),
         "app shell with loading state until JS renders: {body}"
-    );
-    assert!(
-        !body.contains("id=\"theme-toggle\""),
-        "template-v2 has no theme toggle: {body}"
     );
 
     // Noscript fallback: escaped plain-text title, segment list, outcome.
@@ -327,10 +408,10 @@ fn shell_renders_template_chrome_noscript_and_matching_csp_hashes() {
         );
     }
 
-    // Two style blocks; five script blocks (run-data JSON, mermaid —
+    // Three style blocks; five script blocks (run-data JSON, mermaid —
     // injected because the fixture prologue carries a diagram —
     // renderer, shim, feedback.js).
-    assert_eq!(html.matches("<style>").count(), 2);
+    assert_eq!(html.matches("<style>").count(), 3);
     assert_eq!(html.matches("<script").count(), 5);
     assert_eq!(html.matches("</script>").count(), 5);
 
@@ -376,7 +457,7 @@ fn shell_renders_template_chrome_noscript_and_matching_csp_hashes() {
     assert!(file["previousPath"].is_null());
     assert_eq!(ir_of(&html), review, "ir round-trips losslessly");
 
-    assert_csp_hashes_match_emitted_bytes(&html);
+    assert_csp_hashes_match_emitted_bytes(&html, 3, true);
 
     // Zero external references (attribute/tag scoped); the template
     // favicon is a data URI and stays.
@@ -606,7 +687,7 @@ fn render_with_diff_embeds_patch_and_rendered_html_in_run_data() {
         );
     }
 
-    assert_csp_hashes_match_emitted_bytes(&html);
+    assert_csp_hashes_match_emitted_bytes(&html, 3, true);
 }
 
 #[test]
@@ -696,8 +777,8 @@ fn degraded_quality_lives_in_run_data_ir_only() {
     };
     let html = render(&review).expect("renders");
     assert!(
-        html.starts_with("<!DOCTYPE html>\n<html lang=\"en\">"),
-        "template html tag carries no quality/theme attributes"
+        html.starts_with("<!DOCTYPE html>\n<html lang=\"en\" class=\"dark\">"),
+        "template html tag carries the fixed dark theme class, no quality attributes"
     );
     let value = run_data(&html);
     assert_eq!(value["ir"]["quality"]["status"], "degraded");
@@ -913,8 +994,14 @@ fn file_views_with_contents_reconstructs_intermediate() {
         },
     );
 
-    let html = render_with_diff_and_contents(&review, Some(&diff), Some(&contents), None)
-        .expect("renders with contents");
+    let html = render_with_diff_and_contents(
+        &review,
+        Some(&diff),
+        Some(&contents),
+        None,
+        ThemeVersion::V3,
+    )
+    .expect("renders with contents");
     let value = run_data(&html);
 
     // Per-segment filtering semantics: non-segment hunks
@@ -945,8 +1032,14 @@ fn viewer_state_passes_through_to_run_data() {
         key_change_ids: vec!["kc-1".to_owned()],
         file_paths: vec!["src/model.rs".to_owned()],
     };
-    let html = render_with_diff_and_contents(&fixture(), None, None, Some(&viewer_state))
-        .expect("renders with view state");
+    let html = render_with_diff_and_contents(
+        &fixture(),
+        None,
+        None,
+        Some(&viewer_state),
+        ThemeVersion::V3,
+    )
+    .expect("renders with view state");
     let value = run_data(&html);
     assert_eq!(
         value["viewerState"],
@@ -983,7 +1076,7 @@ fn mermaid_bundle_injected_with_csp_hash_only_when_diagram_present() {
     );
     assert_eq!(executable_scripts(&html).len(), 4);
     assert_eq!(script_src_hash_count(&html), 4, "4th hash covers mermaid");
-    assert_csp_hashes_match_emitted_bytes(&html);
+    assert_csp_hashes_match_emitted_bytes(&html, 3, true);
 
     let mut without = fixture();
     without.summary.prologue.diagram = None;
@@ -1002,7 +1095,7 @@ fn mermaid_bundle_injected_with_csp_hash_only_when_diagram_present() {
         .collect();
     let expected_csp = format!(
         "default-src 'none'; script-src {} {} {}; style-src 'unsafe-inline'; \
-         img-src data:; base-uri 'none'; form-action 'none'",
+         img-src data:; font-src data:; base-uri 'none'; form-action 'none'",
         hashes[0], hashes[1], hashes[2]
     );
     let csp = between(
@@ -1288,12 +1381,12 @@ fn highlighting_wraps_escaped_tokens_by_language() {
 fn feedback_panel_dark_css_is_in_rendered_template() {
     let html = render(&fixture()).expect("renders");
     assert!(
-        html.contains(".feedback-panel textarea{background:var(--bg1)"),
+        html.contains(".feedback-panel textarea{background:var(--background)"),
         "feedback textarea dark rule"
     );
     assert!(
-        html.contains(".feedback-panel{background:var(--bg2)"),
-        "feedback panel uses dark bg token"
+        html.contains(".feedback-panel{margin:16px 24px 24px;background:var(--card)"),
+        "feedback panel uses card surface token"
     );
     assert!(
         html.contains(".feedback-panel button{"),
@@ -1304,7 +1397,7 @@ fn feedback_panel_dark_css_is_in_rendered_template() {
         "feedback banner restyled"
     );
     assert!(
-        html.contains(".feedback-panel select{background:var(--bg1)"),
+        html.contains(".feedback-panel select{background:var(--background)"),
         "feedback select dark rule"
     );
     // Token highlight palette is emitted with the template CSS.
@@ -1379,7 +1472,7 @@ fn structural_validation_flags_tampered_rendered_documents() {
 fn rendered_document_has_no_new_html_conform_findings() {
     let allowlisted = |rule_id: &str, message: &str| match rule_id {
         "parser.html5" => message == "a control character in the input stream",
-        "schema.html5" => message == "missing required content at 604:5",
+        "schema.html5" => message == "missing required content at 429:186",
         "csp.meta-enforcement" => {
             message.starts_with("Inline content is governed by a Content Security Policy")
         }

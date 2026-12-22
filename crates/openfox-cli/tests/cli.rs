@@ -901,3 +901,117 @@ fn review_with_output_writes_sibling_diff_sidecar() {
     let _ = fs::remove_dir_all(&fake_dir);
     let _ = fs::remove_dir_all(&home);
 }
+
+fn theme_project(name: &str, config_toml: Option<&str>) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("openfox-cli-theme-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join(".openfox")).expect("theme project dir");
+    if let Some(text) = config_toml {
+        fs::write(dir.join(".openfox").join("config.toml"), text).expect("theme config");
+    }
+    dir
+}
+
+#[test]
+fn render_theme_v1_from_project_config() {
+    let proj = theme_project("v1", Some("[theme]\nversion = \"v1\"\n"));
+    let rendered = temp_output("theme-v1.html");
+    let output = run(&[
+        "render",
+        "--input",
+        valid_review_fixture().to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+        "--project",
+        proj.to_str().expect("utf8 dir"),
+        "--json",
+    ]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let html = fs::read_to_string(&rendered).expect("rendered file exists");
+    assert!(html.contains("id=\"tabs\""), "v1 TUI chrome from config");
+    assert!(
+        !html.contains("oklch(58% .2 142)"),
+        "v1 output has no v3 palette"
+    );
+    let _ = fs::remove_file(&rendered);
+    let _ = fs::remove_dir_all(&proj);
+}
+
+#[test]
+fn render_theme_invalid_exits_two_and_writes_nothing() {
+    let proj = theme_project("bogus", Some("[theme]\nversion = \"v9\"\n"));
+    let rendered = temp_output("theme-bogus.html");
+    let output = run(&[
+        "render",
+        "--input",
+        valid_review_fixture().to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+        "--project",
+        proj.to_str().expect("utf8 dir"),
+        "--json",
+    ]);
+    assert_eq!(code(&output), 2, "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("unknown theme version 'v9'"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert!(!rendered.exists(), "invalid theme must write no file");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&proj);
+}
+
+#[test]
+fn render_theme_md_bypasses_invalid_config() {
+    let proj = theme_project("md-bogus", Some("[theme]\nversion = \"v9\"\n"));
+    let rendered = temp_output("theme-md.md");
+    let output = run(&[
+        "render",
+        "--input",
+        valid_review_fixture().to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+        "--format",
+        "md",
+        "--project",
+        proj.to_str().expect("utf8 dir"),
+        "--json",
+    ]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert!(
+        fs::read_to_string(&rendered)
+            .expect("md exists")
+            .starts_with("---\n")
+    );
+    let _ = fs::remove_file(&rendered);
+    let _ = fs::remove_dir_all(&proj);
+}
+
+#[test]
+fn render_default_theme_is_v2_without_config() {
+    let proj = theme_project("default", None);
+    let rendered = temp_output("theme-default.html");
+    let output = run(&[
+        "render",
+        "--input",
+        valid_review_fixture().to_str().expect("utf8 path"),
+        "--output",
+        rendered.to_str().expect("utf8 path"),
+        "--project",
+        proj.to_str().expect("utf8 dir"),
+        "--json",
+    ]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let html = fs::read_to_string(&rendered).expect("rendered file exists");
+    assert!(
+        html.contains("oklch(58% .13 145)"),
+        "missing config defaults to the v2 (stage) palette"
+    );
+    assert!(
+        !html.contains("oklch(58% .2 142)"),
+        "missing config must not select the v3 palette"
+    );
+    let _ = fs::remove_file(&rendered);
+    let _ = fs::remove_dir_all(&proj);
+}

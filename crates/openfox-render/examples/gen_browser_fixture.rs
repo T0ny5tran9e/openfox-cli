@@ -301,8 +301,17 @@ fn main() {
     let out = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "tests/browser/fixtures/review.html".to_owned());
-    let html = openfox_render::render_with_diff(&review(), Some(&diff()), Some(1))
-        .expect("browser fixture renders");
+    let theme_arg = std::env::args().nth(2).unwrap_or_default();
+    let theme = match theme_arg.as_str() {
+        "" | "v2" => openfox_render::ThemeVersion::V2,
+        "v3" => openfox_render::ThemeVersion::V3,
+        "v1" => openfox_render::ThemeVersion::V1,
+        "v2" => openfox_render::ThemeVersion::V2,
+        other => panic!("unknown theme '{other}': expected v1, v2, or v3"),
+    };
+    let html =
+        openfox_render::render_with_diff_and_contents(&review(), Some(&diff()), None, None, theme)
+            .expect("browser fixture renders");
     if let Some(parent) = Path::new(&out).parent() {
         std::fs::create_dir_all(parent).expect("fixture dir");
     }

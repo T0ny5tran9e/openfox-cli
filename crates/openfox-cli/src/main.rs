@@ -395,6 +395,22 @@ fn run_render(
     })?;
     let review = openfox_schema::Review::parse(&text)?;
     let snapshot = resolve_render_diff(&review, input, diff, project)?;
+    let theme = if format == "md" {
+        openfox_render::ThemeVersion::default()
+    } else {
+        let theme_repo = project.map_or_else(
+            || {
+                let parent = input.parent().unwrap_or_else(|| Path::new("."));
+                if parent.file_name().is_some_and(|name| name == ".openfox") {
+                    parent.parent().unwrap_or(parent).to_path_buf()
+                } else {
+                    parent.to_path_buf()
+                }
+            },
+            Path::to_path_buf,
+        );
+        crate::config::theme_version(&theme_repo)?
+    };
     let rendered = if format == "md" {
         openfox_render::render_md_with_diff(&review, snapshot.as_ref()).map_err(
             |err| match err {
@@ -405,8 +421,8 @@ fn run_render(
             },
         )?
     } else {
-        openfox_render::render_with_diff(&review, snapshot.as_ref(), None).map_err(
-            |err| match err {
+        openfox_render::render_with_diff_and_contents(&review, snapshot.as_ref(), None, None, theme)
+            .map_err(|err| match err {
                 openfox_render::RenderError::CredentialLike { .. } => {
                     CliError::SecurityRefusal(err.to_string())
                 }

@@ -276,11 +276,16 @@ fn serve_html(ctx: &Ctx, scope_key: &str) -> Vec<u8> {
         Ok((stored, review, scope, contents)) => {
             let view = ctx.store.get_viewer_state(scope_key).unwrap_or_default();
             let state = render_state(&stored, &view);
+            let theme = match crate::config::theme_version(&ctx.repo) {
+                Ok(theme) => theme,
+                Err(err) => return error_json(500, "Internal Server Error", &err.to_string()),
+            };
             match openfox_render::render_with_diff_and_contents(
                 &review,
                 Some(&scope.snapshot),
                 Some(&contents),
                 Some(&state),
+                theme,
             ) {
                 Ok(html) => html_response(&html),
                 Err(e) => text_response(500, "Internal Server Error", &e.to_string()),
@@ -432,6 +437,9 @@ fn handle_connection(ctx: Arc<Ctx>, mut stream: TcpStream) {
 }
 
 pub(crate) fn run_serve(args: &ServeArgs, json_mode: bool) -> Result<crate::CmdOutcome, CliError> {
+    // Fail fast on an invalid [theme] config before binding; the
+    // per-request re-read in serve_html still governs live edits.
+    crate::config::theme_version(&args.repo)?;
     let store =
         Store::open(&args.repo.join(".openfox").join("openfox.sqlite")).map_err(store_err)?;
     let default_run = match &args.run {

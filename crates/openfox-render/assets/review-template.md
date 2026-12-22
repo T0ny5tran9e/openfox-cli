@@ -2,7 +2,7 @@
   OpenFox review markdown template (see docs/md-export-experiment.md).
 
   Skeleton for `openfox render --format md`. The HTML renderer
-  injects @@OPENFOX_*@@ tokens into review-template.html (lib.rs);
+  injects @@OPENFOX_*@@ tokens into the themev*.html templates (lib.rs);
   this skeleton uses the same convention: each @@TOKEN@@ below is
   filled by a small builder in Rust (no template-engine dependency):
     @@TITLE@@ @@REVIEW_ID@@ @@REPO@@ @@BASE_SHA@@ @@HEAD_SHA@@

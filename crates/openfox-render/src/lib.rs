@@ -1,9 +1,11 @@
-//! Single-file HTML rendering of a Review IR document through the
-//! canonical review template (`assets/review-template.html`).
+//! Single-file HTML rendering of a Review IR document through one of
+//! the review templates (`assets/themev1.html`/`themev2.html`, plus v3
+//! generated from v2 by a palette override block — see [`ThemeVersion`]),
+//! selected by [`ThemeVersion`]; `v2` is the default).
 //!
 //! The template is a single-page app: static chrome
-//! (brand bar, tabs nav, status bar, help dialog), a loading
-//! `<main id="app">`, a `<noscript>` stub, two inline `<style>` blocks,
+//! (brand header with theme toggle, help dialog), a loading
+//! `<main id="app">`, a `<noscript>` stub, three inline `<style>` blocks,
 //! one never-executed `<script type="application/json" id="run-data">`
 //! data block, and one inline renderer script that builds the whole
 //! review (overview, segments, files, raw diff, run data) from that
@@ -28,7 +30,7 @@
 //! feedback.js, plus the vendored mermaid bundle when the review
 //! carries a mermaid diagram to render client-side (see
 //! [`render_with_diff_and_contents`]); `img-src data:` covers the template's data-URI
-//! favicon). `style-src` allows inline styles: the template
+//! favicon and `font-src data:` the embedded Geist Mono subsets). `style-src` allows inline styles: the template
 //! carries inline `style` attributes throughout (hashes do
 //! not apply to attributes without `'unsafe-hashes'`, and their values
 //! are data-dependent), so enumerating hashes is impossible. Style
@@ -65,7 +67,72 @@ pub use html_check::validate_html_document;
 use credentials::credential_pattern;
 use escaping::{escape_html, neutralize_json, sha256_base64};
 
-const TEMPLATE: &str = include_str!("../assets/review-template.html");
+/// HTML template theme chosen at render time (`V2` by default; see
+/// [`ThemeVersion`]). The three assets share the injection-token
+/// contract and differ only in chrome, styling, and renderer markup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ThemeVersion {
+    /// Original terminal-style template.
+    V1,
+    /// Stage-app UI template.
+    #[default]
+    V2,
+    /// `V2` markup with the palette retuned to the OpenFox icon colours.
+    V3,
+}
+
+impl ThemeVersion {
+    /// Parse a config version string: `v1`/`v2`/`v3` (also the
+    /// `themev1`/`themev2`/`themev3` spellings), case-insensitive.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "v1" | "themev1" => Some(Self::V1),
+            "v2" | "themev2" => Some(Self::V2),
+            "v3" | "themev3" => Some(Self::V3),
+            _ => None,
+        }
+    }
+
+    fn template(self) -> Result<std::borrow::Cow<'static, str>, RenderError> {
+        match self {
+            Self::V1 => Ok(std::borrow::Cow::Borrowed(include_str!(
+                "../assets/themev1.html"
+            ))),
+            Self::V2 => Ok(std::borrow::Cow::Borrowed(include_str!(
+                "../assets/themev2.html"
+            ))),
+            Self::V3 => Ok(std::borrow::Cow::Owned(themev3_template()?)),
+        }
+    }
+}
+/// Token overrides turning the v2 template into v3: same stage CSS
+/// variables with hues shifted to the OpenFox icon (green hue 142,
+/// navy hue 262) at the stage tokens' lightness levels. Appended at
+/// the end of the patch `<style>` block, so it wins the cascade.
+const PALETTE_V3: &str = "\n:root{--background:oklch(97.8% .006 262);--foreground:oklch(34.2% .04 262);--card:oklch(99.8% .002 262);--card-foreground:oklch(34.2% .04 262);--popover:oklch(99.8% .002 262);--popover-foreground:oklch(34.2% .04 262);--primary:oklch(50% .18 142);--primary-foreground:oklch(100% 0 0);--secondary:oklch(96% .006 262);--secondary-foreground:oklch(34.2% .04 262);--muted:oklch(95.5% .008 262);--muted-foreground:oklch(45.6% .02 262);--accent:oklch(90.7% .015 262);--accent-foreground:oklch(34.7% .03 262);--border:oklch(34.2% .04 262/.075);--border-subtle:oklch(34.2% .04 262/.05);--border-accent:oklch(50% .18 142/.25);--input:oklch(34.2% .04 262/.2);--ring:oklch(50% .18 142);--surface-0:oklch(98.5% .004 262);--surface-1:oklch(99.2% .003 262);--surface-2:oklch(99.8% .002 262);--surface-3:oklch(96.2% .005 262);--sidebar:oklch(96.8% .006 262);--sidebar-foreground:oklch(34.2% .04 262);--sidebar-primary:oklch(50% .18 142);--sidebar-primary-foreground:oklch(100% 0 0);--sidebar-accent:oklch(90.7% .015 262);--sidebar-accent-foreground:oklch(34.7% .03 262);--sidebar-border:oklch(34.2% .04 262/.075);--sidebar-ring:oklch(50% .18 142);--success:oklch(50% .18 142);--chart-1:oklch(50% .18 142);--text-primary:oklch(34.2% .04 262);--text-secondary:oklch(45.6% .025 262);--text-tertiary:oklch(55% .015 262);--accent-glow:oklch(50% .18 142/.12)}\n.dark{--surface-0:oklch(14.5% .02 262);--surface-1:oklch(19.2% .022 262);--surface-2:oklch(22% .024 262);--surface-3:oklch(26% .026 262);--background:var(--surface-0);--foreground:oklch(90.3% .012 262);--card:var(--surface-1);--card-foreground:oklch(90.3% .014 262);--popover:var(--surface-1);--popover-foreground:oklch(90.3% .014 262);--primary:oklch(58% .2 142);--primary-foreground:oklch(98% 0 0);--secondary:var(--surface-2);--secondary-foreground:oklch(90.3% .014 262);--muted:var(--surface-2);--muted-foreground:oklch(72.6% .018 262);--accent:var(--surface-2);--accent-foreground:oklch(90.3% .014 262);--border-accent:oklch(58% .2 142/.25);--ring:oklch(58% .2 142);--sidebar:var(--surface-1);--sidebar-foreground:oklch(90.3% .014 262);--sidebar-primary:oklch(58% .2 142);--sidebar-primary-foreground:oklch(98% 0 0);--sidebar-accent:var(--surface-2);--sidebar-accent-foreground:oklch(90.3% .014 262);--sidebar-ring:oklch(58% .2 142);--success:oklch(58% .2 142);--chart-1:oklch(58% .2 142);--text-primary:oklch(98% .005 262);--text-secondary:oklch(70% .015 262);--text-tertiary:oklch(50% .02 262);--accent-glow:oklch(58% .2 142/.15)}\n";
+
+/// Anchor for the v3 palette insertion: the close of the v2 asset's
+/// last `<style>` block (the patch block before `</head>`).
+const PALETTE_ANCHOR: &str = "\n</style>\n</head>";
+
+/// The v3 template: the v2 asset with [`PALETTE_V3`] appended inside
+/// its last (`<style>`-before-`</head>`) block. Built once per process;
+/// a missing anchor is a template error, never a silent v2 fallback.
+fn themev3_template() -> Result<String, RenderError> {
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(cached) = CACHE.get() {
+        return Ok(cached.clone());
+    }
+    let v2 = include_str!("../assets/themev2.html");
+    let at = v2
+        .find(PALETTE_ANCHOR)
+        .ok_or(RenderError::TemplateMissing(PALETTE_ANCHOR))?;
+    let built = format!("{}{}{}", &v2[..at], PALETTE_V3, &v2[at..]);
+    let _ = CACHE.set(built.clone());
+    Ok(built)
+}
+
 const MD_TEMPLATE: &str = include_str!("../assets/review-template.md");
 const FEEDBACK_SCRIPT: &str = include_str!("../assets/feedback.js");
 /// Vendored mermaid bundle (mermaid 11.15.0, MIT — see
@@ -185,7 +252,7 @@ pub fn render_with_diff(
     diff: Option<&DiffSnapshot>,
     _generation: Option<u64>,
 ) -> Result<String, RenderError> {
-    render_with_diff_and_contents(review, diff, None, None)
+    render_with_diff_and_contents(review, diff, None, None, ThemeVersion::default())
 }
 
 /// Render `review` with an optional diff snapshot, per-file old/new
@@ -209,7 +276,9 @@ pub fn render_with_diff_and_contents(
     diff: Option<&DiffSnapshot>,
     contents: Option<&BTreeMap<String, FileContents>>,
     viewer_state: Option<&RenderViewerState>,
+    theme: ThemeVersion,
 ) -> Result<String, RenderError> {
+    let template = theme.template()?;
     let run_data = run_data::build(review, diff, contents, viewer_state)?;
     check_credentials(&run_data)?;
     let json = serde_json::to_string(&run_data)?;
@@ -218,7 +287,7 @@ pub fn render_with_diff_and_contents(
             .segments
             .iter()
             .any(|segment| run_data::extract_mermaid(&segment.summary).is_some());
-    let csp = content_security_policy(include_mermaid)?;
+    let csp = content_security_policy(&template, include_mermaid)?;
     let mermaid_block = if include_mermaid {
         format!("<script>{MERMAID_SCRIPT}</script>")
     } else {
@@ -237,14 +306,14 @@ pub fn render_with_diff_and_contents(
     }
 
     let mut out = String::with_capacity(
-        TEMPLATE.len()
+        template.len()
             + json.len()
             + FEEDBACK_SCRIPT.len()
             + SHIM_SCRIPT.len()
             + mermaid_block.len()
             + noscript.len(),
     );
-    out.push_str(&inject(TEMPLATE, CSP_TOKEN, &csp)?);
+    out.push_str(&inject(&template, CSP_TOKEN, &csp)?);
     let out = inject(&out, TITLE_TOKEN, &escape_html(&review.summary.title))?;
     let out = inject(&out, NOSCRIPT_TOKEN, &noscript)?;
     // Mermaid token is replaced before run-data so JSON payload text
@@ -305,8 +374,8 @@ fn renderer_script(template: &str) -> Option<&str> {
 /// inline styles allowed for the template's style attributes (see the
 /// module docs). The mermaid bundle hash joins the list only when the
 /// bundle is actually injected, keeping no-mermaid output identical.
-fn content_security_policy(include_mermaid: bool) -> Result<String, RenderError> {
-    let renderer = renderer_script(TEMPLATE).ok_or(RenderError::TemplateMissing("<script>"))?;
+fn content_security_policy(template: &str, include_mermaid: bool) -> Result<String, RenderError> {
+    let renderer = renderer_script(template).ok_or(RenderError::TemplateMissing("<script>"))?;
     let mut hashes = vec![
         sha256_base64(renderer),
         sha256_base64(SHIM_SCRIPT),
@@ -320,8 +389,13 @@ fn content_security_policy(include_mermaid: bool) -> Result<String, RenderError>
         .map(|hash| format!("'sha256-{hash}'"))
         .collect::<Vec<_>>()
         .join(" ");
+    let font_src = if template.contains("@font-face") {
+        "font-src data:; "
+    } else {
+        ""
+    };
     Ok(format!(
         "default-src 'none'; script-src {script_src}; \
-         style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
+         style-src 'unsafe-inline'; img-src data:; {font_src}base-uri 'none'; form-action 'none'",
     ))
 }

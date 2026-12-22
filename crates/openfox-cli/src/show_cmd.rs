@@ -695,6 +695,14 @@ fn normalized_review_value(review: &Review) -> Result<serde_json::Value, CliErro
 }
 
 pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
+    // Resolve the HTML theme before storing anything: a malformed
+    // [theme] config must fail before the run is persisted, not after.
+    // Skipped when no export will be rendered (--no-export).
+    let theme = if args.no_export {
+        openfox_render::ThemeVersion::default()
+    } else {
+        crate::config::theme_version(&args.repo)?
+    };
     let text = std::fs::read_to_string(&args.segments).map_err(|e| CliError::InputUnreadable {
         path: args.segments.clone(),
         reason: e.to_string(),
@@ -952,6 +960,7 @@ pub(crate) fn run_show(args: &ShowArgs) -> Result<CmdOutcome, CliError> {
             Some(snapshot),
             Some(&contents),
             Some(&render_state),
+            theme,
         )
         .map_err(|e| CliError::General(format!("render: {e}")))?;
         let problems = openfox_render::validate_html_document(&html);

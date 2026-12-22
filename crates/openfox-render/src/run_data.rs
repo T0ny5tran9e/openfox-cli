@@ -1,7 +1,7 @@
 //! Run-data transform: Review IR (+ optional diff snapshot) -> the single
 //! JSON document the canonical template renders from (`#run-data`).
 //!
-//! Shape (consumed by `assets/review-template.html`):
+//! Shape (consumed by the `assets/themev*.html` templates):
 //! `{run:{id,repoName,repoFull,totals}, repoName, prologue:{why,rootCause,
 //! what,diagram,diagramSource,keyChanges,focusAreas,complexity},
 //! segments:[{number,id,title,summary,mermaid,diagramSource,riskLevel,

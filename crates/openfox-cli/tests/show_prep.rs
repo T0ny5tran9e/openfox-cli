@@ -1498,3 +1498,106 @@ fn http_post(port: &str, path: &str, body: &str) -> String {
         ),
     )
 }
+
+#[test]
+fn serve_theme_from_config_and_invalid_fails_fast_and_500s() {
+    let (dir, base, head) = make_repo();
+    let input = dir.join("agent.json");
+    fs::write(
+        &input,
+        agent_output(
+            &base,
+            &head,
+            r##"[{ "file_path": "file.rs", "old_start": 1 }]"##,
+            "",
+        ),
+    )
+    .expect("agent output");
+    let out = run(&[
+        "--json",
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout={} stderr={}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json: serde_json::Value = serde_json::from_str(stdout(&out).trim()).expect("json outcome");
+    let scope_key = json["scope_key"].as_str().expect("scope_key").to_owned();
+
+    let cfg = dir.join(".openfox").join("config.toml");
+    let write_cfg = |text: &str| fs::write(&cfg, text).expect("theme config");
+    fn port_of(url_line: &str) -> String {
+        url_line
+            .trim()
+            .trim_end_matches('/')
+            .rsplit(':')
+            .next()
+            .expect("port in url")
+            .to_owned()
+    }
+
+    // v1 config: the HTML route renders the TUI template.
+    write_cfg("[theme]\nversion = \"v1\"\n");
+    let mut child = spawn_serve(&dir);
+    let startup = read_startup_lines(&mut child);
+    let port = port_of(&startup[0]);
+    let page = http_get(&port, "/");
+    assert!(page.contains("200 OK"), "GET / response:\n{page}");
+    assert!(
+        page.contains("id=\"tabs\""),
+        "v1 chrome from config:\n{page}"
+    );
+    child.kill().expect("kill serve");
+    let _ = child.wait();
+
+    // Invalid config: startup fails fast (exit 2), never binds.
+    write_cfg("[theme]\nversion = \"v9\"\n");
+    let out = run(&[
+        "--json",
+        "serve",
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+        "--port",
+        "0",
+    ]);
+    assert_eq!(code(&out), 2, "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains("unknown theme version 'v9'"),
+        "stderr: {}",
+        stderr(&out)
+    );
+    let refusal: serde_json::Value =
+        serde_json::from_str(stdout(&out).trim()).expect("json refusal outcome");
+    assert_eq!(refusal["status"], "error", "json: {refusal}");
+    assert_eq!(refusal["code"], 2, "json: {refusal}");
+
+    // Live edit to invalid while running: HTML route 500s, API still 200.
+    write_cfg("[theme]\nversion = \"v1\"\n");
+    let mut child = spawn_serve(&dir);
+    let startup = read_startup_lines(&mut child);
+    let port = port_of(&startup[0]);
+    write_cfg("[theme]\nversion = \"v9\"\n");
+    let page = http_get(&port, "/");
+    assert!(page.contains("500"), "live-invalid HTML route:\n{page}");
+    let api = http_get(&port, &format!("/api/runs/{scope_key}/segments"));
+    assert!(api.contains("200 OK"), "segments API unaffected:\n{api}");
+    child.kill().expect("kill serve");
+    let _ = child.wait();
+
+    // show with invalid theme config exits 2 before storing/exporting.
+    let out = run(&[
+        "--json",
+        "show",
+        input.to_str().expect("utf8 path"),
+        "--repo",
+        dir.to_str().expect("utf8 dir"),
+    ]);
+    assert_eq!(code(&out), 2, "stderr: {}", stderr(&out));
+    let _ = fs::remove_dir_all(&dir);
+}

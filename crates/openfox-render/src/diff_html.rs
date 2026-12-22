@@ -1,7 +1,7 @@
 //! Per-file patch text and Pierre-style split `renderedHtml` for the
 //! template's `files[]` run-data entries.
 //!
-//! The canonical review template (`assets/review-template.html`)
+//! The canonical review template (`assets/themev1.html`/`themev2.html`/`themev3.html`)
 //! renders each file body by inserting
 //! `renderedHtml` inside a `<diffs-container>`. We generate that markup
 //! here from the typed [`ChangedFile`] hunks: four grid columns (old
