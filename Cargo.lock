@@ -1013,6 +1013,7 @@ dependencies = [
  "openfox-deploy",
  "openfox-diff",
  "openfox-feedback",
+ "openfox-github",
  "openfox-render",
  "openfox-review",
  "openfox-schema",

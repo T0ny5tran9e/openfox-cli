@@ -11,7 +11,9 @@
 //! probed local reality without network or real credentials.
 //! Local-first v1: `segments`/`segment`/`diff` run entirely against
 //! a local project by default; the hosted surface is opt-in only —
-//! the `--host-html` upload of generated HTML to surge.sh.
+//! `github` PR read/comment/feedback commands, `deploy publish` /
+//! `teardown` / `reconcile` (Surge + registry + PR comment), and the
+//! `--host-html` upload of generated HTML to surge.sh.
 //! No code path reads stdin or prompts interactively.
 
 use std::fs;
@@ -26,8 +28,10 @@ use crate::provider_cmd::{run_doctor, run_provider_check, run_provider_list};
 use crate::review_cmd::run_review_cmd;
 
 mod config;
+mod deploy_cmd;
 mod error;
 mod feedback_cmd;
+mod github_cmd;
 mod host_cmd;
 mod install_cmd;
 mod probes;
@@ -77,6 +81,26 @@ enum Command {
     Doctor(ProbeArgs),
     /// Install agent skills, commands, or rules (project or global scope).
     Install(InstallArgs),
+    /// Publish or tear down a hosted review deployment (Surge + registry).
+    Deploy(DeployArgs),
+    /// Query GitHub repositories and pull requests; post/fetch PR feedback.
+    Github(crate::github_cmd::GithubArgs),
+}
+
+#[derive(Debug, clap::Args)]
+struct DeployArgs {
+    #[command(subcommand)]
+    command: DeployCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum DeployCommand {
+    /// Publish a rendered review (Surge + registry + PR comment).
+    Publish(crate::deploy_cmd::PublishArgs),
+    /// Tear down a deployment (registry identity only).
+    Teardown(crate::deploy_cmd::TeardownArgs),
+    /// Tear down deployments belonging to closed PRs.
+    Reconcile(crate::deploy_cmd::ReconcileArgs),
 }
 
 #[derive(Debug, clap::Args)]
@@ -621,6 +645,23 @@ async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
         },
         Command::Doctor(probe) => run_doctor(&probe.repo).await,
         Command::Install(args) => crate::install_cmd::run_install(args),
+        Command::Deploy(args) => match &args.command {
+            DeployCommand::Publish(publish) => crate::deploy_cmd::run_publish(publish).await,
+            DeployCommand::Teardown(teardown) => crate::deploy_cmd::run_teardown(teardown).await,
+            DeployCommand::Reconcile(reconcile) => {
+                crate::deploy_cmd::run_reconcile(reconcile).await
+            }
+        },
+        Command::Github(args) => match &args.command {
+            crate::github_cmd::GithubCommand::Repo(repo) => crate::github_cmd::run_repo(repo).await,
+            crate::github_cmd::GithubCommand::Pr(pr) => crate::github_cmd::run_pr(pr).await,
+            crate::github_cmd::GithubCommand::Comment(comment) => {
+                crate::github_cmd::run_comment(comment).await
+            }
+            crate::github_cmd::GithubCommand::Feedback(feedback) => {
+                crate::github_cmd::run_feedback_fetch(feedback).await
+            }
+        },
     }
 }
 fn print_json(outcome: &JsonOutcome<'_>) {

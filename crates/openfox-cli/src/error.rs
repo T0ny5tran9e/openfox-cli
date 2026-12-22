@@ -52,6 +52,10 @@ pub(crate) enum CliError {
     /// variant keeps the §14.2 mapping total, like `Success`.
     #[error("{0}")]
     Degraded(String),
+    /// Exit 7 — GitHub API or permission failure (openfox-github errors,
+    /// including a missing `GITHUB_TOKEN`).
+    #[error("{0}")]
+    GitHub(String),
     /// Exit 8 — stale review or SHA mismatch (§14.2).
     #[error("{0}")]
     StaleSha(String),
@@ -71,6 +75,7 @@ impl CliError {
             CliError::Schema(_) | CliError::InputUnreadable { .. } | CliError::SchemaClass(_) => 4,
             CliError::GitDiff(_) => 5,
             CliError::Degraded(_) => 6,
+            CliError::GitHub(_) => 7,
             CliError::StaleSha(_) => 8,
             CliError::SecurityRefusal(_) => 9,
         }
@@ -88,6 +93,7 @@ impl CliError {
             }
             CliError::GitDiff(_) => "git_diff",
             CliError::Degraded(_) => "degraded",
+            CliError::GitHub(_) => "github",
             CliError::StaleSha(_) => "stale_sha",
             CliError::SecurityRefusal(_) => "security_refusal",
         }
@@ -122,6 +128,7 @@ mod tests {
             (CliError::SchemaClass("bad output".to_owned()), 4, "schema"),
             (CliError::GitDiff("x".to_owned()), 5, "git_diff"),
             (CliError::Degraded("x".to_owned()), 6, "degraded"),
+            (CliError::GitHub("x".to_owned()), 7, "github"),
             (CliError::StaleSha("x".to_owned()), 8, "stale_sha"),
             (
                 CliError::SecurityRefusal("x".to_owned()),
@@ -129,7 +136,7 @@ mod tests {
                 "security_refusal",
             ),
         ];
-        assert_eq!(cases.len(), 11);
+        assert_eq!(cases.len(), 12);
         for (err, code, kind) in &cases {
             assert_eq!(err.code(), *code, "{err:?}");
             assert_eq!(err.kind(), *kind, "{err:?}");
