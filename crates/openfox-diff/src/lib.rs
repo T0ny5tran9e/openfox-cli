@@ -30,6 +30,7 @@ pub use model::{
     ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind, is_floor_exempt_path,
     segment_floor_exempt,
 };
+pub use patch::{DiffFileSection, parse_unified_diff};
 pub use prep::{format_prep, format_prep_snapshot};
 pub use scope::{ContentRef, ResolvedScope, ScopeKind, ScopeKindArg, content_refs, resolve_scope};
 pub use text_diff::diff_texts;

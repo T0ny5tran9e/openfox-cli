@@ -11,8 +11,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use openfox_github::{
-    FEEDBACK_MARKER, GithubClient, GithubError, REVIEW_MARKER, feedback_matches,
-    format_artifact_comment, is_collaborator, parse_feedback_comment, pr_is_open,
+    FEEDBACK_MARKER, GithubClient, GithubError, PullRequestCommentRequest, REVIEW_MARKER,
+    feedback_matches, format_artifact_comment, is_collaborator, parse_feedback_comment, pr_is_open,
 };
 
 const FAKE_TOKEN: &str = "ghp_FAKESECRET1234567890do-not-use";
@@ -433,6 +433,240 @@ async fn upsert_paginates_comment_scan_to_find_marker() {
     assert_eq!(outcome.id, 55);
     let gets = stub.recorded().iter().filter(|r| r.method == "GET").count();
     assert_eq!(gets, 2);
+}
+
+// ---------- pull request inline comments ----------
+
+fn inline_comment_request(
+    start_line: Option<u64>,
+    start_side: Option<&str>,
+) -> PullRequestCommentRequest {
+    PullRequestCommentRequest {
+        body: "Please fix this".into(),
+        commit_id: HEAD_SHA.into(),
+        path: "src/lib.rs".into(),
+        line: 24,
+        side: "RIGHT".into(),
+        start_line,
+        start_side: start_side.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn create_pull_request_comment_posts_multiline_inline_comment() {
+    let stub = StubServer::start(Arc::new(|req| {
+        if req.method == "POST" && req.path == "/repos/octo/demo/pulls/42/comments" {
+            StubResponse::json(
+                201,
+                r#"{"id": 123, "html_url": "https://github.example/c/123"}"#,
+            )
+        } else {
+            StubResponse::json(500, r#"{"message":"unexpected"}"#)
+        }
+    }));
+    let request = inline_comment_request(Some(20), Some("RIGHT"));
+    let outcome = stub
+        .client()
+        .create_pull_request_comment("octo", "demo", 42, &request)
+        .await
+        .expect("create pull request comment");
+    assert!(outcome.created);
+    assert_eq!(outcome.id, 123);
+    assert_eq!(outcome.html_url, "https://github.example/c/123");
+
+    let recorded = stub.recorded();
+    assert_eq!(recorded.len(), 1);
+    let post = &recorded[0];
+    assert_eq!(post.method, "POST");
+    assert_eq!(post.path, "/repos/octo/demo/pulls/42/comments");
+    assert!(post.sent_fake_auth());
+    assert!(
+        post.body.contains(r#""body":"Please fix this""#),
+        "{}",
+        post.body
+    );
+    assert!(
+        post.body.contains(&format!(r#""commit_id":"{HEAD_SHA}""#)),
+        "{}",
+        post.body
+    );
+    assert!(
+        post.body.contains(r#""path":"src/lib.rs""#),
+        "{}",
+        post.body
+    );
+    assert!(post.body.contains(r#""line":24"#), "{}", post.body);
+    assert!(post.body.contains(r#""side":"RIGHT""#), "{}", post.body);
+    assert!(post.body.contains(r#""start_line":20"#), "{}", post.body);
+    assert!(
+        post.body.contains(r#""start_side":"RIGHT""#),
+        "{}",
+        post.body
+    );
+    assert!(!post.body.contains("position"), "{}", post.body);
+}
+
+#[tokio::test]
+async fn create_pull_request_comment_single_line_omits_start_fields() {
+    let stub = StubServer::start(Arc::new(|req| {
+        if req.method == "POST" && req.path == "/repos/octo/demo/pulls/42/comments" {
+            StubResponse::json(
+                201,
+                r#"{"id": 124, "html_url": "https://github.example/c/124"}"#,
+            )
+        } else {
+            StubResponse::json(500, r#"{"message":"unexpected"}"#)
+        }
+    }));
+    let request = inline_comment_request(None, None);
+    let outcome = stub
+        .client()
+        .create_pull_request_comment("octo", "demo", 42, &request)
+        .await
+        .expect("create pull request comment");
+    assert!(outcome.created);
+    assert_eq!(outcome.id, 124);
+
+    let recorded = stub.recorded();
+    assert_eq!(recorded.len(), 1);
+    let post = &recorded[0];
+    assert_eq!(post.method, "POST");
+    assert_eq!(post.path, "/repos/octo/demo/pulls/42/comments");
+    assert!(post.body.contains(r#""line":24"#), "{}", post.body);
+    assert!(post.body.contains(r#""side":"RIGHT""#), "{}", post.body);
+    assert!(!post.body.contains("start_line"), "{}", post.body);
+    assert!(!post.body.contains("start_side"), "{}", post.body);
+    assert!(!post.body.contains("position"), "{}", post.body);
+}
+
+#[tokio::test]
+async fn create_issue_comment_posts_to_issues_path() {
+    let stub = StubServer::start(Arc::new(|req| {
+        if req.method == "POST" && req.path == "/repos/octo/demo/issues/42/comments" {
+            StubResponse::json(
+                201,
+                r#"{"id": 77, "html_url": "https://github.example/c/77"}"#,
+            )
+        } else {
+            StubResponse::json(500, r#"{"message":"unexpected"}"#)
+        }
+    }));
+    let outcome = stub
+        .client()
+        .create_issue_comment("octo", "demo", 42, "general note")
+        .await
+        .expect("create issue comment");
+    assert!(outcome.created);
+    assert_eq!(outcome.id, 77);
+
+    let recorded = stub.recorded();
+    assert_eq!(recorded.len(), 1);
+    let post = &recorded[0];
+    assert_eq!(post.method, "POST");
+    assert_eq!(post.path, "/repos/octo/demo/issues/42/comments");
+    assert!(post.sent_fake_auth());
+    assert_eq!(post.body, r#"{"body":"general note"}"#);
+}
+
+#[tokio::test]
+async fn list_pull_request_comments_parses_array() {
+    let stub = StubServer::start(Arc::new(|req| {
+        if req.method == "GET" && req.path.starts_with("/repos/octo/demo/pulls/42/comments?") {
+            StubResponse::json(
+                200,
+                r#"[
+                    {"id": 301, "body": "inline one", "html_url": "https://github.example/c/301", "author_association": "COLLABORATOR", "user": {"login": "octo", "type": "User"}},
+                    {"id": 302, "body": "inline two", "html_url": "https://github.example/c/302", "author_association": "NONE", "user": {"login": "github-actions[bot]", "type": "Bot"}}
+                ]"#,
+            )
+        } else {
+            StubResponse::json(500, r#"{"message":"unexpected"}"#)
+        }
+    }));
+    let comments = stub
+        .client()
+        .list_pull_request_comments("octo", "demo", 42)
+        .await
+        .expect("list pull request comments");
+    assert_eq!(comments.len(), 2);
+    assert_eq!(comments[0].id, 301);
+    assert_eq!(comments[0].body, "inline one");
+    assert_eq!(comments[0].html_url, "https://github.example/c/301");
+    assert_eq!(
+        comments[0].author_association.as_deref(),
+        Some("COLLABORATOR")
+    );
+    assert_eq!(comments[0].user_type.as_deref(), Some("User"));
+    assert_eq!(comments[1].id, 302);
+    assert_eq!(comments[1].body, "inline two");
+    assert_eq!(comments[1].user_type.as_deref(), Some("Bot"));
+
+    let recorded = stub.recorded();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].method, "GET");
+    assert_eq!(
+        recorded[0].path,
+        "/repos/octo/demo/pulls/42/comments?per_page=100&page=1"
+    );
+    assert!(recorded[0].sent_fake_auth());
+}
+
+#[tokio::test]
+async fn create_pull_request_comment_422_maps_to_unexpected_status() {
+    let stub = StubServer::start(Arc::new(|req| {
+        if req.method == "POST" && req.path == "/repos/octo/demo/pulls/42/comments" {
+            StubResponse::json(422, r#"{"message":"Validation Failed"}"#)
+        } else {
+            StubResponse::json(500, r#"{"message":"unexpected"}"#)
+        }
+    }));
+    let request = inline_comment_request(Some(20), Some("RIGHT"));
+    let err = stub
+        .client()
+        .create_pull_request_comment("octo", "demo", 42, &request)
+        .await
+        .expect_err("422 must err");
+    assert!(
+        matches!(err, GithubError::UnexpectedStatus { status: 422, .. }),
+        "{err:?}"
+    );
+    assert_eq!(stub.recorded().len(), 1);
+}
+
+#[tokio::test]
+async fn create_pull_request_comment_half_pair_is_invalid_input_and_sends_nothing() {
+    let stub = StubServer::start(Arc::new(|req| {
+        if req.method == "POST" && req.path == "/repos/octo/demo/pulls/42/comments" {
+            StubResponse::json(
+                201,
+                r#"{"id": 125, "html_url": "https://github.example/c/125"}"#,
+            )
+        } else {
+            StubResponse::json(500, r#"{"message":"unexpected"}"#)
+        }
+    }));
+    let client = stub.client();
+    for request in [
+        inline_comment_request(Some(20), None),
+        inline_comment_request(None, Some("RIGHT")),
+    ] {
+        let err = client
+            .create_pull_request_comment("octo", "demo", 42, &request)
+            .await
+            .expect_err("half-pair must err");
+        assert!(matches!(err, GithubError::InvalidInput(_)), "{err:?}");
+    }
+    let mut bad_side = inline_comment_request(None, None);
+    bad_side.side = "right".into();
+    let bad_start_side = inline_comment_request(Some(20), Some("right"));
+    for request in [bad_side, bad_start_side] {
+        let err = client
+            .create_pull_request_comment("octo", "demo", 42, &request)
+            .await
+            .expect_err("invalid side must err");
+        assert!(matches!(err, GithubError::InvalidInput(_)), "{err:?}");
+    }
+    assert!(stub.recorded().is_empty());
 }
 
 // ---------- feedback parsing + guards ----------

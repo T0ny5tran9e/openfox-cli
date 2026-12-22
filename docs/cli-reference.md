@@ -244,6 +244,31 @@ openfox feedback validate --input .openfox/feedback.json --json
 - Local identity follows the zeroed defaults: repository ID `0`, pull request number `0` are valid locally and are not, by themselves, a failure.
 - A passing validation means the file may be passed to `openfox review --feedback`. Validation itself applies nothing.
 
+## 📨 `openfox feedback submit`
+
+Posts each feedback entry to GitHub as its own PR comment: inline-eligible kinds as pull-request review comments, general kinds as issue comments. Opt-in; needs `GITHUB_TOKEN` (env only, never a flag). Full contract in `docs/feedback-contract.md`.
+
+```bash
+openfox feedback submit feedback.json --repo owner/repository
+openfox feedback submit feedback.json --repo owner/repository --dry-run --json
+```
+
+| Flag | Meaning |
+|---|---|
+| `<input>` (positional) | Feedback JSON file (schema v2; v1 files migrate on parse). Required |
+| `--repo <owner/name>` | Repository to comment on. Required (the document carries only the numeric repository id) |
+| `--pr <n>` | Pull-request number. Default: the document value; a mismatch is stale, exit `8` |
+| `--github-base-url <url>` | GitHub API base URL. Default `https://api.github.com` |
+| `--ledger <path>` | Submission ledger path. Default: `<input>.openfox-ledger.json` |
+| `--min-interval-secs <n>` | Minimum seconds between mutative GitHub calls. Default `1` |
+| `--fallback-general` | Post entries with invalid inline anchors as general comments instead of failing them per item |
+| `--dry-run` | Fetch, stale-check, and anchor-validate only; post nothing, write no ledger |
+| `--json` | Emit the per-item results and counts as one JSON object |
+
+- Before posting anything, repository ID and PR head SHA are fetched from the API and checked against the document generation; a stale document aborts with exit `8` and zero comments. Inline anchors are validated against the actual PR diff (file present, range commentable on the requested side); invalid anchors never post inline.
+- Output is one line per entry (`<id>: <status> (<detail>)`) plus a summary line, or one `--json` object with per-entry `results` and counts. Statuses: `submitted`, `already_submitted`, `failed`, `invalid_anchor`, `uncertain`, plus `would_submit` under `--dry-run`. The bot artifact summary comment is never modified.
+- Exit `0` only when every entry is `submitted`/`already_submitted` (under `--dry-run`: every entry would post or is already submitted). Partial or incomplete submission exits `1`; already-submitted entries keep their state, so re-running resumes safely. See `docs/feedback-contract.md` for the ledger/marker reconciliation model and its residual race.
+
 ## 🩺 `openfox doctor`
 
 Reports local readiness. Installs nothing, edits nothing, downloads nothing.

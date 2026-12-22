@@ -2,8 +2,8 @@
 //! and named failure cases (all exit-code-4 class).
 
 use openfox_schema::{
-    ComplexityLevel, Feedback, FocusAreaSeverity, FocusAreaType, LineRefSide, QualityStatus,
-    Review, RiskLevel, SCHEMA_VERSION, SchemaError,
+    ComplexityLevel, Feedback, FeedbackKind, FocusAreaSeverity, FocusAreaType, LineRefSide,
+    QualityStatus, Review, RiskLevel, SCHEMA_VERSION, SchemaError,
     review::{DiffSide, Severity, stable_finding_id},
 };
 use schemars::{JsonSchema, schema_for};
@@ -33,7 +33,7 @@ fn parse_review(value: &Value) -> Result<Review, SchemaError> {
 
 fn valid_feedback_value() -> Value {
     serde_json::json!({
-        "schema_version": "1",
+        "schema_version": "2",
         "review_id": "review_2873449c0ed7dde9",
         "repository_id": 123,
         "pull_request_number": 42,
@@ -527,6 +527,132 @@ fn feedback_round_trip_and_validation() {
         parse_feedback(&bad),
         Err(SchemaError::MalformedJson(_))
     ));
+}
+
+#[test]
+fn feedback_v1_migrates_to_v2_preserving_entries() {
+    let mut value = valid_feedback_value();
+    value["schema_version"] = Value::from("1");
+    let feedback = parse_feedback(&value).expect("v1 document migrates");
+    assert_eq!(feedback.schema_version, "2");
+    assert_eq!(feedback.base_sha, None);
+    assert_eq!(feedback.review_id, "review_2873449c0ed7dde9");
+    assert_eq!(feedback.repository_id, 123);
+    assert_eq!(feedback.pull_request_number, 42);
+    assert_eq!(
+        feedback.head_sha,
+        "2222222222222222222222222222222222222222"
+    );
+    assert_eq!(feedback.feedback.len(), 1);
+    let entry = &feedback.feedback[0];
+    assert_eq!(entry.id, "feedback_001");
+    assert_eq!(entry.kind, FeedbackKind::TextAnnotation);
+    assert_eq!(entry.target.file_path, "src/model.rs");
+    assert_eq!(entry.target.finding_id.as_deref(), Some("finding_001"));
+    assert_eq!(entry.target.side, None);
+    assert_eq!(entry.target.start_line, 20);
+    assert_eq!(entry.target.end_line, 24);
+    assert_eq!(entry.body, "Please explain this edge case.");
+    assert_eq!(entry.created_at, "2026-01-01T00:00:00Z");
+    assert_eq!(entry.selected_text, None);
+    assert_eq!(entry.anchor_path, None);
+    assert_eq!(entry.element_selector, None);
+
+    let serialized = serde_json::to_string(&feedback).expect("migrated feedback serializes");
+    assert!(serialized.contains(r#""schema_version":"2""#));
+    assert!(
+        !serialized.contains("base_sha"),
+        "absent base_sha stays absent"
+    );
+    let reparsed = Feedback::parse(&serialized).expect("migrated v2 round-trips");
+    assert_eq!(reparsed, feedback);
+}
+
+#[test]
+fn feedback_v2_round_trip_preserves_new_fields_and_line_comment() {
+    let value = serde_json::json!({
+        "schema_version": "2",
+        "review_id": "review_2873449c0ed7dde9",
+        "repository_id": 123,
+        "pull_request_number": 42,
+        "base_sha": "1111111111111111111111111111111111111111",
+        "head_sha": "2222222222222222222222222222222222222222",
+        "feedback": [{
+            "id": "feedback_002",
+            "kind": "line_comment",
+            "target": {
+                "file_path": "src/model.rs",
+                "finding_id": null,
+                "side": "LEFT",
+                "start_line": 18,
+                "end_line": 18
+            },
+            "body": "This guard used to live here.",
+            "created_at": "2026-01-01T00:00:00Z",
+            "selected_text": "raw construction",
+            "anchor_path": "src/model.rs",
+            "element_selector": "section.segment > article.finding"
+        }]
+    });
+    let feedback = parse_feedback(&value).expect("v2 document parses");
+    assert_eq!(
+        feedback.base_sha.as_deref(),
+        Some("1111111111111111111111111111111111111111")
+    );
+    let entry = &feedback.feedback[0];
+    assert_eq!(entry.kind, FeedbackKind::LineComment);
+    assert_eq!(entry.target.side, Some(DiffSide::Left));
+    assert_eq!(entry.selected_text.as_deref(), Some("raw construction"));
+    assert_eq!(entry.anchor_path.as_deref(), Some("src/model.rs"));
+    assert_eq!(
+        entry.element_selector.as_deref(),
+        Some("section.segment > article.finding")
+    );
+
+    let first = serde_json::to_string_pretty(&feedback).expect("serializes");
+    let reparsed = Feedback::parse(&first).expect("serialized form parses");
+    assert_eq!(feedback, reparsed);
+    assert!(first.contains(r#""kind": "line_comment""#));
+}
+
+#[test]
+fn feedback_unknown_version_99_fails_closed() {
+    let mut value = valid_feedback_value();
+    value["schema_version"] = Value::from("99");
+    assert_eq!(
+        parse_feedback(&value),
+        Err(SchemaError::UnsupportedVersion {
+            found: "99".to_owned(),
+            expected: "2".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn feedback_v2_rejects_empty_optional_fields() {
+    let cases: Vec<(Value, &'static str)> = {
+        let mut base_sha = valid_feedback_value();
+        base_sha["base_sha"] = Value::from("");
+        let mut selected_text = valid_feedback_value();
+        selected_text["feedback"][0]["selected_text"] = Value::from("");
+        let mut anchor_path = valid_feedback_value();
+        anchor_path["feedback"][0]["anchor_path"] = Value::from("");
+        let mut element_selector = valid_feedback_value();
+        element_selector["feedback"][0]["element_selector"] = Value::from("");
+        vec![
+            (base_sha, "base_sha"),
+            (selected_text, "feedback.selected_text"),
+            (anchor_path, "feedback.anchor_path"),
+            (element_selector, "feedback.element_selector"),
+        ]
+    };
+    for (value, field) in cases {
+        assert_eq!(
+            parse_feedback(&value),
+            Err(SchemaError::EmptyField { field }),
+            "empty {field} must fail closed"
+        );
+    }
 }
 
 #[test]

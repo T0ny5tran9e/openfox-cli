@@ -295,6 +295,8 @@ enum FeedbackCommand {
     Validate(#[command(flatten)] crate::feedback_cmd::FeedbackCheckArgs),
     /// Inspect a validated feedback document (per-file entry counts).
     Inspect(#[command(flatten)] crate::feedback_cmd::FeedbackCheckArgs),
+    /// Submit feedback entries to GitHub as PR comments.
+    Submit(#[command(flatten)] crate::feedback_cmd::FeedbackSubmitArgs),
 }
 
 #[derive(Debug, clap::Args)]
@@ -635,6 +637,9 @@ async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
             }
             FeedbackCommand::Inspect(check) => {
                 crate::feedback_cmd::run_feedback_inspect(check).await
+            }
+            FeedbackCommand::Submit(submit) => {
+                crate::feedback_cmd::run_feedback_submit(submit).await
             }
         },
         Command::Provider(args) => match &args.command {

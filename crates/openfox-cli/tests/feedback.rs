@@ -293,3 +293,798 @@ fn review_feedback_valid_empty_diff_never_calls_provider() {
     let _ = fs::remove_dir_all(&fake_dir);
     let _ = fs::remove_dir_all(&home);
 }
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+const SUBMIT_TOKEN: &str = "ghp_FAKESECRET-submit-tests";
+const SUBMIT_DIFF: &str = "diff --git a/src/example.rs b/src/example.rs\n\
+--- a/src/example.rs\n+++ b/src/example.rs\n@@ -1,3 +1,4 @@\n one\n-old two\n\
++new two\n+new three\n four\n";
+
+#[derive(Debug)]
+struct SubmitStubState {
+    head_sha: String,
+    issue_comments: Vec<(u64, String)>,
+    pull_comments: Vec<(u64, String)>,
+    issue_posts: Vec<String>,
+    pull_posts: Vec<String>,
+    first_pull_post_rate_limited: bool,
+    first_pull_post_server_after_record: bool,
+    next_id: u64,
+}
+
+struct SubmitStub {
+    base_url: String,
+    state: Arc<Mutex<SubmitStubState>>,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+struct SubmitRecorded {
+    method: String,
+    path: String,
+    accept: String,
+    body: String,
+}
+
+impl SubmitStub {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback stub");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("stub addr").port();
+        let state = Arc::new(Mutex::new(SubmitStubState {
+            head_sha: HEAD_SHA.to_owned(),
+            issue_comments: Vec::new(),
+            pull_comments: Vec::new(),
+            issue_posts: Vec::new(),
+            pull_posts: Vec::new(),
+            first_pull_post_rate_limited: false,
+            first_pull_post_server_after_record: false,
+            next_id: 9000,
+        }));
+        let thread_state = Arc::clone(&state);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let thread_shutdown = Arc::clone(&shutdown);
+        let handle = std::thread::spawn(move || {
+            while !thread_shutdown.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        if let Some(request) = submit_read_request(&mut stream) {
+                            let (status, content_type, body, extra) =
+                                submit_handle(&thread_state, &request);
+                            let _ = submit_write_response(
+                                &mut stream,
+                                status,
+                                content_type,
+                                &body,
+                                &extra,
+                            );
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(2)),
+                }
+            }
+        });
+        Self {
+            base_url: format!("http://127.0.0.1:{port}"),
+            state,
+            shutdown,
+            handle: Some(handle),
+        }
+    }
+
+    fn pull_posts(&self) -> Vec<serde_json::Value> {
+        self.state
+            .lock()
+            .expect("state mutex")
+            .pull_posts
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("pull post body is JSON"))
+            .collect()
+    }
+
+    fn issue_posts(&self) -> Vec<String> {
+        self.state.lock().expect("state mutex").issue_posts.clone()
+    }
+
+    fn post_count(&self) -> usize {
+        let guard = self.state.lock().expect("state mutex");
+        guard.pull_posts.len() + guard.issue_posts.len()
+    }
+}
+
+impl Drop for SubmitStub {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn submit_read_request(stream: &mut TcpStream) -> Option<SubmitRecorded> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+    let lowered = head.to_ascii_lowercase();
+    let content_length: usize = lowered
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("content-length:")
+                .and_then(|v| v.trim().parse().ok())
+        })
+        .unwrap_or(0);
+    while buffer.len() < header_end + 4 + content_length {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+    }
+    let mut parts = head.split_whitespace();
+    let method = parts.next()?.to_owned();
+    let path = parts.next()?.to_owned();
+    let accept = lowered
+        .lines()
+        .find_map(|line| line.strip_prefix("accept:").map(|v| v.trim().to_owned()))
+        .unwrap_or_default();
+    let body = String::from_utf8_lossy(&buffer[header_end + 4..]).into_owned();
+    Some(SubmitRecorded {
+        method,
+        path,
+        accept,
+        body,
+    })
+}
+
+fn submit_comments_json(comments: &[(u64, String)]) -> String {
+    serde_json::json!(
+        comments
+            .iter()
+            .map(|(id, body)| serde_json::json!({
+                "id": id,
+                "body": body,
+                "html_url": format!("https://example.invalid/comments/{id}"),
+            }))
+            .collect::<Vec<_>>()
+    )
+    .to_string()
+}
+
+fn submit_created_json(id: u64, kind: &str) -> String {
+    serde_json::json!({
+        "id": id,
+        "html_url": format!("https://example.invalid/{kind}-{id}"),
+        "body": "ok",
+    })
+    .to_string()
+}
+
+fn submit_handle(
+    state: &Arc<Mutex<SubmitStubState>>,
+    request: &SubmitRecorded,
+) -> (u16, &'static str, String, String) {
+    let path = request.path.split('?').next().unwrap_or(&request.path);
+    match (request.method.as_str(), path) {
+        ("GET", "/repos/example/project") => (
+            200,
+            "application/json",
+            r#"{"id":123,"owner":{"login":"example"},"name":"project","full_name":"example/project","html_url":"https://github.com/example/project"}"#
+                .to_owned(),
+            String::new(),
+        ),
+        ("GET", "/repos/example/project/pulls/42") => {
+            if request.accept.contains("vnd.github.diff") {
+                (200, "text/plain", SUBMIT_DIFF.to_owned(), String::new())
+            } else {
+                let head_sha = state.lock().expect("state mutex").head_sha.clone();
+                (
+                    200,
+                    "application/json",
+                    format!(
+                        r#"{{"number":42,"html_url":"https://github.com/example/project/pull/42","state":"open","base":{{"ref":"main","sha":"{}"}},"head":{{"ref":"feat","sha":"{}"}},"author_association":"COLLABORATOR"}}"#,
+                        "1".repeat(40),
+                        head_sha
+                    ),
+                    String::new(),
+                )
+            }
+        }
+        ("GET", "/repos/example/project/issues/42/comments") => {
+            let guard = state.lock().expect("state mutex");
+            (
+                200,
+                "application/json",
+                submit_comments_json(&guard.issue_comments),
+                String::new(),
+            )
+        }
+        ("GET", "/repos/example/project/pulls/42/comments") => {
+            let guard = state.lock().expect("state mutex");
+            (
+                200,
+                "application/json",
+                submit_comments_json(&guard.pull_comments),
+                String::new(),
+            )
+        }
+        ("POST", "/repos/example/project/issues/42/comments") => {
+            let mut guard = state.lock().expect("state mutex");
+            guard.next_id += 1;
+            let id = guard.next_id;
+            guard.issue_posts.push(request.body.clone());
+            guard.issue_comments.push((id, request.body.clone()));
+            (
+                201,
+                "application/json",
+                submit_created_json(id, "issuecomment"),
+                String::new(),
+            )
+        }
+        ("POST", "/repos/example/project/pulls/42/comments") => {
+            let mut guard = state.lock().expect("state mutex");
+            let attempt = guard.pull_posts.len() + 1;
+            guard.pull_posts.push(request.body.clone());
+            if guard.first_pull_post_rate_limited && attempt == 1 {
+                return (
+                    403,
+                    "application/json",
+                    r#"{"message":"rate limited"}"#.to_owned(),
+                    "Retry-After: 0\r\n".to_owned(),
+                );
+            }
+            guard.next_id += 1;
+            let id = guard.next_id;
+            guard.pull_comments.push((id, request.body.clone()));
+            if guard.first_pull_post_server_after_record && attempt == 1 {
+                return (
+                    500,
+                    "application/json",
+                    r#"{"message":"boom"}"#.to_owned(),
+                    String::new(),
+                );
+            }
+            (
+                201,
+                "application/json",
+                submit_created_json(id, "pullrequestreviewcomment"),
+                String::new(),
+            )
+        }
+        _ => (
+            404,
+            "application/json",
+            r#"{"message":"not found"}"#.to_owned(),
+            String::new(),
+        ),
+    }
+}
+
+fn submit_write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &str,
+    extra_headers: &str,
+) -> std::io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n{extra_headers}connection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn run_submit(args: &[String], cwd: &Path, home: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args(args)
+        .current_dir(cwd)
+        .env("HOME", home)
+        .env("GITHUB_TOKEN", SUBMIT_TOKEN)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("OPENFOX_USER_CONFIG")
+        .output()
+        .expect("openfox binary runs")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn submit_entry_full(
+    id: &str,
+    kind: &str,
+    start_line: u64,
+    end_line: u64,
+    body: &str,
+    side: Option<&str>,
+    selected_text: Option<&str>,
+    anchor_path: Option<&str>,
+) -> serde_json::Value {
+    let mut value = serde_json::json!({
+        "id": id,
+        "kind": kind,
+        "target": {
+            "file_path": "src/example.rs",
+            "finding_id": null,
+            "start_line": start_line,
+            "end_line": end_line,
+        },
+        "body": body,
+        "created_at": "2026-01-01T00:00:00Z",
+    });
+    if let Some(side) = side {
+        value["target"]["side"] = serde_json::json!(side);
+    }
+    if let Some(selected_text) = selected_text {
+        value["selected_text"] = serde_json::json!(selected_text);
+    }
+    if let Some(anchor_path) = anchor_path {
+        value["anchor_path"] = serde_json::json!(anchor_path);
+    }
+    value
+}
+
+fn submit_entry(
+    id: &str,
+    kind: &str,
+    start_line: u64,
+    end_line: u64,
+    body: &str,
+) -> serde_json::Value {
+    submit_entry_full(id, kind, start_line, end_line, body, None, None, None)
+}
+
+fn write_submit_doc(dir: &Path, entries: serde_json::Value, repository_id: u64) -> PathBuf {
+    let doc = serde_json::json!({
+        "schema_version": "2",
+        "review_id": REVIEW_1,
+        "repository_id": repository_id,
+        "pull_request_number": 42,
+        "head_sha": HEAD_SHA,
+        "feedback": entries,
+    });
+    let path = dir.join("feedback.json");
+    fs::write(
+        &path,
+        serde_json::to_string_pretty(&doc).expect("serialize feedback doc"),
+    )
+    .expect("write feedback doc");
+    path
+}
+
+fn submit_args(input: &Path, base_url: &str) -> Vec<String> {
+    s(&[
+        "feedback",
+        "submit",
+        input.to_str().expect("utf8 input path"),
+        "--repo",
+        "example/project",
+        "--github-base-url",
+        base_url,
+        "--min-interval-secs",
+        "0",
+    ])
+}
+
+fn submit_marker(id: &str) -> String {
+    format!("<!-- openfox-feedback:{id} -->")
+}
+
+fn find_post<'a>(posts: &'a [serde_json::Value], id: &str) -> &'a serde_json::Value {
+    let marker = submit_marker(id);
+    posts
+        .iter()
+        .find(|post| {
+            post["body"]
+                .as_str()
+                .is_some_and(|body| body.contains(&marker))
+        })
+        .unwrap_or_else(|| panic!("post with marker {marker}"))
+}
+
+#[test]
+fn submit_happy_mixed_inline_and_general() {
+    let dir = temp_dir("submit-happy");
+    let home = temp_dir("submit-happy-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([
+        submit_entry("inline1", "finding_comment", 2, 2, "check this line"),
+        submit_entry_full(
+            "multi1",
+            "finding_comment",
+            3,
+            4,
+            "spans two lines",
+            Some("RIGHT"),
+            None,
+            None
+        ),
+        submit_entry_full(
+            "text1",
+            "text_annotation",
+            2,
+            2,
+            "clarify this",
+            None,
+            Some("old two"),
+            Some("src/example.rs")
+        ),
+        submit_entry("general1", "general_comment", 1, 1, "overall looks good"),
+    ]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains(
+            "summary: submitted=4 already_submitted=0 failed=0 invalid_anchor=0 uncertain=0 total=4"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains(SUBMIT_TOKEN), "token leaked: {out}");
+    assert!(!stderr(&output).contains(SUBMIT_TOKEN), "token leaked");
+
+    let pulls = stub.pull_posts();
+    assert_eq!(pulls.len(), 3, "inline posts: {pulls:?}");
+    let inline = find_post(&pulls, "inline1");
+    assert_eq!(inline["commit_id"], HEAD_SHA);
+    assert_eq!(inline["path"], "src/example.rs");
+    assert_eq!(inline["line"], 2);
+    assert_eq!(inline["side"], "RIGHT");
+    assert!(
+        inline.get("start_line").is_none_or(|v| v.is_null()),
+        "single-line post must omit start_line: {inline}"
+    );
+    assert!(
+        inline["body"]
+            .as_str()
+            .expect("body")
+            .contains("check this line")
+    );
+    assert!(
+        inline["body"]
+            .as_str()
+            .expect("body")
+            .contains(&submit_marker("inline1"))
+    );
+
+    let multi = find_post(&pulls, "multi1");
+    assert_eq!(multi["start_line"], 3);
+    assert_eq!(multi["start_side"], "RIGHT");
+    assert_eq!(multi["line"], 4);
+    assert_eq!(multi["side"], "RIGHT");
+    assert_eq!(multi["commit_id"], HEAD_SHA);
+
+    let text = find_post(&pulls, "text1");
+    let text_body = text["body"].as_str().expect("body");
+    assert!(text_body.contains("\nSelected: old two"), "{text_body}");
+    assert!(
+        text_body.contains("\nAnchor: src/example.rs"),
+        "{text_body}"
+    );
+    assert!(text_body.contains(&submit_marker("text1")), "{text_body}");
+
+    let issues = stub.issue_posts();
+    assert_eq!(issues.len(), 1, "general posts: {issues:?}");
+    assert!(issues[0].contains("overall looks good"), "{}", issues[0]);
+    assert!(
+        issues[0].contains(&submit_marker("general1")),
+        "{}",
+        issues[0]
+    );
+
+    let ledger = dir.join("feedback.json.openfox-ledger.json");
+    assert!(ledger.exists(), "default ledger written next to input");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_stale_head_exits8_no_posts() {
+    let dir = temp_dir("submit-stale");
+    let home = temp_dir("submit-stale-home");
+    let stub = SubmitStub::start();
+    stub.state.lock().expect("state mutex").head_sha = "1".repeat(40);
+    let entries = serde_json::json!([submit_entry("inline1", "finding_comment", 2, 2, "hi")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 8, "stderr: {}", stderr(&output));
+    assert!(stderr(&output).contains("stale"), "{}", stderr(&output));
+    assert_eq!(stub.post_count(), 0, "stale submit must not post");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_wrong_repository_id_exits8_no_posts() {
+    let dir = temp_dir("submit-wrong-repo");
+    let home = temp_dir("submit-wrong-repo-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([submit_entry("inline1", "finding_comment", 2, 2, "hi")]);
+    let input = write_submit_doc(&dir, entries, 999);
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 8, "stderr: {}", stderr(&output));
+    assert_eq!(stub.post_count(), 0, "stale submit must not post");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_invalid_anchor_partial_exit1() {
+    let dir = temp_dir("submit-invalid");
+    let home = temp_dir("submit-invalid-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([
+        submit_entry("good1", "finding_comment", 2, 2, "fine"),
+        submit_entry("bad1", "finding_comment", 99, 99, "nowhere"),
+    ]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("bad1: invalid_anchor"), "{out}");
+    assert!(out.contains("good1: submitted"), "{out}");
+    assert!(
+        out.contains(
+            "summary: submitted=1 already_submitted=0 failed=0 invalid_anchor=1 uncertain=0 total=2"
+        ),
+        "{out}"
+    );
+    let pulls = stub.pull_posts();
+    assert_eq!(pulls.len(), 1, "only the valid anchor posts: {pulls:?}");
+    assert!(
+        find_post(&pulls, "good1")["body"]
+            .as_str()
+            .expect("body")
+            .contains("fine")
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_duplicate_second_run_already_submitted() {
+    let dir = temp_dir("submit-dup");
+    let home = temp_dir("submit-dup-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([
+        submit_entry("inline1", "finding_comment", 2, 2, "check"),
+        submit_entry("general1", "general_comment", 1, 1, "overall"),
+    ]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let args = submit_args(&input, &stub.base_url);
+    let first = run_submit(&args, &dir, &home);
+    assert_eq!(code(&first), 0, "stderr: {}", stderr(&first));
+    assert_eq!(stub.post_count(), 2);
+
+    let mut json_args = args.clone();
+    json_args.push("--json".to_owned());
+    let second = run_submit(&json_args, &dir, &home);
+    assert_eq!(code(&second), 0, "stderr: {}", stderr(&second));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&second).trim()).expect("one JSON object");
+    assert_eq!(value["already_submitted"], 2, "{value}");
+    assert_eq!(value["total"], 2, "{value}");
+    for result in value["results"].as_array().expect("results array") {
+        assert_eq!(result["status"], "already_submitted", "{result}");
+    }
+    assert_eq!(stub.post_count(), 2, "second run must not post again");
+    assert_no_panic(&second);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_reconcile_after_server_error_no_second_post() {
+    let dir = temp_dir("submit-reconcile");
+    let home = temp_dir("submit-reconcile-home");
+    let stub = SubmitStub::start();
+    stub.state
+        .lock()
+        .expect("state mutex")
+        .first_pull_post_server_after_record = true;
+    let entries = serde_json::json!([submit_entry("solo1", "finding_comment", 2, 2, "check")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("solo1: already_submitted"), "{out}");
+    assert_eq!(stub.pull_posts().len(), 1, "reconcile must not repost");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_rate_limited_retries_then_submitted() {
+    let dir = temp_dir("submit-ratelimit");
+    let home = temp_dir("submit-ratelimit-home");
+    let stub = SubmitStub::start();
+    stub.state
+        .lock()
+        .expect("state mutex")
+        .first_pull_post_rate_limited = true;
+    let entries = serde_json::json!([submit_entry("solo1", "finding_comment", 2, 2, "check")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("solo1: submitted"), "{out}");
+    assert_eq!(stub.pull_posts().len(), 2, "rate-limited post retried once");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_never_prints_token_on_error() {
+    let dir = temp_dir("submit-token");
+    let home = temp_dir("submit-token-home");
+    let stub = SubmitStub::start();
+    stub.state.lock().expect("state mutex").head_sha = "1".repeat(40);
+    let entries = serde_json::json!([submit_entry("inline1", "finding_comment", 2, 2, "hi")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--json".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 8, "stderr: {}", stderr(&output));
+    assert!(!stdout(&output).contains(SUBMIT_TOKEN), "token in stdout");
+    assert!(!stderr(&output).contains(SUBMIT_TOKEN), "token in stderr");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_dry_run_posts_nothing_and_writes_no_ledger() {
+    let dir = temp_dir("submit-dry");
+    let home = temp_dir("submit-dry-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([
+        submit_entry("inline1", "finding_comment", 2, 2, "check"),
+        submit_entry("bad1", "finding_comment", 99, 99, "nowhere"),
+    ]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--dry-run".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("inline1: would_submit"), "{out}");
+    assert!(out.contains("bad1: invalid_anchor"), "{out}");
+    assert_eq!(stub.post_count(), 0, "dry-run must not post");
+    assert!(
+        !dir.join("feedback.json.openfox-ledger.json").exists(),
+        "dry-run must not write a ledger"
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_fallback_general_posts_issue_comment_with_target_prefix() {
+    let dir = temp_dir("submit-fallback");
+    let home = temp_dir("submit-fallback-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([submit_entry("bad1", "finding_comment", 99, 99, "nowhere")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--fallback-general".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("bad1: submitted (fallback_general)"), "{out}");
+    assert_eq!(stub.pull_posts().len(), 0);
+    let issues = stub.issue_posts();
+    assert_eq!(
+        issues.len(),
+        1,
+        "fallback posts one issue comment: {issues:?}"
+    );
+    assert!(
+        issues[0].contains("src/example.rs:99-99: nowhere"),
+        "{}",
+        issues[0]
+    );
+    assert!(issues[0].contains(&submit_marker("bad1")), "{}", issues[0]);
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_seeded_uncertain_fallback_reconciles_via_issue_list() {
+    let dir = temp_dir("submit-seeded-uncertain");
+    let home = temp_dir("submit-seeded-uncertain-home");
+    let stub = SubmitStub::start();
+    // The entry was previously posted as a general (issue) comment via
+    // --fallback-general, but its outcome was recorded `uncertain`. The
+    // rerun must find the marker on the ISSUE list, not the pull list.
+    stub.state
+        .lock()
+        .expect("state mutex")
+        .issue_comments
+        .push((
+            7001,
+            format!("src/example.rs:99-99: nowhere\n{}", submit_marker("bad1")),
+        ));
+    let entries = serde_json::json!([submit_entry("bad1", "finding_comment", 99, 99, "nowhere")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    fs::write(
+        dir.join("feedback.json.openfox-ledger.json"),
+        serde_json::json!({
+            "entries": {
+                "bad1": {
+                    "id": "bad1",
+                    "status": "uncertain",
+                    "github_id": null,
+                    "html_url": null,
+                    "error": "transport: timed out",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("write seeded ledger");
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--fallback-general".to_owned());
+    args.push("--json".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&output).trim()).expect("one JSON object");
+    assert_eq!(
+        value["results"][0]["status"], "already_submitted",
+        "{value}"
+    );
+    assert_eq!(stub.post_count(), 0, "reconciled entry must not repost");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_unwritable_ledger_fails_before_any_post() {
+    let dir = temp_dir("submit-ledger-preflight");
+    let home = temp_dir("submit-ledger-preflight-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([submit_entry("inline1", "finding_comment", 2, 2, "check")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--ledger".to_owned());
+    args.push(
+        dir.join("missing-dir")
+            .join("ledger.json")
+            .to_str()
+            .expect("utf8 ledger path")
+            .to_owned(),
+    );
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    assert_eq!(stub.post_count(), 0, "preflight must fail before posting");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}

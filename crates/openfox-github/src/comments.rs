@@ -1,5 +1,7 @@
 //! Artifact review-comment upsert: find the bot's marker comment, else post new.
 
+use serde::Serialize;
+
 use crate::client::{CommentBody, CommentWire, GithubClient, parse_json, validate_segment};
 use crate::error::{GithubError, redact};
 
@@ -27,8 +29,8 @@ impl GithubClient {
         validate_segment("owner", owner)?;
         validate_segment("repo", name)?;
         let existing = self.find_review_comment(owner, name, pr_number).await?;
-        let payload = CommentBody { body };
         if let Some(comment) = existing {
+            let payload = CommentBody { body };
             let url = format!(
                 "{}/repos/{owner}/{name}/issues/comments/{}",
                 self.base_url, comment.id
@@ -47,24 +49,93 @@ impl GithubClient {
                 created: false,
             })
         } else {
-            let url = format!(
-                "{}/repos/{owner}/{name}/issues/{pr_number}/comments",
-                self.base_url
-            );
-            let request = self
-                .http
-                .post(&url)
-                .bearer_auth(&self.token.0)
-                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .json(&payload);
-            let wire: CommentWire = self.execute_json(request).await?;
-            Ok(ReviewComment {
-                id: wire.id,
-                html_url: wire.html_url.unwrap_or_default(),
-                created: true,
-            })
+            self.create_issue_comment(owner, name, pr_number, body)
+                .await
         }
+    }
+
+    /// Post a general conversation comment on a pull request (or issue):
+    /// `POST /repos/{owner}/{repo}/issues/{number}/comments`.
+    pub async fn create_issue_comment(
+        &self,
+        owner: &str,
+        name: &str,
+        pr_number: u64,
+        body: &str,
+    ) -> Result<ReviewComment, GithubError> {
+        validate_segment("owner", owner)?;
+        validate_segment("repo", name)?;
+        let url = format!(
+            "{}/repos/{owner}/{name}/issues/{pr_number}/comments",
+            self.base_url
+        );
+        let payload = CommentBody { body };
+        let request = self
+            .http
+            .post(&url)
+            .bearer_auth(&self.token.0)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&payload);
+        let wire: CommentWire = self.execute_json(request).await?;
+        Ok(ReviewComment {
+            id: wire.id,
+            html_url: wire.html_url.unwrap_or_default(),
+            created: true,
+        })
+    }
+
+    /// Post an inline review comment on a pull request:
+    /// `POST /repos/{owner}/{repo}/pulls/{number}/comments`.
+    ///
+    /// Sends `line`/`side` (and `start_line`/`start_side` when set); the
+    /// deprecated `position` field is never sent. A half-set
+    /// `start_line`/`start_side` pair, or a `side`/`start_side` other than
+    /// `LEFT`/`RIGHT`, is rejected with [`GithubError::InvalidInput`]
+    /// before any request is sent.
+    pub async fn create_pull_request_comment(
+        &self,
+        owner: &str,
+        name: &str,
+        pr_number: u64,
+        request_body: &PullRequestCommentRequest,
+    ) -> Result<ReviewComment, GithubError> {
+        validate_segment("owner", owner)?;
+        validate_segment("repo", name)?;
+        if request_body.start_line.is_some() != request_body.start_side.is_some() {
+            return Err(GithubError::InvalidInput(
+                "start_line and start_side must be set together".to_owned(),
+            ));
+        }
+        if !matches!(request_body.side.as_str(), "LEFT" | "RIGHT") {
+            return Err(GithubError::InvalidInput(
+                "side must be LEFT or RIGHT".to_owned(),
+            ));
+        }
+        if let Some(start_side) = request_body.start_side.as_deref()
+            && !matches!(start_side, "LEFT" | "RIGHT")
+        {
+            return Err(GithubError::InvalidInput(
+                "start_side must be LEFT or RIGHT".to_owned(),
+            ));
+        }
+        let url = format!(
+            "{}/repos/{owner}/{name}/pulls/{pr_number}/comments",
+            self.base_url
+        );
+        let request = self
+            .http
+            .post(&url)
+            .bearer_auth(&self.token.0)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(request_body);
+        let wire: CommentWire = self.execute_json(request).await?;
+        Ok(ReviewComment {
+            id: wire.id,
+            html_url: wire.html_url.unwrap_or_default(),
+            created: true,
+        })
     }
 
     async fn find_review_comment(
@@ -124,6 +195,27 @@ pub struct IssueComment {
     pub user_type: Option<String>,
 }
 
+/// Request body for [`GithubClient::create_pull_request_comment`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PullRequestCommentRequest {
+    /// Comment text.
+    pub body: String,
+    /// Commit SHA the comment anchors to.
+    pub commit_id: String,
+    /// Path of the file being commented on.
+    pub path: String,
+    /// Line number in `path` (the end line for a multi-line comment).
+    pub line: u64,
+    /// Side of the diff: `LEFT` or `RIGHT`.
+    pub side: String,
+    /// First line of a multi-line comment; omitted from the wire when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u64>,
+    /// Side of `start_line`; omitted from the wire when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_side: Option<String>,
+}
+
 impl GithubClient {
     /// List PR conversation comments for feedback ingestion: pages of
     /// 100 in order, following `Link` pagination, capped at
@@ -136,13 +228,39 @@ impl GithubClient {
     ) -> Result<Vec<IssueComment>, GithubError> {
         validate_segment("owner", owner)?;
         validate_segment("repo", name)?;
+        let base = format!(
+            "{}/repos/{owner}/{name}/issues/{pr_number}/comments",
+            self.base_url
+        );
+        self.list_comments(&base).await
+    }
+
+    /// List inline PR review comments: pages of 100 in order, following
+    /// `Link` pagination, capped at [`MAX_COMMENT_PAGES`] pages (see
+    /// [`GithubClient::list_issue_comments`]).
+    pub async fn list_pull_request_comments(
+        &self,
+        owner: &str,
+        name: &str,
+        pr_number: u64,
+    ) -> Result<Vec<IssueComment>, GithubError> {
+        validate_segment("owner", owner)?;
+        validate_segment("repo", name)?;
+        let base = format!(
+            "{}/repos/{owner}/{name}/pulls/{pr_number}/comments",
+            self.base_url
+        );
+        self.list_comments(&base).await
+    }
+
+    async fn list_comments(
+        &self,
+        comments_base_url: &str,
+    ) -> Result<Vec<IssueComment>, GithubError> {
         let mut out = Vec::new();
         let mut page = 1u32;
         loop {
-            let url = format!(
-                "{}/repos/{owner}/{name}/issues/{pr_number}/comments?per_page={COMMENTS_PER_PAGE}&page={page}",
-                self.base_url
-            );
+            let url = format!("{comments_base_url}?per_page={COMMENTS_PER_PAGE}&page={page}");
             let request = self
                 .http
                 .get(&url)

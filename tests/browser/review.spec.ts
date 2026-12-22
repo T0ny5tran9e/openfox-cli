@@ -356,19 +356,28 @@ test("malicious finding payloads stay inert text", async ({ page }) => {
 });
 
 interface ExportedEntry {
+  readonly id?: string;
   readonly kind: string;
   readonly body: string;
+  readonly created_at?: string;
+  readonly selected_text?: string;
+  readonly anchor_path?: string;
+  readonly element_selector?: string;
   readonly target: {
     readonly file_path: string;
     readonly finding_id?: string;
     readonly start_line: number;
     readonly end_line: number;
+    readonly side?: string;
   };
 }
 
 interface ExportedFeedback {
   readonly schema_version: string;
   readonly review_id: string;
+  readonly repository_id?: number;
+  readonly pull_request_number?: number;
+  readonly base_sha?: string;
   readonly head_sha: string;
   readonly feedback: readonly ExportedEntry[];
 }
@@ -412,8 +421,11 @@ test("feedback note captures, bans markup, and exports JSON", async ({
     .locator("#feedback-export-output")
     .inputValue();
   const exported: ExportedFeedback = JSON.parse(raw);
-  expect(exported.schema_version).toBe("1");
+  expect(exported.schema_version).toBe("2");
   expect(exported.review_id).toBe("review_browser1");
+  expect(exported.repository_id).toBe(123);
+  expect(exported.pull_request_number).toBe(42);
+  expect(exported.base_sha).toBe("1111111111111111111111111111111111111111");
   expect(exported.head_sha).toBe("2222222222222222222222222222222222222222");
   expect(exported.feedback).toHaveLength(1);
   const entry: ExportedEntry | undefined = exported.feedback[0];
@@ -423,11 +435,191 @@ test("feedback note captures, bans markup, and exports JSON", async ({
   expect(entry?.target.finding_id).toBe("finding_1");
   expect(entry?.target.start_line).toBe(2);
   expect(entry?.target.end_line).toBe(2);
+  expect(entry?.target.side).toBe("RIGHT");
 
   await expect(page.locator("#feedback-unsubmitted-banner")).toBeHidden();
   await expect(page.locator("#feedback-list .feedback-submitted")).toHaveCount(
     1,
   );
+});
+
+test("seeded ofx:notes local notes appear in the v2 export", async ({ page }) => {
+  const { externalRequests, consoleErrors } = await openFixture(page);
+  await page.evaluate(() => {
+    window.localStorage.setItem(
+      "ofx:notes:review_browser1",
+      JSON.stringify([
+        {
+          id: "local-1700000000000",
+          filePath: "src/model.rs",
+          line: 2,
+          side: "additions",
+          body: "Seeded local note",
+          author: "you",
+          local: true,
+        },
+        {
+          id: "local-1700000001000",
+          filePath: "src/model.rs",
+          line: 10,
+          side: "deletions",
+          body: "Seeded deletion note",
+          author: "you",
+          local: true,
+        },
+        {
+          id: "db-99",
+          filePath: "src/model.rs",
+          line: 12,
+          side: "additions",
+          body: "Seed thread must be skipped",
+          author: "reviewer",
+          local: false,
+          seed: true,
+        },
+        {
+          id: "local-1700000002000",
+          filePath: "src/model.rs",
+          line: 2,
+          side: "additions",
+          body: "   ",
+          author: "you",
+          local: true,
+        },
+        "malformed",
+      ]),
+    );
+  });
+
+  await page.locator("#feedback-export").click();
+  await expect(page.locator("#feedback-export-output")).toBeVisible();
+  const raw: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exported: ExportedFeedback = JSON.parse(raw);
+  expect(exported.schema_version).toBe("2");
+  expect(exported.base_sha).toBe("1111111111111111111111111111111111111111");
+  expect(exported.feedback).toHaveLength(2);
+
+  const first: ExportedEntry | undefined = exported.feedback[0];
+  const second: ExportedEntry | undefined = exported.feedback[1];
+  expect(first?.kind).toBe("line_comment");
+  expect(first?.body).toBe("Seeded local note");
+  expect(first?.target).toEqual({
+    file_path: "src/model.rs",
+    start_line: 2,
+    end_line: 2,
+    side: "RIGHT",
+  });
+  expect(first?.created_at).toBe("2023-11-14T22:13:20.000Z");
+  expect(first?.id).toBeDefined();
+  expect(second?.kind).toBe("line_comment");
+  expect(second?.body).toBe("Seeded deletion note");
+  expect(second?.target).toEqual({
+    file_path: "src/model.rs",
+    start_line: 10,
+    end_line: 10,
+    side: "LEFT",
+  });
+  expect(second?.created_at).toBe("2023-11-14T22:13:21.000Z");
+  expect(second?.id).toBeDefined();
+  expect(second?.id).not.toBe(first?.id);
+
+  const stored: unknown = await page.evaluate(() => {
+    const storedRaw = window.localStorage.getItem("ofx:notes:review_browser1");
+    return storedRaw === null ? null : (JSON.parse(storedRaw) as unknown);
+  });
+  expect(stored).toEqual([
+    expect.objectContaining({
+      body: "Seeded local note",
+      feedbackId: first?.id,
+    }),
+    expect.objectContaining({
+      body: "Seeded deletion note",
+      feedbackId: second?.id,
+    }),
+    expect.objectContaining({ body: "Seed thread must be skipped" }),
+    expect.objectContaining({ body: "   " }),
+    "malformed",
+  ]);
+
+  await page.locator("#feedback-export").click();
+  const rawAgain: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exportedAgain: ExportedFeedback = JSON.parse(rawAgain);
+  expect(exportedAgain.feedback).toHaveLength(2);
+  expect(exportedAgain.feedback.map((entry) => entry.id)).toEqual(
+    exported.feedback.map((entry) => entry.id),
+  );
+  expect(externalRequests).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test("text annotation exports structured selection fields, not body markers", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await page.evaluate(() => {
+    const node = document.querySelector("#finding-finding_1 .fdesc");
+    if (!node) {
+      throw new Error("finding description missing");
+    }
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  const note = page.locator("#feedback-selection-note");
+  await expect(note).toBeVisible();
+  await note.fill("Text annotation note");
+  await page
+    .locator('#feedback-active-form button[type="submit"]')
+    .click();
+  await page.locator("#feedback-export").click();
+  await expect(page.locator("#feedback-export-output")).toBeVisible();
+  const raw: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exported: ExportedFeedback = JSON.parse(raw);
+  expect(exported.schema_version).toBe("2");
+  expect(exported.feedback).toHaveLength(1);
+  const entry: ExportedEntry | undefined = exported.feedback[0];
+  expect(entry?.kind).toBe("text_annotation");
+  expect(entry?.body).toBe("Text annotation note");
+  expect(entry?.selected_text).toContain("Invalid state transition");
+  expect(entry?.anchor_path).toContain("(offsets ");
+  expect(entry?.target.file_path).toBe("src/model.rs");
+});
+
+test("element annotation exports structured element_selector, not a body marker", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await page.locator("#feedback-element-toggle").click();
+  await page.locator("#finding-finding_1 .floc").click();
+  const note = page.locator("#feedback-element-note");
+  await expect(note).toBeVisible();
+  await note.fill("Element annotation note");
+  await page
+    .locator('#feedback-active-form button[type="submit"]')
+    .click();
+  await page.locator("#feedback-export").click();
+  await expect(page.locator("#feedback-export-output")).toBeVisible();
+  const raw: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exported: ExportedFeedback = JSON.parse(raw);
+  expect(exported.schema_version).toBe("2");
+  expect(exported.feedback).toHaveLength(1);
+  const entry: ExportedEntry | undefined = exported.feedback[0];
+  expect(entry?.kind).toBe("element_annotation");
+  expect(entry?.body).toBe("Element annotation note");
+  expect(entry?.element_selector).toContain("floc");
+  expect(entry?.target.file_path).toBe("src/model.rs");
+  expect(entry?.target.finding_id).toBe("finding_1");
 });
 
 test("key-change checks persist across reload while marks stay ephemeral", async ({

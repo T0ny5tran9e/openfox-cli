@@ -3,9 +3,9 @@
 use crate::SCHEMA_VERSION;
 use crate::error::SchemaError;
 
-/// The Feedback IR version. Feedback stays on its own version line (`"1"`)
-/// even though the Review IR moved to `"2"`; the two shapes are independent.
-pub const FEEDBACK_SCHEMA_VERSION: &str = "1";
+/// The Feedback IR version. Feedback stays on its own version line (`"2"`)
+/// even though the Review IR moved to `"3"`; the two shapes are independent.
+pub const FEEDBACK_SCHEMA_VERSION: &str = "2";
 
 /// Reject any version other than the Review IR version this build understands
 /// (fail closed).

@@ -81,7 +81,7 @@ Every command accepts the global `--json` flag (exactly one JSON object on stdou
 | `openfox diff` | Changed-file inventory as JSON, no agent call |
 | `openfox render --input <IR> --output <FILE>` | Render one offline HTML file (or `--format md`); embeds the diff when resolvable; `--host-html <domain>` also publishes it to surge.sh (public URL, needs `SURGE_TOKEN`) |
 | `openfox prep` / `openfox show` / `openfox serve` | Deterministic prep artifact; validate + store agent segments and export HTML; serve a stored run over loopback HTTP |
-| `openfox feedback inspect` / `validate` | Show what a feedback file targets; check schema, generation, and head SHA |
+| `openfox feedback inspect` / `validate` / `submit` | Show what a feedback file targets; check schema, generation, and head SHA; post each entry to GitHub as its own PR comment (stale-checked, inline-anchor-validated, ledger-backed; opt-in, needs `GITHUB_TOKEN`) |
 | `openfox provider list` / `check` | List known providers; probe one |
 | `openfox doctor` | Report local readiness; installs nothing |
 | `openfox install <AGENT>` | Copy shipped agent artifacts (`opencode`, `claude-code`, `pi`, `cursor`) into project or global scope |

@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use openfox_diff::{DiffError, DiffSnapshot, FileStatus, LineKind, acquire, resolve_ref};
+use openfox_diff::{
+    DiffError, DiffFileSection, DiffSnapshot, FileStatus, LineKind, acquire, parse_unified_diff,
+    resolve_ref,
+};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -582,4 +585,110 @@ fn snapshot_serde_round_trips_and_legacy_files_default_ignored_false() {
     let legacy: DiffSnapshot = serde_json::from_value(value).expect("legacy snapshot parses");
     assert!(legacy.files.iter().all(|f| !f.ignored));
     assert_eq!(legacy, snapshot);
+}
+
+#[test]
+fn parse_unified_diff_multi_file_paths_and_hunks() {
+    let patch = r#"diff --git a/src/a.rs b/src/a.rs
+index 1111111..2222222 100644
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,2 +1,2 @@
+ one
+-two
++TWO
+diff --git a/src/b.rs b/src/b.rs
+index 3333333..4444444 100644
+--- a/src/b.rs
++++ b/src/b.rs
+@@ -1 +1,2 @@
+ one
++added
+"#;
+    let sections: Vec<DiffFileSection> = parse_unified_diff(patch).expect("parse unified diff");
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0].path, "src/a.rs");
+    assert!(!sections[0].binary);
+    assert_eq!(sections[0].hunks.len(), 1);
+    assert!(sections[0].hunks[0].contains_old(2));
+    assert!(sections[0].hunks[0].contains_new(2));
+    assert_eq!(sections[1].path, "src/b.rs");
+    assert_eq!(sections[1].hunks.len(), 1);
+    assert_eq!(sections[1].hunks[0].lines.len(), 2);
+}
+
+#[test]
+fn parse_unified_diff_rename_uses_new_path() {
+    let patch = r#"diff --git a/old.txt b/new.txt
+similarity index 90%
+rename from old.txt
+rename to new.txt
+index 1111111..2222222 100644
+--- a/old.txt
++++ b/new.txt
+@@ -1 +1 @@
+-one
++ONE
+"#;
+    let sections = parse_unified_diff(patch).expect("parse rename diff");
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].path, "new.txt");
+    assert_eq!(sections[0].hunks.len(), 1);
+
+    // Pure rename: no hunks and no ---/+++ pair, so the path must come
+    // from `rename to` alone.
+    let pure = "diff --git a/old.txt b/new.txt\n\
+        similarity index 100%\n\
+        rename from old.txt\n\
+        rename to new.txt\n";
+    let sections = parse_unified_diff(pure).expect("parse pure rename diff");
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].path, "new.txt");
+    assert!(sections[0].hunks.is_empty());
+}
+
+#[test]
+fn parse_unified_diff_deletion_uses_old_path() {
+    let patch = r#"diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+index 1111111..0000000
+--- a/gone.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-one
+-two
+"#;
+    let sections = parse_unified_diff(patch).expect("parse deletion diff");
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].path, "gone.txt");
+    assert_eq!(sections[0].hunks.len(), 1);
+    assert_eq!(sections[0].hunks[0].old_count, 2);
+}
+
+#[test]
+fn parse_unified_diff_binary_section_and_empty_input() {
+    let patch = "diff --git a/logo.bin b/logo.bin\n\
+        index 1111111..2222222 100644\n\
+        Binary files a/logo.bin and b/logo.bin differ\n";
+    let sections = parse_unified_diff(patch).expect("parse binary diff");
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].path, "logo.bin");
+    assert!(sections[0].binary);
+    assert!(sections[0].hunks.is_empty());
+    assert!(parse_unified_diff("").expect("empty diff").is_empty());
+}
+
+#[test]
+fn parse_unified_diff_malformed_input_is_parse_error() {
+    for bad in [
+        "not a diff\n",
+        "diff --git a/f.txt b/f.txt\n@@ nonsense @@\n",
+        "diff --git \n",
+    ] {
+        let err = parse_unified_diff(bad).expect_err("malformed input must fail");
+        assert!(
+            matches!(err, DiffError::Parse { .. }),
+            "{bad:?}: expected Parse, got {err:?}"
+        );
+    }
 }

@@ -19,18 +19,31 @@
 // start_line/end_line, so every mode resolves a best-effort file+range):
 // 1. Finding note: bound to the clicked finding card; file/lines come from
 //    window.__openfoxReview.findings when present, else the card datasets.
+//    The target carries the finding's side (LEFT/RIGHT, default RIGHT).
 // 2. Text annotation: the live Selection Range snapshot (text, anchor
 //    element path, offsets) is captured at mouseup. File context comes
 //    from the closest [data-file-path] ancestor (diff viewer, Todo 16);
 //    line range from a [data-line] ancestor if present, else 1..1. The
-//    selected-text snapshot rides in the exported body under a
-//    "Selected:" marker because the IR has no selection field.
+//    snapshot is stored in the structured selected_text / anchor_path
+//    fields (anchor_path carries the offsets appended as
+//    " (offsets S-E)"); the exported body is the user's text only.
 // 3. Element annotation: a CSS selector path (id / classes / nth-of-type
 //    chain, depth capped) identifies the clicked element; it is recorded
-//    in the body under a "Selector:" marker for the same reason. File
-//    context resolves like mode 2, falling back to the first review file.
+//    in the structured element_selector field and the exported body is
+//    the user's text only. File context resolves like mode 2, falling
+//    back to the first review file.
 // 4. General comment: file chosen from a select populated from the review
 //    file inventory, lines 1..1.
+// 5. Local line notes (theme comment threads kept in
+//    localStorage["ofx:notes:" + review_id]): ingested only at export as
+//    line_comment entries (additions->RIGHT, deletions->LEFT). Seed notes
+//    (seed:true DB threads already submitted elsewhere) and malformed
+//    notes are skipped. Each ingested note gets a stable feedbackId
+//    written back to the store so re-exports keep the same entry id.
+//
+// Export emits schema_version "2" (base_sha included only when the review
+// carries one) and aborts with a status message when repository.id or
+// pull_request.number is missing. exportFeedback is the only export path.
 //
 // Draft state: while any entry is unsubmitted, the banner element
 // (.feedback-unsubmitted-banner) is visible and draft list items carry
@@ -194,15 +207,27 @@ function renderDraftList() {
   }
 }
 
-function addEntry(kind, target, body) {
-  entries.push({
+function addEntry(kind, target, body, structured) {
+  var entry = {
     id: makeId(),
     kind: kind,
     target: target,
     body: body,
     created_at: new Date().toISOString(),
     submitted: false
-  });
+  };
+  if (structured) {
+    if (typeof structured.selected_text === "string" && structured.selected_text.length > 0) {
+      entry.selected_text = structured.selected_text;
+    }
+    if (typeof structured.anchor_path === "string" && structured.anchor_path.length > 0) {
+      entry.anchor_path = structured.anchor_path;
+    }
+    if (typeof structured.element_selector === "string" && structured.element_selector.length > 0) {
+      entry.element_selector = structured.element_selector;
+    }
+  }
+  entries.push(entry);
   renderDraftList();
 }
 
@@ -240,6 +265,7 @@ function openFindingForm(card) {
   var filePath = (finding && finding.file_path) || datasetFile(card) || firstReviewFile();
   var startLine = finding && finding.start_line > 0 ? finding.start_line : 1;
   var endLine = finding && finding.end_line >= startLine ? finding.end_line : startLine;
+  var side = finding && finding.side === "LEFT" ? "LEFT" : "RIGHT";
 
   var host = document.getElementById("feedback-active-form");
   if (!host) {
@@ -258,7 +284,8 @@ function openFindingForm(card) {
       file_path: filePath,
       finding_id: findingId,
       start_line: startLine,
-      end_line: endLine
+      end_line: endLine,
+      side: side
     }, body);
     setStatus("Finding note added (not submitted).");
     while (host.firstChild) {
@@ -314,8 +341,7 @@ function showSelectionForm() {
     if (!body) {
       return;
     }
-    var snapshot = body + "\n\nSelected: " + lastSelection.text +
-      "\nAnchor: " + lastSelection.anchorPath +
+    var anchorPath = lastSelection.anchorPath +
       " (offsets " + lastSelection.startOffset + "-" + lastSelection.endOffset + ")";
     var target = {
       file_path: lastSelection.filePath,
@@ -325,7 +351,10 @@ function showSelectionForm() {
     if (lastSelection.findingId) {
       target.finding_id = lastSelection.findingId;
     }
-    addEntry("text_annotation", target, snapshot);
+    addEntry("text_annotation", target, body, {
+      selected_text: lastSelection.text,
+      anchor_path: anchorPath
+    });
     setStatus("Text annotation added (not submitted).");
     while (host.firstChild) {
       host.removeChild(host.firstChild);
@@ -365,7 +394,9 @@ function openElementForm(element) {
     if (finding) {
       target.finding_id = finding.id;
     }
-    addEntry("element_annotation", target, body + "\n\nSelector: " + selector);
+    addEntry("element_annotation", target, body, {
+      element_selector: selector
+    });
     setStatus("Element annotation added (not submitted).");
     while (host.firstChild) {
       host.removeChild(host.firstChild);
@@ -375,28 +406,134 @@ function openElementForm(element) {
   note.textarea.focus();
 }
 
+function localNoteCreatedAt(note) {
+  var match = typeof note.id === "string" ? note.id.match(/^local-(\d+)$/) : null;
+  if (match) {
+    var time = new Date(parseInt(match[1], 10));
+    if (Number.isFinite(time.getTime())) {
+      return time.toISOString();
+    }
+  }
+  return new Date().toISOString();
+}
+
+function ingestLocalNotes(review) {
+  var key = "ofx:notes:" + review.review_id;
+  var raw = null;
+  try {
+    raw = window.localStorage.getItem(key);
+  } catch {
+    return;
+  }
+  if (!raw) {
+    return;
+  }
+  var notes = null;
+  try {
+    notes = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(notes)) {
+    return;
+  }
+  var changed = false;
+  var seen = Object.create(null);
+  entries.forEach(function (entry) {
+    seen[entry.id] = true;
+  });
+  notes.forEach(function (note) {
+    if (!note || typeof note !== "object" || note.seed === true) {
+      return;
+    }
+    if (typeof note.filePath !== "string" || note.filePath.trim().length === 0) {
+      return;
+    }
+    if (typeof note.line !== "number" || !Number.isFinite(note.line) ||
+        Math.floor(note.line) !== note.line || note.line <= 0) {
+      return;
+    }
+    if (typeof note.body !== "string" || note.body.trim().length === 0) {
+      return;
+    }
+    if (note.side !== "additions" && note.side !== "deletions") {
+      return;
+    }
+    if (typeof note.feedbackId !== "string" || note.feedbackId.length === 0) {
+      note.feedbackId = (window.crypto && typeof window.crypto.randomUUID === "function")
+        ? window.crypto.randomUUID()
+        : makeId();
+      changed = true;
+    }
+    if (seen[note.feedbackId]) {
+      return;
+    }
+    seen[note.feedbackId] = true;
+    entries.push({
+      id: note.feedbackId,
+      kind: "line_comment",
+      target: {
+        file_path: note.filePath,
+        start_line: note.line,
+        end_line: note.line,
+        side: note.side === "deletions" ? "LEFT" : "RIGHT"
+      },
+      body: note.body,
+      created_at: localNoteCreatedAt(note),
+      submitted: false
+    });
+  });
+  if (changed) {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(notes));
+    } catch {
+    }
+  }
+}
+
 function exportFeedback() {
   var review = reviewData();
   if (!review || !review.review_id || !review.head_sha) {
     setStatus("Review data unavailable; cannot export yet.");
     return;
   }
+  var repositoryId = review.repository && review.repository.id;
+  var pullRequestNumber = review.pull_request && review.pull_request.number;
+  if (repositoryId === undefined || repositoryId === null || repositoryId === "" ||
+      pullRequestNumber === undefined || pullRequestNumber === null || pullRequestNumber === "") {
+    setStatus("Repository ID or pull request number missing; cannot export feedback.");
+    return;
+  }
+  ingestLocalNotes(review);
   var document_ = {
-    schema_version: "1",
+    schema_version: "2",
     review_id: review.review_id,
-    repository_id: review.repository && review.repository.id,
-    pull_request_number: review.pull_request && review.pull_request.number,
-    head_sha: review.head_sha,
-    feedback: entries.map(function (entry) {
-      return {
-        id: entry.id,
-        kind: entry.kind,
-        target: entry.target,
-        body: entry.body,
-        created_at: entry.created_at
-      };
-    })
+    repository_id: repositoryId,
+    pull_request_number: pullRequestNumber,
+    head_sha: review.head_sha
   };
+  if (review.base_sha) {
+    document_.base_sha = review.base_sha;
+  }
+  document_.feedback = entries.map(function (entry) {
+    var exported = {
+      id: entry.id,
+      kind: entry.kind,
+      target: entry.target,
+      body: entry.body,
+      created_at: entry.created_at
+    };
+    if (typeof entry.selected_text === "string" && entry.selected_text.length > 0) {
+      exported.selected_text = entry.selected_text;
+    }
+    if (typeof entry.anchor_path === "string" && entry.anchor_path.length > 0) {
+      exported.anchor_path = entry.anchor_path;
+    }
+    if (typeof entry.element_selector === "string" && entry.element_selector.length > 0) {
+      exported.element_selector = entry.element_selector;
+    }
+    return exported;
+  });
   var json = JSON.stringify(document_, null, 2);
   var output = document.getElementById("feedback-export-output");
   if (output) {

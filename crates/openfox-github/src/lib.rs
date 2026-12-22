@@ -22,7 +22,7 @@ pub mod error;
 pub mod feedback;
 
 pub use client::GithubClient;
-pub use comments::{IssueComment, ReviewComment};
+pub use comments::{IssueComment, PullRequestCommentRequest, ReviewComment};
 pub use error::GithubError;
 pub use feedback::parse_feedback_comment;
 

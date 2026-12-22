@@ -12,6 +12,13 @@
     "schema_version"
   ],
   "properties": {
+    "base_sha": {
+      "description": "Base SHA of the reviewed diff, when the producer recorded it. V1 documents never recorded it, so migrated documents carry `None`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "feedback": {
       "type": "array",
       "items": {
@@ -40,6 +47,14 @@
   },
   "additionalProperties": false,
   "definitions": {
+    "DiffSide": {
+      "description": "The diff side a finding attaches to.",
+      "type": "string",
+      "enum": [
+        "LEFT",
+        "RIGHT"
+      ]
+    },
     "FeedbackEntry": {
       "description": "One structured annotation. Feedback is untrusted input and is never interpreted as HTML or JavaScript.",
       "type": "object",
@@ -51,17 +66,38 @@
         "target"
       ],
       "properties": {
+        "anchor_path": {
+          "description": "Repo-relative path anchoring a text selection, when captured.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "body": {
           "type": "string"
         },
         "created_at": {
           "type": "string"
         },
+        "element_selector": {
+          "description": "DOM selector anchoring an element annotation, when captured.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
         "kind": {
           "$ref": "#/definitions/FeedbackKind"
+        },
+        "selected_text": {
+          "description": "The exact text the user selected, when the producer captured it structurally instead of embedding it in `body`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "target": {
           "$ref": "#/definitions/Target"
@@ -78,7 +114,8 @@
         "text_annotation",
         "element_annotation",
         "request_clarification",
-        "dismiss_finding"
+        "dismiss_finding",
+        "line_comment"
       ]
     },
     "Target": {
@@ -102,6 +139,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "side": {
+          "description": "Diff side the line range refers to. Absent in v1 documents (which captured new-side line numbers); submission treats `None` as `RIGHT`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DiffSide"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "start_line": {

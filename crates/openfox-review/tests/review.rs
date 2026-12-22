@@ -1256,22 +1256,27 @@ fn prompt_frames_diff_as_data_and_marks_binary_files() {
     assert!(!prompt.contains('\0'), "binary content leaked into prompt");
 
     let feedback = Feedback {
-        schema_version: "1".to_owned(),
+        schema_version: "2".to_owned(),
         review_id: review_id.clone(),
         repository_id: 123,
         pull_request_number: 42,
         head_sha: head_sha.clone(),
+        base_sha: None,
         feedback: vec![FeedbackEntry {
             id: "feedback_001".to_owned(),
             kind: FeedbackKind::GeneralComment,
             target: Target {
                 file_path: "a.txt".to_owned(),
                 finding_id: None,
+                side: None,
                 start_line: 3,
                 end_line: 3,
             },
             body: "FEEDBACK_BODY_MARKER please check the edge case".to_owned(),
             created_at: GENERATED_AT.to_owned(),
+            selected_text: None,
+            anchor_path: None,
+            element_selector: None,
         }],
     };
     let prompted = build_prompt(&snapshot, &context, Some(&feedback));

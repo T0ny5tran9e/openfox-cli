@@ -30,11 +30,13 @@
 //! from browser-shaped JSON pass `submitted = false`.
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::path::Path;
 
 use openfox_schema::{SchemaError, validate::FEEDBACK_SCHEMA_VERSION};
 use thiserror::Error;
 
-pub use openfox_schema::{Feedback, FeedbackEntry, FeedbackKind, Target};
+pub use openfox_schema::{DiffSide, Feedback, FeedbackEntry, FeedbackKind, Target};
 
 /// The review generation feedback must reference to be accepted.
 ///
@@ -75,6 +77,9 @@ pub enum FeedbackError {
     /// in-memory values in practice; kept typed rather than panicking.
     #[error("failed to serialize feedback: {0}")]
     Serialize(#[from] serde_json::Error),
+    /// Reading or writing the submission ledger failed (exit code 1).
+    #[error("feedback io error: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 impl FeedbackError {
@@ -84,7 +89,7 @@ impl FeedbackError {
         match self {
             Self::Schema(_) => 4,
             Self::StaleFeedback { .. } => 8,
-            Self::Serialize(_) => 1,
+            Self::Serialize(_) | Self::Io(_) => 1,
         }
     }
 }
@@ -152,6 +157,180 @@ impl ImportedFeedback {
     }
 }
 
+/// Outcome of one submission attempt for a feedback entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmissionStatus {
+    /// The entry was posted to GitHub.
+    Submitted,
+    /// The submission failed and was not posted.
+    Failed,
+    /// The submission outcome is unknown (e.g. the response was lost);
+    /// reconcile by marker scan before posting again.
+    Uncertain,
+}
+
+impl SubmissionStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Submitted => "submitted",
+            Self::Failed => "failed",
+            Self::Uncertain => "uncertain",
+        }
+    }
+
+    fn from_str(raw: &str) -> Option<Self> {
+        match raw {
+            "submitted" => Some(Self::Submitted),
+            "failed" => Some(Self::Failed),
+            "uncertain" => Some(Self::Uncertain),
+            _ => None,
+        }
+    }
+}
+
+/// Recorded submission outcome for one feedback entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmissionRecord {
+    /// Feedback entry ID (same key as in [`SubmissionLedger::entries`]).
+    pub id: String,
+    /// Outcome of the submission attempt.
+    pub status: SubmissionStatus,
+    /// GitHub comment ID when the entry was posted.
+    pub github_id: Option<u64>,
+    /// GitHub comment URL when the entry was posted.
+    pub html_url: Option<String>,
+    /// Failure detail when the submission did not succeed.
+    pub error: Option<String>,
+    /// Timestamp of the last status update.
+    pub updated_at: String,
+}
+
+/// Per-entry submission outcomes, keyed by feedback entry ID.
+///
+/// Persisted as JSON (`{"entries": {...}}`) next to the feedback document;
+/// the ledger is what makes re-running a submission idempotent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubmissionLedger {
+    /// Submission records by feedback entry ID.
+    pub entries: BTreeMap<String, SubmissionRecord>,
+}
+
+impl SubmissionLedger {
+    /// Load the ledger at `path`. A missing file is an empty ledger;
+    /// any other read or parse failure is [`FeedbackError::Io`] (or the
+    /// serde equivalent) at exit code 1.
+    pub fn load(path: &Path) -> Result<Self, FeedbackError> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(err) => return Err(FeedbackError::Io(err)),
+        };
+        let value: serde_json::Value = serde_json::from_str(&text)?;
+        Self::from_value(&value)
+    }
+
+    /// Write the ledger to `path` as JSON, replacing any existing file.
+    ///
+    /// The write is atomic: the JSON goes to a `.tmp` sibling file first and
+    /// is then renamed over `path`, so a crash mid-save can never leave a
+    /// truncated ledger behind. On any failure the temp file is removed
+    /// (best effort) and the error surfaces as [`FeedbackError::Io`].
+    pub fn save(&self, path: &Path) -> Result<(), FeedbackError> {
+        let text = serde_json::to_string_pretty(&self.to_value())?;
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = Path::new(&tmp);
+        if let Err(err) = std::fs::write(tmp, text).and_then(|()| std::fs::rename(tmp, path)) {
+            let _ = std::fs::remove_file(tmp);
+            return Err(FeedbackError::Io(err));
+        }
+        Ok(())
+    }
+
+    fn to_value(&self) -> serde_json::Value {
+        let entries: serde_json::Map<String, serde_json::Value> = self
+            .entries
+            .iter()
+            .map(|(id, record)| {
+                (
+                    id.clone(),
+                    serde_json::json!({
+                        "id": record.id,
+                        "status": record.status.as_str(),
+                        "github_id": record.github_id,
+                        "html_url": record.html_url,
+                        "error": record.error,
+                        "updated_at": record.updated_at,
+                    }),
+                )
+            })
+            .collect();
+        serde_json::json!({ "entries": entries })
+    }
+
+    fn from_value(value: &serde_json::Value) -> Result<Self, FeedbackError> {
+        fn malformed(reason: &'static str) -> FeedbackError {
+            FeedbackError::Io(std::io::Error::new(ErrorKind::InvalidData, reason))
+        }
+        let object = value
+            .as_object()
+            .ok_or_else(|| malformed("submission ledger is not a JSON object"))?;
+        let Some(raw_entries) = object.get("entries") else {
+            return Ok(Self::default());
+        };
+        let raw_entries = raw_entries
+            .as_object()
+            .ok_or_else(|| malformed("submission ledger `entries` is not an object"))?;
+        let mut entries = BTreeMap::new();
+        for (key, raw) in raw_entries {
+            let record = raw
+                .as_object()
+                .ok_or_else(|| malformed("submission record is not an object"))?;
+            let text = |field: &str| -> Result<Option<String>, FeedbackError> {
+                match record.get(field) {
+                    None | Some(serde_json::Value::Null) => Ok(None),
+                    Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+                    Some(_) => Err(malformed("submission record field has the wrong type")),
+                }
+            };
+            let status_raw = text("status")?
+                .ok_or_else(|| malformed("submission record is missing `status`"))?;
+            let status = SubmissionStatus::from_str(&status_raw)
+                .ok_or_else(|| malformed("submission record has an unknown `status`"))?;
+            let github_id = match record.get("github_id") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::Number(number)) => Some(
+                    number
+                        .as_u64()
+                        .ok_or_else(|| malformed("`github_id` is not an unsigned integer"))?,
+                ),
+                Some(_) => return Err(malformed("`github_id` has the wrong type")),
+            };
+            entries.insert(
+                key.clone(),
+                SubmissionRecord {
+                    id: text("id")?.unwrap_or_else(|| key.clone()),
+                    status,
+                    github_id,
+                    html_url: text("html_url")?,
+                    error: text("error")?,
+                    updated_at: text("updated_at")?.unwrap_or_default(),
+                },
+            );
+        }
+        Ok(Self { entries })
+    }
+}
+
+/// HTML-comment marker stamped into a posted comment body so a later run
+/// can reconcile an uncertain submission by searching for the entry ID.
+#[must_use]
+pub fn marker_for(id: &str) -> String {
+    format!("<!-- openfox-feedback:{id} -->")
+}
+
 /// Build a validated Feedback IR document from captured entries.
 ///
 /// The document identity is copied from `expected` (the current generation),
@@ -168,6 +347,7 @@ pub fn export_feedback(
         repository_id: expected.repository_id,
         pull_request_number: expected.pull_request_number,
         head_sha: expected.head_sha.clone(),
+        base_sha: None,
         feedback: entries,
     };
     let json = serde_json::to_string(&document)?;

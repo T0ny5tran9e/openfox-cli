@@ -5,9 +5,22 @@
 //! section per file, in the same order as the `-z` outputs for identical
 //! revs/flags; `parse::build_inventory` merges and cross-checks.
 //! Malformed input yields [`DiffError::Parse`], never a panic.
+// allow: SIZE_OK — one hand-rolled patch parser: section scan, hunk builder and the public unified-diff conversion are a single state machine.
 
 use crate::error::{DiffError, parse_error};
 use crate::model::{DiffLine, Hunk, LineKind};
+
+/// One file section of a unified diff, as returned by [`parse_unified_diff`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffFileSection {
+    /// New-side path (`b/...`, including renames/copies), or the old-side
+    /// path for deletions.
+    pub path: String,
+    /// Text hunks; empty for binary and mode-only sections.
+    pub hunks: Vec<Hunk>,
+    /// True when Git emitted a `Binary files ... differ` line.
+    pub binary: bool,
+}
 
 /// One `diff --git` patch section.
 pub(crate) struct PatchSection {
@@ -16,6 +29,9 @@ pub(crate) struct PatchSection {
     /// Unquoted new-side path hint from `rename to`/`copy to`/`+++ b/`
     /// (or `--- a/` for deletions), used only as a cross-check.
     pub(crate) new_path_hint: Option<String>,
+    /// Best-effort new-side path from the `diff --git a/... b/...` line,
+    /// used only when no hint above was seen (binary/mode-only sections).
+    pub(crate) git_header_path: Option<String>,
 }
 
 /// Parse one `start[,count]` range from a hunk header. Omitted count means 1.
@@ -51,6 +67,53 @@ fn parse_hunk_header(line: &str) -> Result<(u32, u32, u32, u32), DiffError> {
     Ok((old_start, old_count, new_start, new_count))
 }
 
+/// Decode a git C-quoted path (`"caf\303\251.txt"` → `café.txt`), or
+/// return the input unchanged when it is not quoted. Octal escapes become
+/// bytes; the result is decoded as lossy UTF-8.
+fn decode_c_path(raw: &str) -> String {
+    let Some(inner) = raw
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+    else {
+        return raw.to_owned();
+    };
+    let bytes = inner.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'\\' || index + 1 >= bytes.len() {
+            out.push(bytes[index]);
+            index += 1;
+            continue;
+        }
+        let next = bytes[index + 1];
+        if (b'0'..=b'7').contains(&next) {
+            let mut value = u32::from(next - b'0');
+            let mut digits = 1;
+            while digits < 3 && index + 1 + digits < bytes.len() {
+                let digit = bytes[index + 1 + digits];
+                if !(b'0'..=b'7').contains(&digit) {
+                    break;
+                }
+                value = value * 8 + u32::from(digit - b'0');
+                digits += 1;
+            }
+            out.push(u8::try_from(value).unwrap_or(b'?'));
+            index += 1 + digits;
+            continue;
+        }
+        let decoded = match next {
+            b'n' => b'\n',
+            b't' => b'\t',
+            b'r' => b'\r',
+            other => other,
+        };
+        out.push(decoded);
+        index += 2;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Extract an unquoted path hint from a patch header line, if present.
 /// Quoted paths (`+++ "b/..."`) yield `None` and skip the cross-check.
 fn path_hint(line: &str, prefix: &str) -> Option<String> {
@@ -63,6 +126,32 @@ fn path_hint(line: &str, prefix: &str) -> Option<String> {
         return None;
     }
     Some(path.to_owned())
+}
+
+/// Best-effort new-side path from a `diff --git a/<old> b/<new>` line:
+/// unquoted paths (spaces included, via the ` b/` separator), simply
+/// quoted paths, and `--no-prefix` pairs. Anything else yields `None`.
+fn path_from_diff_git_line(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("diff --git ")?.trim();
+    if rest.starts_with('"') {
+        let (_, after_first) = rest.split_once("\" \"")?;
+        let quoted = after_first.strip_suffix('"')?;
+        let decoded = decode_c_path(&format!("\"{quoted}\""));
+        let path = decoded.strip_prefix("b/").unwrap_or(&decoded);
+        return (!path.is_empty()).then(|| path.to_owned());
+    }
+    if let Some((_, new)) = rest.split_once(" b/") {
+        let new = new.trim();
+        return (!new.is_empty()).then(|| new.to_owned());
+    }
+    let mut parts = rest.split_whitespace();
+    let _old = parts.next()?;
+    let new = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let path = new.strip_prefix("b/").unwrap_or(new);
+    (!path.is_empty()).then(|| path.to_owned())
 }
 
 struct HunkBuilder {
@@ -164,6 +253,7 @@ pub(crate) fn parse_patch(text: &str) -> Result<Vec<PatchSection>, DiffError> {
                 hunks: Vec::new(),
                 binary: false,
                 new_path_hint: None,
+                git_header_path: path_from_diff_git_line(line),
             });
             continue;
         }
@@ -202,10 +292,11 @@ pub(crate) fn parse_patch(text: &str) -> Result<Vec<PatchSection>, DiffError> {
             section.binary = true;
             continue;
         }
-        if line.starts_with("rename to ") || line.starts_with("copy to ") {
-            if let Some(path) = line.split_once(' ').map(|(_, rest)| rest) {
-                section.new_path_hint = Some(path.to_owned());
-            }
+        if let Some(path) = line
+            .strip_prefix("rename to ")
+            .or_else(|| line.strip_prefix("copy to "))
+        {
+            section.new_path_hint = Some(decode_c_path(path.trim()));
             continue;
         }
         if line.starts_with("+++ ") {
@@ -224,6 +315,36 @@ pub(crate) fn parse_patch(text: &str) -> Result<Vec<PatchSection>, DiffError> {
         }
     }
     close_builder(&mut builder, &mut sections);
+    Ok(sections)
+}
+
+/// Parse unified-diff text (`git diff --patch` / GitHub PR diff) into one
+/// [`DiffFileSection`] per `diff --git` header, in input order.
+///
+/// `path` prefers the new-side hints (`+++ b/...`, `rename to`, `copy to`),
+/// falls back to the old-side path for deletions (`--- a/...`, carried by
+/// the hint), and finally to the `b/...` name on the `diff --git` line,
+/// which covers binary and mode-only sections that carry no `---`/`+++`
+/// pair. Binary sections have `binary == true` and no hunks. Empty input
+/// yields an empty vec.
+///
+/// # Errors
+/// [`DiffError::Parse`] on malformed input — content before the first
+/// section, a bad hunk header, or a section with no determinable path.
+/// Never panics.
+pub fn parse_unified_diff(text: &str) -> Result<Vec<DiffFileSection>, DiffError> {
+    let mut sections = Vec::new();
+    for section in parse_patch(text)? {
+        let path = section
+            .new_path_hint
+            .or(section.git_header_path)
+            .ok_or_else(|| parse_error("git diff section without a determinable file path"))?;
+        sections.push(DiffFileSection {
+            path,
+            hunks: section.hunks,
+            binary: section.binary,
+        });
+    }
     Ok(sections)
 }
 
@@ -274,6 +395,21 @@ mod tests {
             parse_hunk_header("@@ -0,0 +1,2 @@ func").expect("header"),
             (0, 0, 1, 2)
         );
+    }
+
+    #[test]
+    fn quoted_rename_and_header_paths_are_c_decoded() {
+        let patch = "diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\2512.txt\"\n\
+            rename from \"caf\\303\\251.txt\"\n\
+            rename to \"caf\\303\\2512.txt\"\n";
+        let sections = parse_unified_diff(patch).expect("parse unified");
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].path, "café2.txt");
+        let header_only = "diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"\n\
+            Binary files a/caf\\303\\251.txt and b/caf\\303\\251.txt differ\n";
+        let sections = parse_unified_diff(header_only).expect("parse unified");
+        assert_eq!(sections[0].path, "café.txt");
+        assert!(sections[0].binary);
     }
 
     #[test]

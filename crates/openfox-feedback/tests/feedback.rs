@@ -3,8 +3,9 @@
 //! The §8.3 example target (src/model.rs, lines 20-24) is the finding target.
 
 use openfox_feedback::{
-    ExpectedGeneration, FeedbackEntry, FeedbackError, FeedbackKind, Target, export_feedback,
-    reimport, reimport_with_state, validate_feedback,
+    ExpectedGeneration, FeedbackEntry, FeedbackError, FeedbackKind, SubmissionLedger,
+    SubmissionRecord, SubmissionStatus, Target, export_feedback, marker_for, reimport,
+    reimport_with_state, validate_feedback,
 };
 use openfox_schema::{Feedback, Review, SchemaError};
 
@@ -37,11 +38,15 @@ fn entry(
         target: Target {
             file_path: file_path.to_owned(),
             finding_id: finding_id.map(str::to_owned),
+            side: None,
             start_line,
             end_line,
         },
         body: body.to_owned(),
         created_at: CREATED.to_owned(),
+        selected_text: None,
+        anchor_path: None,
+        element_selector: None,
     }
 }
 
@@ -107,7 +112,8 @@ fn qa_happy_section_18_5_round_trip() {
     ];
 
     let exported = export_feedback(entries, &expected()).expect("export validates");
-    assert_eq!(exported.schema_version, "1");
+    assert_eq!(exported.schema_version, "2");
+    assert_eq!(exported.base_sha, None);
     assert_eq!(exported.review_id, expected().review_id);
     assert_eq!(exported.head_sha, expected().head_sha);
     assert_eq!(exported.repository_id, 123);
@@ -218,7 +224,7 @@ fn qa_failure_stale_review_id_is_stale() {
 #[test]
 fn qa_failure_unknown_kind_rejected() {
     let json = format!(
-        r#"{{"schema_version":"1","review_id":"{}","repository_id":123,"pull_request_number":42,"head_sha":"{}","feedback":[{{"id":"fb1","kind":"bogus_kind","target":{{"file_path":"{}","finding_id":null,"start_line":1,"end_line":1}},"body":"x","created_at":"{}"}}]}}"#,
+        r#"{{"schema_version":"2","review_id":"{}","repository_id":123,"pull_request_number":42,"head_sha":"{}","feedback":[{{"id":"fb1","kind":"bogus_kind","target":{{"file_path":"{}","finding_id":null,"start_line":1,"end_line":1}},"body":"x","created_at":"{}"}}]}}"#,
         expected().review_id,
         expected().head_sha,
         FILE,
@@ -392,4 +398,100 @@ fn unsubmitted_state_is_explicit_in_display_model() {
     let drafts = reimport_with_state(&json, &expected(), false).expect("draft re-import");
     assert!(!drafts.is_empty());
     assert!(drafts.entries().all(|e| !e.submitted));
+}
+
+fn ledger_path(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "openfox-feedback-ledger-{name}-{}.json",
+        std::process::id()
+    ))
+}
+
+fn record(
+    id: &str,
+    status: SubmissionStatus,
+    github_id: Option<u64>,
+    html_url: Option<&str>,
+    error: Option<&str>,
+    updated_at: &str,
+) -> SubmissionRecord {
+    SubmissionRecord {
+        id: id.to_owned(),
+        status,
+        github_id,
+        html_url: html_url.map(str::to_owned),
+        error: error.map(str::to_owned),
+        updated_at: updated_at.to_owned(),
+    }
+}
+
+#[test]
+fn ledger_round_trip_preserves_records() {
+    let path = ledger_path("round-trip");
+    let _ = std::fs::remove_file(&path);
+    let mut ledger = SubmissionLedger::default();
+    ledger.entries.insert(
+        "fb1".to_owned(),
+        record(
+            "fb1",
+            SubmissionStatus::Submitted,
+            Some(987),
+            Some("https://github.com/o/r/pull/42#issuecomment-987"),
+            None,
+            "2026-01-01T00:00:00Z",
+        ),
+    );
+    ledger.entries.insert(
+        "fb2".to_owned(),
+        record(
+            "fb2",
+            SubmissionStatus::Failed,
+            None,
+            None,
+            Some("422 validation failed"),
+            "2026-01-01T00:01:00Z",
+        ),
+    );
+    ledger.entries.insert(
+        "fb3".to_owned(),
+        record(
+            "fb3",
+            SubmissionStatus::Uncertain,
+            None,
+            None,
+            Some("response lost"),
+            "2026-01-01T00:02:00Z",
+        ),
+    );
+
+    ledger.save(&path).expect("ledger saves");
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    assert!(
+        !std::path::Path::new(&tmp).exists(),
+        "no .tmp sibling remains after a successful save"
+    );
+    let loaded = SubmissionLedger::load(&path).expect("ledger loads");
+    assert_eq!(loaded, ledger);
+    assert_eq!(loaded.entries["fb1"].github_id, Some(987));
+    assert_eq!(loaded.entries["fb2"].status, SubmissionStatus::Failed);
+    std::fs::remove_file(&path).expect("cleanup");
+}
+
+#[test]
+fn ledger_missing_file_loads_empty() {
+    let path = ledger_path("missing");
+    let _ = std::fs::remove_file(&path);
+    let loaded = SubmissionLedger::load(&path).expect("missing file loads empty");
+    assert_eq!(loaded, SubmissionLedger::default());
+    assert!(loaded.entries.is_empty());
+}
+
+#[test]
+fn marker_format_is_stable() {
+    assert_eq!(marker_for("fb1"), "<!-- openfox-feedback:fb1 -->");
+    assert_eq!(
+        marker_for("9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"),
+        "<!-- openfox-feedback:9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d -->"
+    );
 }
