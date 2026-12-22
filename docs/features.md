@@ -1,13 +1,13 @@
 ---
 title: "OpenFox feature catalog"
-date: 2026-12-21
+date: 2026-12-22
 branch: main
 source_of_truth: docs/spec.md
 ---
 
 # OpenFox feature catalog
 
-Source of truth is `docs/spec.md`. Status date is 2026-12-21 on branch `main`.
+Source of truth is `docs/spec.md`. Status date is 2026-12-22 on branch `main`.
 Statuses are honest per current evidence in the acceptance checklist and completion report, so fake-agent passes are not marked as live-model passes. Rows depending on a live-model run, on Mode A in-session execution, or on the online security scans are in-progress, not done.
 
 ## 🧭 Segment review pipeline (`REVIEW`)
@@ -43,7 +43,7 @@ Recorded features the refinement deliberately does not ship this pass, per plan 
 
 | ID | Feature | Status | Phase | Acceptance pointer |
 |---|---|---|---|---|
-| `F-REVIEW-018` | GitHub PR layer (PR sync and fetch, run-pinned PR targets) | done (ADR-0028: `openfox-github`/`openfox-deploy` restored, `github repo|pr|comment|feedback` + `deploy publish|teardown|reconcile` CLI; no Actions workflows) | post-refinement | ADR-0028 (`docs/decisions.md`); `crates/openfox-cli/tests/github_cli.rs`, `tests/deploy.rs`; supersedes the plan Non-goals deferral |
+| `F-REVIEW-018` | GitHub PR layer (PR sync and fetch, run-pinned PR targets) | done (ADR-0028: `openfox-github`/`openfox-deploy` restored, `github repo|pr|comment|feedback` + `deploy publish|teardown|reconcile` CLI with the configurable `OPENFOX_SURGE_BASE_DOMAIN` namespace, required for publish incl. `--dry-run` and ignored by teardown/reconcile; gate-only CI per ADR-0029, no deploy/publish workflows) | post-refinement | ADR-0028 and ADR-0029 (`docs/decisions.md`); `crates/openfox-cli/tests/github_cli.rs`, `crates/openfox-cli/tests/deploy.rs`, `crates/openfox-deploy/tests/lifecycle.rs`; supersedes the plan Non-goals deferral |
 | `F-REVIEW-019` | Syntax highlighting in the diff viewer | done (hand-rolled line-local tokenizer, ADR-0015; syntect still deferred) | post-refinement | ADR-0015 (`docs/decisions.md`): hand-rolled line-local tokenizer in `crates/openfox-render/src/diff_html.rs` `highlight_line`, test `highlighting_wraps_escaped_tokens_by_language`; syntect still deferred per plan Non-goals |
 | `F-REVIEW-020` | Mermaid SVG pre-render (JS runtime or pre-rendered SVG output) | superseded by F-REVIEW-015 (client-rendered from vendored bundle) | refinement | ADR-0014 in `docs/decisions.md`; originally deferred under ADR-0013 (Mermaid source only this pass) |
 | `F-REVIEW-021` | Repair-prompt loop on validation failure | deferred | post-refinement | Plan `.omo/plans/openfox-guided-review-refinement.md` D2 (no repair-prompt loop this pass, deferred see ADR; hard tier fails closed instead), Non-goals (no repair-prompt loop; ADR-0021's prompt-side parse gate is agent self-check, not this CLI loop) |
@@ -82,7 +82,7 @@ Recorded features the refinement deliberately does not ship this pass, per plan 
 | ID | Feature | Status | Phase | Acceptance pointer |
 |---|---|---|---|---|
 | `F-DIST-001` | Apache-2.0 only license with full `LICENSE` and third-party notices for vendored assets | done | v1 | ADR-0006; checklist row Apache-2.0 workspace license with a full LICENSE file PASS |
-| `F-DIST-002` | Nine `openfox-*` crates only (incl. `openfox-store`, ADR-0014), hosted crates removed, CI audit pin fix | in-progress | v1 | ADR-0005; checklist rows on crate names and no Surge, GitHub API, or deployment code; completion report CI audit pin fix and Verification status (`cargo deny check advisories` NOT RUN locally; `gitleaks` secret scan NO RESULT RECORDED) |
+| `F-DIST-002` | Eleven `openfox-*` crates (incl. `openfox-store`, ADR-0014, and restored `openfox-github`/`openfox-deploy`, ADR-0028), gate-only CI (ADR-0029) | in-progress (advisories/gitleaks evidence still missing) | v1 | ADR-0029; checklist rows on crate names and the opt-in hosted surface; completion report supersession notes (the CI audit pin fix describes the removed hosted-design CI; `cargo deny check advisories` NOT RUN locally; `gitleaks` secret scan NO RESULT RECORDED) |
 
 ## 🔄 How to update
 

@@ -86,7 +86,7 @@ Every command accepts the global `--json` flag (exactly one JSON object on stdou
 | `openfox doctor` | Report local readiness; installs nothing |
 | `openfox install <AGENT>` | Copy shipped agent artifacts (`opencode`, `claude-code`, `pi`, `cursor`) into project or global scope |
 | `openfox github repo\|pr\|comment\|feedback` | Resolve repo/PR identity, fetch the PR diff, upsert the artifact comment, fetch matching feedback from PR comments (opt-in; needs `GITHUB_TOKEN`) |
-| `openfox deploy publish\|teardown\|reconcile` | Publish the rendered review to Surge (registry + PR comment), tear down by registry identity, reconcile closed-PR deployments (opt-in; `--dry-run` supported) |
+| `openfox deploy publish\|teardown\|reconcile` | Publish the rendered review to Surge (registry + PR comment), tear down by registry identity, reconcile closed-PR deployments (opt-in; `publish` needs `OPENFOX_SURGE_BASE_DOMAIN` — see [Configuration](#configuration); `--dry-run` supported) |
 
 Exit codes: `0` success, `1` general failure (render/export or write failures; deployment failures), `2` argument/config error, `3` provider/agent failure, `4` schema validation failure, `5` git/diff failure, `6` degraded quality (outputs still written), `7` GitHub API failure (opt-in `github`/`deploy` commands), `8` stale feedback, `9` security refusal (for example credential-shaped render input).
 
@@ -101,9 +101,27 @@ export OPENFOX_LLM_MODEL=<model>
 
 Optional knobs include `OPENFOX_LLM_TIMEOUT_SECONDS` (default 600) and `OPENFOX_LLM_MAX_OUTPUT_BYTES`. Configuration resolution order per field is explicit flag > `OPENFOX_LLM_*` environment variable > project `.openfox/config.toml` > user config > built-in safe defaults (timeout, output cap, and fallback switch only; provider has no default) — OpenFox reads config files and never writes them. Model inference goes to the provider named in your config (the opencode subprocess inherits your OpenCode setup); configure a local model if you want diffs to stay on-machine. See `docs/provider-contract.md` for the full contract.
 
+### Deploy publishing (opt-in)
+
+`deploy publish` — including `--dry-run` — requires a Surge base domain from the environment only (no flag, no config file, no hardcoded default; missing or invalid exits `2`). Configure a namespace you own or control in Surge (for a `surge.sh` parent such as `openfox.surge.sh`, the same Surge account/org must own the parent first):
+
+```bash
+export OPENFOX_SURGE_BASE_DOMAIN=previews.example.com
+export SURGE_TOKEN=<token scoped to *.previews.example.com>
+export GITHUB_TOKEN=<token for the contents-API registry and PR comment>
+
+openfox deploy publish --input review.html --review review.json --repo owner/repository --pr 42
+```
+
+- The minted domain is `pr-{pr_number}-{deployment_id}-{repo_slug}.{OPENFOX_SURGE_BASE_DOMAIN}`. The slug is a public normalized label (shortened with `-r{repository_id}` only past the 63-character label budget); it is not unique and authorizes nothing — the random 128-bit deployment ID carries domain uniqueness, and the registry's numeric repository ID is the authoritative identity.
+- `SURGE_TOKEN` is required only for real `publish`/`teardown`/`reconcile` spawns, never for `--dry-run`; it reaches the Surge child only via its environment, never argv. (`render`/`show --host-html` instead inherits `SURGE_TOKEN` or a saved surge login.) No account password is ever used.
+- `GITHUB_TOKEN` is required on production paths (contents-API registry, repository-id API fallback, PR comment) — including a production `--dry-run`, which constructs the registry store before the dry-run branch. A tokenless dry-run works only through the local `--registry-file` seam with `--repository-id` (or an IR-stamped repository id).
+- `teardown`/`reconcile` ignore `OPENFOX_SURGE_BASE_DOMAIN` and act only on exact persisted registry domains; legacy `pr-<n>-<32hex>.surge.sh` records remain valid.
+- Keep the wildcard-scoped `SURGE_TOKEN` only in the CI secret store of trusted deployment workflows; never expose it to fork pull requests. Full contract: [CLI reference](docs/cli-reference.md).
+
 ## Local development
 
-Toolchain is pinned via `rust-toolchain.toml` (Rust 1.89, edition 2024) with `clippy.toml`, `rustfmt.toml`, and a `deny.toml` dependency-license policy — run the full gate locally; there is no CI:
+Toolchain is pinned via `rust-toolchain.toml` (Rust 1.89, edition 2024) with `clippy.toml`, `rustfmt.toml`, and a `deny.toml` dependency-license policy — run the full gate locally. CI (`.github/workflows/ci.yml`, ADR-0029) runs the `fmt` check, Clippy, and the test suite on pushes and pull requests to `main` with no secrets; `cargo audit`, `cargo deny check`, and the Playwright suite remain local-only:
 
 ```bash
 cargo build --workspace

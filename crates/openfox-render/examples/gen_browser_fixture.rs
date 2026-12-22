@@ -306,7 +306,6 @@ fn main() {
         "" | "v2" => openfox_render::ThemeVersion::V2,
         "v3" => openfox_render::ThemeVersion::V3,
         "v1" => openfox_render::ThemeVersion::V1,
-        "v2" => openfox_render::ThemeVersion::V2,
         other => panic!("unknown theme '{other}': expected v1, v2, or v3"),
     };
     let html =
