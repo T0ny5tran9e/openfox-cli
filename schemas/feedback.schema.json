@@ -142,7 +142,7 @@
           ]
         },
         "side": {
-          "description": "Diff side the line range refers to. Absent in v1 documents (which captured new-side line numbers); submission treats `None` as `RIGHT`.",
+          "description": "Diff side the line range refers to. Absent in v1 documents (which captured new-side line numbers); migrated v1 documents are stamped `RIGHT`, and native v2 documents with `None` are rejected at submit.",
           "anyOf": [
             {
               "$ref": "#/definitions/DiffSide"

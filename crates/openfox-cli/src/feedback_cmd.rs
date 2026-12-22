@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use openfox_feedback::{
-    ExpectedGeneration, FeedbackError, SubmissionLedger, SubmissionRecord, SubmissionStatus,
-    marker_for,
+    ExpectedGeneration, FeedbackError, LedgerBinding, SubmissionLedger, SubmissionRecord,
+    SubmissionStatus, entry_fingerprint, marker_for,
 };
 use openfox_github::{GithubClient, GithubError, PullRequestCommentRequest};
 use openfox_schema::{DiffSide, Feedback, FeedbackEntry, FeedbackKind};
@@ -105,19 +105,41 @@ pub(crate) async fn run_feedback_validate(
 ) -> Result<CmdOutcome, CliError> {
     let checked = load_and_validate(args).await?;
     let f = &checked.feedback;
+    let side_less_inline_ids: Vec<&str> = f
+        .feedback
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.kind,
+                FeedbackKind::FindingComment
+                    | FeedbackKind::TextAnnotation
+                    | FeedbackKind::ElementAnnotation
+                    | FeedbackKind::LineComment
+            ) && entry.target.side.is_none()
+        })
+        .map(|entry| entry.id.as_str())
+        .collect();
+    let mut human = format!(
+        "valid feedback: review_id={} head_sha={} entries={} generation={} next_generation={}",
+        f.review_id,
+        f.head_sha,
+        f.feedback.len(),
+        checked
+            .generation
+            .map_or("schema-only".to_owned(), |g| g.to_string()),
+        checked
+            .next_generation
+            .map_or("schema-only".to_owned(), |g| g.to_string()),
+    );
+    if !side_less_inline_ids.is_empty() {
+        human.push_str(&format!(
+            "\nwarning: {} inline entries without side will fail submission (missing_side): {}",
+            side_less_inline_ids.len(),
+            side_less_inline_ids.join(", ")
+        ));
+    }
     Ok(CmdOutcome {
-        human: format!(
-            "valid feedback: review_id={} head_sha={} entries={} generation={} next_generation={}",
-            f.review_id,
-            f.head_sha,
-            f.feedback.len(),
-            checked
-                .generation
-                .map_or("schema-only".to_owned(), |g| g.to_string()),
-            checked
-                .next_generation
-                .map_or("schema-only".to_owned(), |g| g.to_string()),
-        ),
+        human,
         json: serde_json::json!({
             "status": "ok", "code": 0, "error": "success",
             "message": "valid feedback",
@@ -128,6 +150,7 @@ pub(crate) async fn run_feedback_validate(
             "entries": f.feedback.len(),
             "generation": checked.generation,
             "next_generation": checked.next_generation,
+            "side_less_inline_ids": side_less_inline_ids,
         })
         .to_string(),
         exit_code: 0,
@@ -181,6 +204,9 @@ pub(crate) struct FeedbackSubmitArgs {
     /// Pull-request number (default: document value; mismatch is stale).
     #[arg(long)]
     pub(crate) pr: Option<u64>,
+    /// Expected current review_id (default: document value, unverified).
+    #[arg(long)]
+    pub(crate) expected_review_id: Option<String>,
     /// GitHub API base URL (loopback stubs in tests).
     #[arg(long, default_value = "https://api.github.com")]
     pub(crate) github_base_url: String,
@@ -242,8 +268,8 @@ fn is_general_kind(kind: FeedbackKind) -> bool {
     )
 }
 
-fn side_of(entry: &FeedbackEntry) -> DiffSide {
-    entry.target.side.unwrap_or(DiffSide::Right)
+fn side_of(entry: &FeedbackEntry) -> Option<DiffSide> {
+    entry.target.side
 }
 
 fn side_str(side: DiffSide) -> &'static str {
@@ -341,20 +367,59 @@ struct LedgerUpdate {
     error: Option<String>,
 }
 
+/// Why an existing record may not be trusted for this run, if so. Legacy
+/// records with `None` binding/fingerprint fields pass (pre-binding era).
+/// Only `Submitted`/`Uncertain` records are enforced: a `Failed` record may
+/// be retried (edited body posts, `put_record` overwrites it).
+fn ledger_conflict(
+    ledger: &SubmissionLedger,
+    entry: &FeedbackEntry,
+    binding: &LedgerBinding,
+) -> Option<String> {
+    let record = ledger.entries.get(&entry.id)?;
+    if !matches!(
+        record.status,
+        SubmissionStatus::Submitted | SubmissionStatus::Uncertain
+    ) {
+        return None;
+    }
+    if !record.binding_matches(binding) {
+        return Some(format!(
+            "binding mismatch: record repository_id={:?} pull_request_number={:?} head_sha={:?} \
+             != current repository_id={} pull_request_number={} head_sha={}",
+            record.repository_id,
+            record.pull_request_number,
+            record.head_sha,
+            binding.repository_id,
+            binding.pull_request_number,
+            binding.head_sha
+        ));
+    }
+    if !record.fingerprint_matches(&entry_fingerprint(entry)) {
+        return Some("fingerprint mismatch".to_owned());
+    }
+    None
+}
+
 fn put_record(
     ledger: &mut SubmissionLedger,
-    id: &str,
+    entry: &FeedbackEntry,
+    binding: &LedgerBinding,
     status: SubmissionStatus,
     update: LedgerUpdate,
 ) {
     ledger.entries.insert(
-        id.to_owned(),
+        entry.id.clone(),
         SubmissionRecord {
-            id: id.to_owned(),
+            id: entry.id.clone(),
             status,
             github_id: update.github_id,
             html_url: update.html_url,
             error: update.error,
+            repository_id: Some(binding.repository_id),
+            pull_request_number: Some(binding.pull_request_number),
+            head_sha: Some(binding.head_sha.clone()),
+            fingerprint: Some(entry_fingerprint(entry)),
             updated_at: now_stamp(),
         },
     );
@@ -397,7 +462,7 @@ async fn reconcile_find(
     };
     Ok(comments
         .iter()
-        .find(|comment| comment.body.contains(marker))
+        .find(|comment| comment.body.lines().any(|line| line.trim() == marker))
         .map(|comment| (comment.id, comment.html_url.clone())))
 }
 
@@ -446,8 +511,8 @@ async fn pace(last: &mut Option<tokio::time::Instant>, min_interval_secs: u64) {
 }
 
 fn finish_created(
+    ctx: &SubmitCtx<'_>,
     ledger: &mut SubmissionLedger,
-    path: &Path,
     entry: &FeedbackEntry,
     kind: &'static str,
     created: &openfox_github::ReviewComment,
@@ -456,7 +521,8 @@ fn finish_created(
 ) -> Result<ItemResult, CliError> {
     put_record(
         ledger,
-        &entry.id,
+        entry,
+        ctx.binding,
         SubmissionStatus::Submitted,
         LedgerUpdate {
             github_id: Some(created.id),
@@ -466,7 +532,7 @@ fn finish_created(
     );
     // A failed save after a successful POST must not abort the run or lose
     // the created comment: report uncertain (ids retained), halt posting.
-    if let Err(err) = save_ledger(ledger, path) {
+    if let Err(err) = save_ledger(ledger, ctx.ledger_path) {
         *halted = true;
         let mut result = ItemResult::new(&entry.id, kind, "uncertain");
         result.detail = Some(format!("ledger_save_failed: {err}"));
@@ -484,8 +550,8 @@ fn finish_created(
 }
 
 fn finish_failed(
+    ctx: &SubmitCtx<'_>,
     ledger: &mut SubmissionLedger,
-    path: &Path,
     entry: &FeedbackEntry,
     kind: &'static str,
     detail: String,
@@ -493,7 +559,8 @@ fn finish_failed(
 ) -> Result<ItemResult, CliError> {
     put_record(
         ledger,
-        &entry.id,
+        entry,
+        ctx.binding,
         SubmissionStatus::Failed,
         LedgerUpdate {
             github_id: None,
@@ -501,7 +568,7 @@ fn finish_failed(
             error: Some(detail.clone()),
         },
     );
-    let detail = match save_ledger(ledger, path) {
+    let detail = match save_ledger(ledger, ctx.ledger_path) {
         Ok(()) => detail,
         Err(err) => {
             *halted = true;
@@ -526,6 +593,7 @@ struct SubmitCtx<'a> {
     name: &'a str,
     pr_number: u64,
     ledger_path: &'a Path,
+    binding: &'a LedgerBinding,
 }
 
 /// Transport/server failure on POST: persist `Uncertain`, then reconcile by
@@ -542,7 +610,8 @@ async fn handle_uncertain_post(
 ) -> Result<UncertainAction, CliError> {
     put_record(
         ledger,
-        &entry.id,
+        entry,
+        ctx.binding,
         SubmissionStatus::Uncertain,
         LedgerUpdate {
             github_id: None,
@@ -569,7 +638,8 @@ async fn handle_uncertain_post(
             let url = non_empty_url(html_url);
             put_record(
                 ledger,
-                &entry.id,
+                entry,
+                ctx.binding,
                 SubmissionStatus::Submitted,
                 LedgerUpdate {
                     github_id: Some(github_id),
@@ -628,11 +698,28 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
         .get_pull_request(&owner, &name, pr_number)
         .await
         .map_err(crate::deploy_cmd::common::map_github)?;
+    if let Some(doc_base_sha) = &doc.base_sha
+        && *doc_base_sha != pr.base_sha
+    {
+        return Err(CliError::StaleSha(format!(
+            "stale feedback: base_sha is {doc_base_sha}, expected {} (pull request base_sha)",
+            pr.base_sha
+        )));
+    }
+    let review_id_verified = args.expected_review_id.is_some();
     let expected = ExpectedGeneration {
-        review_id: doc.review_id.clone(),
+        review_id: args
+            .expected_review_id
+            .clone()
+            .unwrap_or_else(|| doc.review_id.clone()),
         head_sha: pr.head_sha.clone(),
         repository_id: repo.id,
         pull_request_number: pr.number,
+    };
+    let binding = LedgerBinding {
+        repository_id: repo.id,
+        pull_request_number: pr.number,
+        head_sha: pr.head_sha.clone(),
     };
     openfox_feedback::validate_feedback(&doc, &expected).map_err(map_feedback_error)?;
     let diff_text = client
@@ -659,6 +746,7 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
         name: &name,
         pr_number: pr.number,
         ledger_path: &ledger_path,
+        binding: &binding,
     };
 
     let mut results: Vec<ItemResult> = Vec::new();
@@ -668,9 +756,46 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
         let kind = kind_name(entry.kind);
         let general_kind = is_general_kind(entry.kind);
         let marker = marker_for(&entry.id);
+        if let Some(reason) = ledger_conflict(&ledger, entry, &binding) {
+            let mut result = ItemResult::new(&entry.id, kind, "failed");
+            result.detail = Some(format!("ledger_conflict: {reason}"));
+            results.push(result);
+            continue;
+        }
         match ledger_status(&ledger, &entry.id) {
             Some(SubmissionStatus::Submitted) => {
                 let (github_id, html_url) = record_links(&ledger, &entry.id);
+                let needs_upgrade = ledger.entries.get(&entry.id).is_some_and(|record| {
+                    record
+                        .fingerprint
+                        .as_deref()
+                        .is_none_or(|fingerprint| !fingerprint.starts_with("v1:"))
+                        || record.repository_id.is_none()
+                        || record.pull_request_number.is_none()
+                        || record.head_sha.is_none()
+                });
+                if needs_upgrade && !args.dry_run && !ledger_halted {
+                    put_record(
+                        &mut ledger,
+                        entry,
+                        &binding,
+                        SubmissionStatus::Submitted,
+                        LedgerUpdate {
+                            github_id,
+                            html_url: html_url.clone(),
+                            error: None,
+                        },
+                    );
+                    if let Err(err) = save_ledger(&ledger, &ledger_path) {
+                        ledger_halted = true;
+                        let mut result = ItemResult::new(&entry.id, kind, "uncertain");
+                        result.detail = Some(format!("ledger_save_failed: {err}"));
+                        result.github_id = github_id;
+                        result.html_url = html_url.filter(|url| !url.is_empty());
+                        results.push(result);
+                        continue;
+                    }
+                }
                 let mut result = ItemResult::new(&entry.id, kind, "already_submitted");
                 result.github_id = github_id;
                 result.html_url = html_url.filter(|url| !url.is_empty());
@@ -685,7 +810,8 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
                         if !args.dry_run {
                             put_record(
                                 &mut ledger,
-                                &entry.id,
+                                entry,
+                                &binding,
                                 SubmissionStatus::Submitted,
                                 LedgerUpdate {
                                     github_id: Some(github_id),
@@ -719,14 +845,20 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
 
         let side = side_of(entry);
         let mut fallback = false;
-        if !general_kind && let Err(reason) = anchor_reason(&sections, entry, side) {
-            if args.fallback_general {
-                fallback = true;
-            } else {
-                let mut result = ItemResult::new(&entry.id, kind, "invalid_anchor");
-                result.detail = Some(reason.to_owned());
-                results.push(result);
-                continue;
+        if !general_kind {
+            let anchor_failure: Option<&str> = match side {
+                Some(side) => anchor_reason(&sections, entry, side).err(),
+                None => Some("missing_side"),
+            };
+            if let Some(reason) = anchor_failure {
+                if args.fallback_general {
+                    fallback = true;
+                } else {
+                    let mut result = ItemResult::new(&entry.id, kind, "invalid_anchor");
+                    result.detail = Some(reason.to_owned());
+                    results.push(result);
+                    continue;
+                }
             }
         }
         let route = if general_kind || fallback {
@@ -761,15 +893,17 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
                         .await
                 }
                 Route::Inline => {
+                    // ponytail: Inline only reached with Some(side) above.
+                    let post_side = side.expect("inline route requires a verified side");
                     let multi_line = entry.target.end_line > entry.target.start_line;
                     let request = PullRequestCommentRequest {
                         body: body.clone(),
                         commit_id: pr.head_sha.clone(),
                         path: entry.target.file_path.clone(),
                         line: entry.target.end_line,
-                        side: side_str(side).to_owned(),
+                        side: side_str(post_side).to_owned(),
                         start_line: multi_line.then_some(entry.target.start_line),
-                        start_side: multi_line.then_some(side_str(side).to_owned()),
+                        start_side: multi_line.then_some(side_str(post_side).to_owned()),
                     };
                     client
                         .create_pull_request_comment(&owner, &name, pr.number, &request)
@@ -779,8 +913,8 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
             match attempt {
                 Ok(created) => {
                     results.push(finish_created(
+                        &ctx,
                         &mut ledger,
-                        &ledger_path,
                         entry,
                         kind,
                         &created,
@@ -796,8 +930,8 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
                     rate_attempts += 1;
                     if rate_attempts >= 3 {
                         results.push(finish_failed(
+                            &ctx,
                             &mut ledger,
-                            &ledger_path,
                             entry,
                             kind,
                             format!("rate_limited: {message}"),
@@ -851,8 +985,8 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
                     message,
                 }) => {
                     results.push(finish_failed(
+                        &ctx,
                         &mut ledger,
-                        &ledger_path,
                         entry,
                         kind,
                         format!("validation_failed: {message}"),
@@ -862,8 +996,8 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
                 }
                 Err(GithubError::UnexpectedStatus { status, message }) => {
                     results.push(finish_failed(
+                        &ctx,
                         &mut ledger,
-                        &ledger_path,
                         entry,
                         kind,
                         format!("unexpected_status {status}: {message}"),
@@ -873,8 +1007,8 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
                 }
                 Err(GithubError::Authentication(message)) => {
                     results.push(finish_failed(
+                        &ctx,
                         &mut ledger,
-                        &ledger_path,
                         entry,
                         kind,
                         format!("authentication: {message}"),
@@ -884,8 +1018,8 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
                 }
                 Err(GithubError::Forbidden(message)) => {
                     results.push(finish_failed(
+                        &ctx,
                         &mut ledger,
-                        &ledger_path,
                         entry,
                         kind,
                         format!("forbidden: {message}"),
@@ -895,8 +1029,8 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
                 }
                 Err(GithubError::NotFound(message)) => {
                     results.push(finish_failed(
+                        &ctx,
                         &mut ledger,
-                        &ledger_path,
                         entry,
                         kind,
                         format!("not_found: {message}"),
@@ -906,8 +1040,8 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
                 }
                 Err(other) => {
                     results.push(finish_failed(
+                        &ctx,
                         &mut ledger,
-                        &ledger_path,
                         entry,
                         kind,
                         format!("failed: {other}"),
@@ -953,6 +1087,11 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
     }
     summary.push_str(&format!(" total={total}"));
     human.push_str(&summary);
+    if !review_id_verified {
+        human.push_str(
+            "\nnote: review_id taken from document; pass --expected-review-id to verify independently",
+        );
+    }
 
     let mut result_values = Vec::new();
     for result in &results {
@@ -1005,6 +1144,7 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
             "total": total,
             "repository_id": repo.id,
             "pull_request_number": pr.number,
+            "review_id_verified": review_id_verified,
             "ledger": ledger_path.display().to_string(),
         })
         .to_string(),

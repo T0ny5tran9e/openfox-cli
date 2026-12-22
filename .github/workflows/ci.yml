@@ -25,10 +25,25 @@ jobs:
         with:
           persist-credentials: false
 
-      # Toolchain (1.89, rustfmt + clippy) comes from rust-toolchain.toml;
-      # do not re-pin a version here.
+      # Single source of truth: derive the channel from rust-toolchain.toml
+      # (ADR-0029). The pinned action requires an explicit toolchain input
+      # and does not fall back to the toml on its own; components stay
+      # explicit here because the action does not read them from the toml.
+      - name: Read toolchain channel
+        id: toolchain-channel
+        run: |
+          channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          if [ -z "$channel" ]; then
+            echo "could not read channel from rust-toolchain.toml" >&2
+            exit 1
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.toolchain-channel.outputs.channel }}
+          components: rustfmt, clippy
 
       - name: Check formatting
         run: cargo fmt --all -- --check

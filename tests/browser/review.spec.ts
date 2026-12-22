@@ -386,7 +386,11 @@ test("feedback note captures, bans markup, and exports JSON", async ({
   page,
 }) => {
   await openFixture(page);
-  await expect(page.locator("#feedback-unsubmitted-banner")).toBeHidden();
+  await expect(page.locator("#feedback-draft-banner")).toBeHidden();
+  await expect(page.locator("#feedback-draft-banner")).toHaveAttribute(
+    "data-feedback-state",
+    "exported",
+  );
 
   // Clicking the finding card opens the finding-note form.
   await page.locator("#finding-finding_1").click();
@@ -398,7 +402,12 @@ test("feedback note captures, bans markup, and exports JSON", async ({
     .locator('#feedback-active-form button[type="submit"]')
     .click();
 
-  await expect(page.locator("#feedback-unsubmitted-banner")).toBeVisible();
+  await expect(page.locator("#feedback-draft-banner")).toBeVisible();
+  await expect(page.locator("#feedback-draft-banner")).toHaveAttribute(
+    "data-feedback-state",
+    "draft",
+  );
+  await expect(page.locator("#feedback-list .feedback-draft")).toHaveCount(1);
   await expect(page.locator("#feedback-list")).toContainText(noteText);
   await expect(page.locator("#feedback-list img")).toHaveCount(0);
   const pwnedBeforeExport: unknown = await page.evaluate(() =>
@@ -437,10 +446,18 @@ test("feedback note captures, bans markup, and exports JSON", async ({
   expect(entry?.target.end_line).toBe(2);
   expect(entry?.target.side).toBe("RIGHT");
 
-  await expect(page.locator("#feedback-unsubmitted-banner")).toBeHidden();
-  await expect(page.locator("#feedback-list .feedback-submitted")).toHaveCount(
+  await expect(page.locator("#feedback-draft-banner")).toBeHidden();
+  await expect(page.locator("#feedback-draft-banner")).toHaveAttribute(
+    "data-feedback-state",
+    "exported",
+  );
+  await expect(page.locator("#feedback-list .feedback-exported")).toHaveCount(
     1,
   );
+  await expect(page.locator("#feedback-list .feedback-draft")).toHaveCount(0);
+  await expect(
+    page.locator(".feedback-submitted, .feedback-unsubmitted"),
+  ).toHaveCount(0);
 });
 
 test("seeded ofx:notes local notes appear in the v2 export", async ({ page }) => {
@@ -556,6 +573,189 @@ test("seeded ofx:notes local notes appear in the v2 export", async ({ page }) =>
   expect(consoleErrors).toEqual([]);
 });
 
+test("theme note deleted in theme UI is pruned on re-export after reload", async ({
+  page,
+}) => {
+  const { externalRequests, consoleErrors } = await openFixture(page);
+  await page.evaluate(() => {
+    window.localStorage.setItem(
+      "ofx:notes:review_browser1",
+      JSON.stringify([
+        {
+          id: "local-1700000000000",
+          filePath: "src/model.rs",
+          line: 2,
+          side: "additions",
+          body: "Theme note to delete",
+          author: "you",
+          local: true,
+        },
+      ]),
+    );
+  });
+
+  await page.locator("#feedback-export").click();
+  await expect(page.locator("#feedback-export-output")).toBeVisible();
+  const raw: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exported: ExportedFeedback = JSON.parse(raw);
+  expect(exported.feedback).toHaveLength(1);
+  expect(exported.feedback[0]?.kind).toBe("line_comment");
+  expect(exported.feedback[0]?.body).toBe("Theme note to delete");
+  expect(exported.feedback[0]).not.toHaveProperty("themeNote");
+
+  const drafts: unknown = await page.evaluate(() => {
+    const draftsRaw = window.localStorage.getItem(
+      "ofx:feedback-drafts:review_browser1",
+    );
+    return draftsRaw === null ? null : (JSON.parse(draftsRaw) as unknown);
+  });
+  expect(drafts).toEqual([
+    expect.objectContaining({
+      kind: "line_comment",
+      body: "Theme note to delete",
+      themeNote: true,
+    }),
+  ]);
+
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-review-ready",
+    "true",
+  );
+
+  // Simulate the theme UI deleting its thread: store rewritten without it.
+  await page.evaluate(() => {
+    window.localStorage.setItem("ofx:notes:review_browser1", JSON.stringify([]));
+  });
+
+  await page.locator("#feedback-export").click();
+  await expect(page.locator("#feedback-export-output")).toBeVisible();
+  const rawAgain: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exportedAgain: ExportedFeedback = JSON.parse(rawAgain);
+  expect(
+    exportedAgain.feedback.filter((entry) => entry.kind === "line_comment"),
+  ).toHaveLength(0);
+  expect(exportedAgain.feedback).toHaveLength(0);
+  expect(externalRequests).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test("theme note deleted and recreated exports one line_comment with new body", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await page.evaluate(() => {
+    window.localStorage.setItem(
+      "ofx:notes:review_browser1",
+      JSON.stringify([
+        {
+          id: "local-1700000000000",
+          filePath: "src/model.rs",
+          line: 2,
+          side: "additions",
+          body: "Original theme note",
+          author: "you",
+          local: true,
+        },
+      ]),
+    );
+  });
+
+  await page.locator("#feedback-export").click();
+  await expect(page.locator("#feedback-export-output")).toBeVisible();
+  const raw: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exported: ExportedFeedback = JSON.parse(raw);
+  expect(exported.feedback).toHaveLength(1);
+  expect(exported.feedback[0]?.body).toBe("Original theme note");
+
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-review-ready",
+    "true",
+  );
+
+  // Simulate delete + recreate in the theme UI: new local id and body.
+  await page.evaluate(() => {
+    window.localStorage.setItem(
+      "ofx:notes:review_browser1",
+      JSON.stringify([
+        {
+          id: "local-1700000009000",
+          filePath: "src/model.rs",
+          line: 2,
+          side: "additions",
+          body: "Recreated theme note",
+          author: "you",
+          local: true,
+        },
+      ]),
+    );
+  });
+
+  await page.locator("#feedback-export").click();
+  await expect(page.locator("#feedback-export-output")).toBeVisible();
+  const rawAgain: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exportedAgain: ExportedFeedback = JSON.parse(rawAgain);
+  expect(exportedAgain.feedback).toHaveLength(1);
+  const entry: ExportedEntry | undefined = exportedAgain.feedback[0];
+  expect(entry?.kind).toBe("line_comment");
+  expect(entry?.body).toBe("Recreated theme note");
+  expect(entry?.target).toEqual({
+    file_path: "src/model.rs",
+    start_line: 2,
+    end_line: 2,
+    side: "RIGHT",
+  });
+  expect(
+    exportedAgain.feedback.some((item) => item.body === "Original theme note"),
+  ).toBe(false);
+});
+
+test("finding note without finding side exports no side key", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await page.evaluate(() => {
+    const review = Reflect.get(window, "__openfoxReview") as {
+      findings?: readonly { id: string }[];
+    };
+    if (review && Array.isArray(review.findings)) {
+      review.findings = review.findings.filter(
+        (finding) => finding.id !== "finding_1",
+      );
+    }
+  });
+
+  await page.locator("#finding-finding_1").click();
+  const note = page.locator("#feedback-finding-note");
+  await expect(note).toBeVisible();
+  await note.fill("Note without finding side");
+  await page
+    .locator('#feedback-active-form button[type="submit"]')
+    .click();
+
+  await page.locator("#feedback-export").click();
+  await expect(page.locator("#feedback-export-output")).toBeVisible();
+  const raw: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exported: ExportedFeedback = JSON.parse(raw);
+  expect(exported.feedback).toHaveLength(1);
+  const entry: ExportedEntry | undefined = exported.feedback[0];
+  expect(entry?.kind).toBe("finding_comment");
+  expect(entry?.body).toBe("Note without finding side");
+  expect(entry?.target.finding_id).toBe("finding_1");
+  expect(entry?.target).not.toHaveProperty("side");
+});
+
 test("text annotation exports structured selection fields, not body markers", async ({
   page,
 }) => {
@@ -592,6 +792,7 @@ test("text annotation exports structured selection fields, not body markers", as
   expect(entry?.selected_text).toContain("Invalid state transition");
   expect(entry?.anchor_path).toContain("(offsets ");
   expect(entry?.target.file_path).toBe("src/model.rs");
+  expect(entry?.target.side).toBe("RIGHT");
 });
 
 test("element annotation exports structured element_selector, not a body marker", async ({
@@ -620,6 +821,136 @@ test("element annotation exports structured element_selector, not a body marker"
   expect(entry?.element_selector).toContain("floc");
   expect(entry?.target.file_path).toBe("src/model.rs");
   expect(entry?.target.finding_id).toBe("finding_1");
+  expect(entry?.target.side).toBe("RIGHT");
+});
+
+test("feedback drafts persist across reload and export once", async ({
+  page,
+}) => {
+  const { externalRequests, consoleErrors } = await openFixture(page);
+  await page.locator("#finding-finding_1").click();
+  const note = page.locator("#feedback-finding-note");
+  await expect(note).toBeVisible();
+  await note.fill("Draft that survives reload");
+  await page
+    .locator('#feedback-active-form button[type="submit"]')
+    .click();
+
+  await expect(page.locator("#feedback-draft-banner")).toBeVisible();
+  await expect(page.locator("#feedback-draft-banner")).toHaveAttribute(
+    "data-feedback-state",
+    "draft",
+  );
+  await expect(page.locator("#feedback-list .feedback-draft")).toHaveCount(1);
+  await expect(page.locator("#feedback-list")).toContainText(
+    "Draft that survives reload",
+  );
+
+  const storedBefore: unknown = await page.evaluate(() => {
+    const raw = window.localStorage.getItem(
+      "ofx:feedback-drafts:review_browser1",
+    );
+    return raw === null ? null : (JSON.parse(raw) as unknown);
+  });
+  expect(storedBefore).toEqual([
+    expect.objectContaining({
+      kind: "finding_comment",
+      body: "Draft that survives reload",
+      exported: false,
+    }),
+  ]);
+
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-review-ready",
+    "true",
+  );
+
+  await expect(page.locator("#feedback-draft-banner")).toBeVisible();
+  await expect(page.locator("#feedback-draft-banner")).toHaveAttribute(
+    "data-feedback-state",
+    "draft",
+  );
+  await expect(page.locator("#feedback-list .feedback-draft")).toHaveCount(1);
+  await expect(page.locator("#feedback-list .feedback-exported")).toHaveCount(
+    0,
+  );
+  await expect(page.locator("#feedback-list")).toContainText(
+    "Draft that survives reload",
+  );
+
+  await page.locator("#feedback-export").click();
+  await expect(page.locator("#feedback-export-output")).toBeVisible();
+  const raw: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exported: ExportedFeedback = JSON.parse(raw);
+  expect(exported.feedback).toHaveLength(1);
+  expect(exported.feedback[0]?.body).toBe("Draft that survives reload");
+
+  await expect(page.locator("#feedback-draft-banner")).toBeHidden();
+  await expect(page.locator("#feedback-draft-banner")).toHaveAttribute(
+    "data-feedback-state",
+    "exported",
+  );
+  await expect(page.locator("#feedback-list .feedback-exported")).toHaveCount(
+    1,
+  );
+  await expect(
+    page.locator(".feedback-submitted, .feedback-unsubmitted"),
+  ).toHaveCount(0);
+
+  await page.locator("#feedback-export").click();
+  const rawAgain: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exportedAgain: ExportedFeedback = JSON.parse(rawAgain);
+  expect(exportedAgain.feedback.map((entry) => entry.id)).toEqual(
+    exported.feedback.map((entry) => entry.id),
+  );
+  expect(externalRequests).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test("text annotation in a deletions cell exports side LEFT", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await page.evaluate(() => {
+    const host = document.createElement("div");
+    host.setAttribute("data-deletions", "");
+    host.setAttribute("data-file-path", "src/model.rs");
+    host.textContent = "old_code();";
+    document.body.appendChild(host);
+    const range = document.createRange();
+    range.selectNodeContents(host);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  const note = page.locator("#feedback-selection-note");
+  await expect(note).toBeVisible();
+  await note.fill("Deletion annotation note");
+  await page
+    .locator('#feedback-active-form button[type="submit"]')
+    .click();
+  await page.locator("#feedback-export").click();
+  await expect(page.locator("#feedback-export-output")).toBeVisible();
+  const raw: string = await page
+    .locator("#feedback-export-output")
+    .inputValue();
+  const exported: ExportedFeedback = JSON.parse(raw);
+  expect(exported.feedback).toHaveLength(1);
+  const entry: ExportedEntry | undefined = exported.feedback[0];
+  expect(entry?.kind).toBe("text_annotation");
+  expect(entry?.body).toBe("Deletion annotation note");
+  expect(entry?.target.side).toBe("LEFT");
+  expect(entry?.target.file_path).toBe("src/model.rs");
+  expect(entry?.target.finding_id).toBeUndefined();
+  await expect(
+    page.locator(".feedback-submitted, .feedback-unsubmitted"),
+  ).toHaveCount(0);
 });
 
 test("key-change checks persist across reload while marks stay ephemeral", async ({

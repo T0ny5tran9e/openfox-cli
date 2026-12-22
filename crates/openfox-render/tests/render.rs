@@ -1393,7 +1393,7 @@ fn feedback_panel_dark_css_is_in_rendered_template() {
         "feedback buttons restyled"
     );
     assert!(
-        html.contains(".feedback-unsubmitted-banner{"),
+        html.contains(".feedback-draft-banner{"),
         "feedback banner restyled"
     );
     assert!(

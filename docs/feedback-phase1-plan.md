@@ -5,6 +5,15 @@ anchor validation, ledger-backed CLI submit; see `docs/feedback-contract.md`
 for the shipped contract). GitHub posting is verified against loopback mocks
 only — no live `api.github.com` evidence is claimed.
 
+Phase 1.1 (2026-12-22) superseded parts of the Decisions below: migrated-v1
+entries now carry an explicit stamped `side: RIGHT` (native v2 side-less
+entries fail `missing_side` instead of defaulting), ledger records bind
+repository/PR/head SHA plus a versioned `v1:` content fingerprint,
+`--expected-review-id` verifies the review independently, a recorded
+`base_sha` is compared against the live PR, and CI derives its toolchain
+channel from `rust-toolchain.toml`. Where this plan and
+`docs/feedback-contract.md` differ, the contract wins.
+
 Ground truth verified 2026-12-22 against current source (Wave 0 inventory).
 GitHub semantics verified via Context7 (GitHub REST docs): inline comments use
 `line`/`side`/`start_line`/`start_side` (the `position` parameter is closing
@@ -193,6 +202,11 @@ endpoints are secondary-rate-limit sensitive on rapid creation (403/429 with
   timing (submit tests pass `--min-interval-secs 0`), exit-7
   infrastructure failure.
 - Browser spec updated for v2 export incl. theme-note ingestion.
+- Phase 1.1 additions: duplicate-id rejection, golden fingerprint vector,
+  missing-side (reject + fallback), base_sha mismatch, expected-review-id
+  match/mismatch, ledger conflict + legacy upgrade, spoofed-marker,
+  `x-ratelimit-reset` derivation, draft persistence + theme-note
+  delete/recreate reconciliation.
 
 ## Out of scope (Phase 2 seeds)
 

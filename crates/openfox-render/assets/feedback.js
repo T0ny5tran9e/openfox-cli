@@ -19,7 +19,8 @@
 // start_line/end_line, so every mode resolves a best-effort file+range):
 // 1. Finding note: bound to the clicked finding card; file/lines come from
 //    window.__openfoxReview.findings when present, else the card datasets.
-//    The target carries the finding's side (LEFT/RIGHT, default RIGHT).
+//    Side resolves via resolveSide: finding.side if present, else cell
+//    attrs ([data-additions]/[data-deletions]), else no side key emitted.
 // 2. Text annotation: the live Selection Range snapshot (text, anchor
 //    element path, offsets) is captured at mouseup. File context comes
 //    from the closest [data-file-path] ancestor (diff viewer, Todo 16);
@@ -37,21 +38,45 @@
 // 5. Local line notes (theme comment threads kept in
 //    localStorage["ofx:notes:" + review_id]): ingested only at export as
 //    line_comment entries (additions->RIGHT, deletions->LEFT). Seed notes
-//    (seed:true DB threads already submitted elsewhere) and malformed
+//    (seed:true DB threads already posted elsewhere) and malformed
 //    notes are skipped. Each ingested note gets a stable feedbackId
 //    written back to the store so re-exports keep the same entry id.
+//    Ingested entries carry internal themeNote:true (kept in the drafts
+//    store, never exported): at export, theme entries whose note was
+//    deleted in the theme UI are pruned, and surviving theme entries
+//    refresh body/target from their note under the same id.
 //
 // Export emits schema_version "2" (base_sha included only when the review
 // carries one) and aborts with a status message when repository.id or
 // pull_request.number is missing. exportFeedback is the only export path.
 //
-// Draft state: while any entry is unsubmitted, the banner element
-// (.feedback-unsubmitted-banner) is visible and draft list items carry
-// .feedback-unsubmitted. Export hides the banner and flips drafts to
-// .feedback-submitted. window.__openfoxReview is read lazily at capture
-// and export time (its script may run after this one).
+// Exported is not submitted: flipping `exported` means the feedback.json
+// file left the page (download / copy box). Whether anything was posted
+// to GitHub afterwards is state this page cannot know, so no entry,
+// class, or banner state claims it.
+//
+// Draft state: while any entry is not exported, the banner element
+// (.feedback-draft-banner) is visible with
+// dataset.feedbackState="draft" and list items carry .feedback-draft.
+// Export flips them to exported (.feedback-exported), hides the banner,
+// and sets dataset.feedbackState="exported". Entries persist in
+// localStorage["ofx:feedback-drafts:" + review_id] (fallback key
+// "...:run") and restore on panel build, so drafts survive reload; the
+// theme-note ingestion above dedupes against restored entries by id.
+// window.__openfoxReview is read lazily at capture and export time
+// (its script may run after this one).
 
 var MAX_SELECTOR_DEPTH = 5;
+var MAX_RESTORED_DRAFTS = 500;
+var KNOWN_ENTRY_KINDS = {
+  general_comment: true,
+  finding_comment: true,
+  text_annotation: true,
+  element_annotation: true,
+  line_comment: true,
+  request_clarification: true,
+  dismiss_finding: true
+};
 var FALLBACK_FILE = "openfox-review.html";
 var idCounter = 0;
 var entries = [];
@@ -68,6 +93,98 @@ function makeId() {
 
 function reviewData() {
   return window.__openfoxReview || null;
+}
+
+function draftStorageKey() {
+  var review = reviewData();
+  var reviewId = review && typeof review.review_id === "string" && review.review_id.length > 0
+    ? review.review_id
+    : "run";
+  return "ofx:feedback-drafts:" + reviewId;
+}
+
+function persistDrafts() {
+  try {
+    window.localStorage.setItem(draftStorageKey(), JSON.stringify(entries));
+  } catch {
+  }
+}
+
+function restoreDrafts() {
+  var raw = null;
+  try {
+    raw = window.localStorage.getItem(draftStorageKey());
+  } catch {
+    return;
+  }
+  if (!raw) {
+    return;
+  }
+  var parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(parsed)) {
+    return;
+  }
+  var seen = Object.create(null);
+  for (var i = 0; i < parsed.length && entries.length < MAX_RESTORED_DRAFTS; i += 1) {
+    var stored = parsed[i];
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+      continue;
+    }
+    if (typeof stored.id !== "string" || stored.id.length === 0 ||
+        typeof stored.kind !== "string" || stored.kind.length === 0 ||
+        typeof stored.body !== "string") {
+      continue;
+    }
+    if (!KNOWN_ENTRY_KINDS[stored.kind]) {
+      continue;
+    }
+    if (!stored.target || typeof stored.target !== "object" ||
+        Array.isArray(stored.target)) {
+      continue;
+    }
+    if (typeof stored.target.file_path !== "string" ||
+        stored.target.file_path.length === 0 ||
+        typeof stored.target.start_line !== "number" ||
+        !Number.isFinite(stored.target.start_line) ||
+        stored.target.start_line <= 0 ||
+        typeof stored.target.end_line !== "number" ||
+        !Number.isFinite(stored.target.end_line) ||
+        stored.target.end_line <= 0) {
+      continue;
+    }
+    if (seen[stored.id]) {
+      continue;
+    }
+    seen[stored.id] = true;
+    var entry = {
+      id: stored.id,
+      kind: stored.kind,
+      target: stored.target,
+      body: stored.body,
+      created_at: typeof stored.created_at === "string" && stored.created_at.length > 0
+        ? stored.created_at
+        : new Date().toISOString(),
+      exported: stored.exported === true
+    };
+    if (stored.themeNote === true) {
+      entry.themeNote = true;
+    }
+    if (typeof stored.selected_text === "string" && stored.selected_text.length > 0) {
+      entry.selected_text = stored.selected_text;
+    }
+    if (typeof stored.anchor_path === "string" && stored.anchor_path.length > 0) {
+      entry.anchor_path = stored.anchor_path;
+    }
+    if (typeof stored.element_selector === "string" && stored.element_selector.length > 0) {
+      entry.element_selector = stored.element_selector;
+    }
+    entries.push(entry);
+  }
 }
 
 function findFinding(findingId) {
@@ -123,6 +240,26 @@ function ancestorLine(element) {
     }
   }
   return 1;
+}
+
+// Side resolution for text/element producers: the finding's own side
+// wins inside a finding card; otherwise the diff cell decides
+// ([data-additions] -> RIGHT, [data-deletions] -> LEFT). Returns
+// undefined when neither applies so callers omit `side` entirely.
+function resolveSide(node, finding) {
+  if (finding && finding.side === "LEFT") {
+    return "LEFT";
+  }
+  if (finding && finding.side === "RIGHT") {
+    return "RIGHT";
+  }
+  if (closestElement(node, "[data-additions]")) {
+    return "RIGHT";
+  }
+  if (closestElement(node, "[data-deletions]")) {
+    return "LEFT";
+  }
+  return undefined;
 }
 
 function selectorPath(element) {
@@ -194,16 +331,17 @@ function renderDraftList() {
       entry.target.start_line + "-" + entry.target.end_line +
       (entry.target.finding_id ? " · " + entry.target.finding_id : "") +
       " — " + entry.body;
-    var item = el("li", entry.submitted ? "feedback-entry feedback-submitted" : "feedback-entry feedback-unsubmitted", label);
+    var item = el("li", entry.exported ? "feedback-entry feedback-exported" : "feedback-entry feedback-draft", label);
     item.dataset.feedbackId = entry.id;
     list.appendChild(item);
   });
-  var banner = document.getElementById("feedback-unsubmitted-banner");
+  var banner = document.getElementById("feedback-draft-banner");
   if (banner) {
     var hasDraft = entries.some(function (entry) {
-      return !entry.submitted;
+      return !entry.exported;
     });
     banner.hidden = !hasDraft;
+    banner.dataset.feedbackState = hasDraft ? "draft" : "exported";
   }
 }
 
@@ -214,7 +352,7 @@ function addEntry(kind, target, body, structured) {
     target: target,
     body: body,
     created_at: new Date().toISOString(),
-    submitted: false
+    exported: false
   };
   if (structured) {
     if (typeof structured.selected_text === "string" && structured.selected_text.length > 0) {
@@ -228,6 +366,7 @@ function addEntry(kind, target, body, structured) {
     }
   }
   entries.push(entry);
+  persistDrafts();
   renderDraftList();
 }
 
@@ -265,7 +404,7 @@ function openFindingForm(card) {
   var filePath = (finding && finding.file_path) || datasetFile(card) || firstReviewFile();
   var startLine = finding && finding.start_line > 0 ? finding.start_line : 1;
   var endLine = finding && finding.end_line >= startLine ? finding.end_line : startLine;
-  var side = finding && finding.side === "LEFT" ? "LEFT" : "RIGHT";
+  var side = resolveSide(card, finding);
 
   var host = document.getElementById("feedback-active-form");
   if (!host) {
@@ -280,14 +419,17 @@ function openFindingForm(card) {
     if (!body) {
       return;
     }
-    addEntry("finding_comment", {
+    var target = {
       file_path: filePath,
       finding_id: findingId,
       start_line: startLine,
-      end_line: endLine,
-      side: side
-    }, body);
-    setStatus("Finding note added (not submitted).");
+      end_line: endLine
+    };
+    if (side) {
+      target.side = side;
+    }
+    addEntry("finding_comment", target, body);
+    setStatus("Finding note added (not exported).");
     while (host.firstChild) {
       host.removeChild(host.firstChild);
     }
@@ -306,9 +448,9 @@ function captureSelection() {
   var fileHolder = closestElement(range.startContainer, "[data-file-path]");
   var filePath = datasetFile(fileHolder);
   var findingCard = closestElement(range.startContainer, "[data-finding-id]");
+  var finding = findingCard ? findFinding(findingCard.dataset.findingId) : null;
   if (!filePath && findingCard) {
     filePath = datasetFile(findingCard);
-    var finding = findFinding(findingCard.dataset.findingId);
     if (finding) {
       filePath = filePath || finding.file_path;
     }
@@ -319,10 +461,11 @@ function captureSelection() {
     startOffset: range.startOffset,
     endOffset: range.endOffset,
     filePath: filePath || firstReviewFile(),
-    startLine: findingCard && findFinding(findingCard.dataset.findingId)
-      ? findFinding(findingCard.dataset.findingId).start_line || ancestorLine(range.startContainer)
+    startLine: finding
+      ? finding.start_line || ancestorLine(range.startContainer)
       : ancestorLine(range.startContainer),
-    findingId: findingCard ? findingCard.dataset.findingId : undefined
+    findingId: findingCard ? findingCard.dataset.findingId : undefined,
+    side: resolveSide(range.startContainer, finding)
   };
 }
 
@@ -351,11 +494,14 @@ function showSelectionForm() {
     if (lastSelection.findingId) {
       target.finding_id = lastSelection.findingId;
     }
+    if (lastSelection.side) {
+      target.side = lastSelection.side;
+    }
     addEntry("text_annotation", target, body, {
       selected_text: lastSelection.text,
       anchor_path: anchorPath
     });
-    setStatus("Text annotation added (not submitted).");
+    setStatus("Text annotation added (not exported).");
     while (host.firstChild) {
       host.removeChild(host.firstChild);
     }
@@ -377,6 +523,7 @@ function openElementForm(element) {
   var card = closestElement(element, "[data-finding-id]");
   var filePath = datasetFile(fileHolder) || datasetFile(card) || firstReviewFile();
   var finding = card ? findFinding(card.dataset.findingId) : null;
+  var side = resolveSide(element, finding);
   var startLine = finding && finding.start_line > 0 ? finding.start_line : ancestorLine(element);
 
   var preview = el("p", "feedback-element-preview", "Selector: " + selector);
@@ -394,10 +541,13 @@ function openElementForm(element) {
     if (finding) {
       target.finding_id = finding.id;
     }
+    if (side) {
+      target.side = side;
+    }
     addEntry("element_annotation", target, body, {
       element_selector: selector
     });
-    setStatus("Element annotation added (not submitted).");
+    setStatus("Element annotation added (not exported).");
     while (host.firstChild) {
       host.removeChild(host.firstChild);
     }
@@ -417,6 +567,23 @@ function localNoteCreatedAt(note) {
   return new Date().toISOString();
 }
 
+function isValidLocalNote(note) {
+  if (!note || typeof note !== "object" || note.seed === true) {
+    return false;
+  }
+  if (typeof note.filePath !== "string" || note.filePath.trim().length === 0) {
+    return false;
+  }
+  if (typeof note.line !== "number" || !Number.isFinite(note.line) ||
+      Math.floor(note.line) !== note.line || note.line <= 0) {
+    return false;
+  }
+  if (typeof note.body !== "string" || note.body.trim().length === 0) {
+    return false;
+  }
+  return note.side === "additions" || note.side === "deletions";
+}
+
 function ingestLocalNotes(review) {
   var key = "ofx:notes:" + review.review_id;
   var raw = null;
@@ -425,38 +592,24 @@ function ingestLocalNotes(review) {
   } catch {
     return;
   }
-  if (!raw) {
-    return;
+  var notes = [];
+  if (raw) {
+    try {
+      notes = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(notes)) {
+      return;
+    }
   }
-  var notes = null;
-  try {
-    notes = JSON.parse(raw);
-  } catch {
-    return;
-  }
-  if (!Array.isArray(notes)) {
-    return;
-  }
+  // First pass: assign feedbackId to every valid note (write-back below)
+  // and collect the set of ids that still exist in the theme UI.
   var changed = false;
-  var seen = Object.create(null);
-  entries.forEach(function (entry) {
-    seen[entry.id] = true;
-  });
+  var validNotes = [];
+  var validIdSet = new Set();
   notes.forEach(function (note) {
-    if (!note || typeof note !== "object" || note.seed === true) {
-      return;
-    }
-    if (typeof note.filePath !== "string" || note.filePath.trim().length === 0) {
-      return;
-    }
-    if (typeof note.line !== "number" || !Number.isFinite(note.line) ||
-        Math.floor(note.line) !== note.line || note.line <= 0) {
-      return;
-    }
-    if (typeof note.body !== "string" || note.body.trim().length === 0) {
-      return;
-    }
-    if (note.side !== "additions" && note.side !== "deletions") {
+    if (!isValidLocalNote(note)) {
       return;
     }
     if (typeof note.feedbackId !== "string" || note.feedbackId.length === 0) {
@@ -465,29 +618,60 @@ function ingestLocalNotes(review) {
         : makeId();
       changed = true;
     }
-    if (seen[note.feedbackId]) {
+    validNotes.push(note);
+    validIdSet.add(note.feedbackId);
+  });
+  // Prune theme entries whose note was deleted in the theme UI.
+  var beforeCount = entries.length;
+  entries = entries.filter(function (entry) {
+    return !(entry.themeNote === true && !validIdSet.has(entry.id));
+  });
+  var dirty = entries.length !== beforeCount;
+  var byId = Object.create(null);
+  entries.forEach(function (entry) {
+    byId[entry.id] = entry;
+  });
+  validNotes.forEach(function (note) {
+    var target = {
+      file_path: note.filePath,
+      start_line: note.line,
+      end_line: note.line,
+      side: note.side === "deletions" ? "LEFT" : "RIGHT"
+    };
+    var existing = byId[note.feedbackId];
+    if (existing) {
+      if (existing.themeNote === true) {
+        if (existing.body !== note.body || JSON.stringify(existing.target) !== JSON.stringify(target)) {
+          existing.exported = false;
+        }
+        existing.body = note.body;
+        existing.target = target;
+        existing.created_at = localNoteCreatedAt(note);
+        dirty = true;
+      }
       return;
     }
-    seen[note.feedbackId] = true;
-    entries.push({
+    var entry = {
       id: note.feedbackId,
       kind: "line_comment",
-      target: {
-        file_path: note.filePath,
-        start_line: note.line,
-        end_line: note.line,
-        side: note.side === "deletions" ? "LEFT" : "RIGHT"
-      },
+      target: target,
       body: note.body,
       created_at: localNoteCreatedAt(note),
-      submitted: false
-    });
+      exported: false,
+      themeNote: true
+    };
+    byId[entry.id] = entry;
+    entries.push(entry);
+    dirty = true;
   });
   if (changed) {
     try {
       window.localStorage.setItem(key, JSON.stringify(notes));
     } catch {
     }
+  }
+  if (dirty) {
+    persistDrafts();
   }
 }
 
@@ -515,6 +699,7 @@ function exportFeedback() {
   if (review.base_sha) {
     document_.base_sha = review.base_sha;
   }
+  // Whitelist rebuild: internal fields (themeNote) are never copied out.
   document_.feedback = entries.map(function (entry) {
     var exported = {
       id: entry.id,
@@ -555,20 +740,22 @@ function exportFeedback() {
     // Textarea fallback above still carries the payload for copy/paste.
   }
   entries.forEach(function (entry) {
-    entry.submitted = true;
+    entry.exported = true;
   });
+  persistDrafts();
   renderDraftList();
-  setStatus("Feedback exported as feedback.json (also in the box above to copy).");
+  setStatus("Feedback exported as feedback.json file (also in the box above to copy).");
 }
 
 function buildPanel() {
+  restoreDrafts();
   var panel = el("section", "feedback-panel");
   panel.id = "feedback-panel";
 
-  var banner = el("div", "feedback-unsubmitted-banner", "Not submitted — export feedback to save these annotations.");
-  banner.id = "feedback-unsubmitted-banner";
+  var banner = el("div", "feedback-draft-banner", "Not exported — export feedback to save these annotations.");
+  banner.id = "feedback-draft-banner";
   banner.hidden = true;
-  banner.dataset.feedbackState = "unsubmitted";
+  banner.dataset.feedbackState = "draft";
   panel.appendChild(banner);
 
   panel.appendChild(el("h2", "feedback-title", "Feedback"));
@@ -610,7 +797,7 @@ function buildPanel() {
         start_line: 1,
         end_line: 1
       }, body);
-      setStatus("General comment added (not submitted).");
+      setStatus("General comment added (not exported).");
       generalNote.textarea.value = "";
     }
   ));
@@ -652,6 +839,7 @@ function buildPanel() {
   panel.appendChild(list);
 
   document.body.appendChild(panel);
+  renderDraftList();
 }
 
 function insidePanel(element) {

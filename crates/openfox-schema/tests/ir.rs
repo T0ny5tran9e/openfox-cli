@@ -549,7 +549,7 @@ fn feedback_v1_migrates_to_v2_preserving_entries() {
     assert_eq!(entry.kind, FeedbackKind::TextAnnotation);
     assert_eq!(entry.target.file_path, "src/model.rs");
     assert_eq!(entry.target.finding_id.as_deref(), Some("finding_001"));
-    assert_eq!(entry.target.side, None);
+    assert_eq!(entry.target.side, Some(DiffSide::Right));
     assert_eq!(entry.target.start_line, 20);
     assert_eq!(entry.target.end_line, 24);
     assert_eq!(entry.body, "Please explain this edge case.");
@@ -563,6 +563,10 @@ fn feedback_v1_migrates_to_v2_preserving_entries() {
     assert!(
         !serialized.contains("base_sha"),
         "absent base_sha stays absent"
+    );
+    assert!(
+        serialized.contains(r#""side":"RIGHT""#),
+        "migrated v1 entries stamp side RIGHT explicitly: {serialized}"
     );
     let reparsed = Feedback::parse(&serialized).expect("migrated v2 round-trips");
     assert_eq!(reparsed, feedback);
@@ -624,6 +628,22 @@ fn feedback_unknown_version_99_fails_closed() {
         Err(SchemaError::UnsupportedVersion {
             found: "99".to_owned(),
             expected: "2".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn feedback_duplicate_entry_ids_rejected() {
+    let mut value = valid_feedback_value();
+    let duplicate = value["feedback"][0].clone();
+    value["feedback"]
+        .as_array_mut()
+        .expect("feedback array")
+        .push(duplicate);
+    assert_eq!(
+        parse_feedback(&value),
+        Err(SchemaError::DuplicateId {
+            id: "feedback_001".to_owned(),
         })
     );
 }

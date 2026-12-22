@@ -1,5 +1,7 @@
 //! Versioned Feedback IR (spec §8.3) and its validation.
 
+use std::collections::HashSet;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -68,7 +70,8 @@ pub struct Target {
     pub file_path: String,
     pub finding_id: Option<String>,
     /// Diff side the line range refers to. Absent in v1 documents (which
-    /// captured new-side line numbers); submission treats `None` as `RIGHT`.
+    /// captured new-side line numbers); migrated v1 documents are stamped
+    /// `RIGHT`, and native v2 documents with `None` are rejected at submit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<DiffSide>,
     pub start_line: u64,
@@ -77,9 +80,9 @@ pub struct Target {
 
 impl Feedback {
     /// Parse and validate a Feedback IR document. Native v2 documents parse
-    /// directly; v1 documents are migrated field-for-field (the new v2-only
-    /// fields stay absent). Any other version is rejected. Any failure is
-    /// exit-code-4 class.
+    /// directly; v1 documents are migrated (v1-only fields absent,
+    /// `target.side` stamped `RIGHT`). Any other version is rejected. Any
+    /// failure is exit-code-4 class.
     pub fn parse(input: &str) -> Result<Self, SchemaError> {
         #[derive(Deserialize)]
         struct VersionPeek {
@@ -101,10 +104,11 @@ impl Feedback {
         }
     }
 
-    /// Migrate a v1 document to v2. Entries and kinds are preserved; the
-    /// v2-only fields (`base_sha`, `target.side`, and the structured entry
-    /// fields) stay `None` because v1 never recorded them — `base_sha` is
-    /// the one lossy field, and submission treats a missing side as `RIGHT`.
+    /// Migrate a v1 document to v2. Entries and kinds are preserved;
+    /// `base_sha` and the structured entry fields stay `None` because v1
+    /// never recorded them — `base_sha` is the one lossy field. V1
+    /// recorded new-side line numbers, so `target.side` is stamped
+    /// `Some(DiffSide::Right)` explicitly.
     fn migrate_v1(input: &str) -> Result<Self, SchemaError> {
         let v1: FeedbackV1 = serde_json::from_str(input).map_err(SchemaError::from_serde)?;
         debug_assert_eq!(v1.schema_version, "1");
@@ -124,7 +128,7 @@ impl Feedback {
                     target: Target {
                         file_path: entry.target.file_path,
                         finding_id: entry.target.finding_id,
-                        side: None,
+                        side: Some(DiffSide::Right),
                         start_line: entry.target.start_line,
                         end_line: entry.target.end_line,
                     },
@@ -149,8 +153,14 @@ impl Feedback {
             validate_non_empty("base_sha", base_sha)?;
         }
 
+        let mut seen_ids: HashSet<&str> = HashSet::new();
         for entry in &self.feedback {
             validate_non_empty("feedback.id", &entry.id)?;
+            if !seen_ids.insert(entry.id.as_str()) {
+                return Err(SchemaError::DuplicateId {
+                    id: entry.id.clone(),
+                });
+            }
             validate_repo_relative_path(&entry.target.file_path)?;
             validate_line_range(
                 &entry.target.file_path,

@@ -3,9 +3,9 @@
 //! The §8.3 example target (src/model.rs, lines 20-24) is the finding target.
 
 use openfox_feedback::{
-    ExpectedGeneration, FeedbackEntry, FeedbackError, FeedbackKind, SubmissionLedger,
-    SubmissionRecord, SubmissionStatus, Target, export_feedback, marker_for, reimport,
-    reimport_with_state, validate_feedback,
+    DiffSide, ExpectedGeneration, FeedbackEntry, FeedbackError, FeedbackKind, LedgerBinding,
+    SubmissionLedger, SubmissionRecord, SubmissionStatus, Target, entry_fingerprint,
+    export_feedback, marker_for, reimport, reimport_with_state, validate_feedback,
 };
 use openfox_schema::{Feedback, Review, SchemaError};
 
@@ -422,6 +422,10 @@ fn record(
         html_url: html_url.map(str::to_owned),
         error: error.map(str::to_owned),
         updated_at: updated_at.to_owned(),
+        repository_id: None,
+        pull_request_number: None,
+        head_sha: None,
+        fingerprint: None,
     }
 }
 
@@ -430,17 +434,19 @@ fn ledger_round_trip_preserves_records() {
     let path = ledger_path("round-trip");
     let _ = std::fs::remove_file(&path);
     let mut ledger = SubmissionLedger::default();
-    ledger.entries.insert(
-        "fb1".to_owned(),
-        record(
-            "fb1",
-            SubmissionStatus::Submitted,
-            Some(987),
-            Some("https://github.com/o/r/pull/42#issuecomment-987"),
-            None,
-            "2026-01-01T00:00:00Z",
-        ),
+    let mut bound = record(
+        "fb1",
+        SubmissionStatus::Submitted,
+        Some(987),
+        Some("https://github.com/o/r/pull/42#issuecomment-987"),
+        None,
+        "2026-01-01T00:00:00Z",
     );
+    bound.repository_id = Some(123);
+    bound.pull_request_number = Some(42);
+    bound.head_sha = Some("2222222222222222222222222222222222222222".to_owned());
+    bound.fingerprint = Some("v1:0123456789abcdef".to_owned());
+    ledger.entries.insert("fb1".to_owned(), bound);
     ledger.entries.insert(
         "fb2".to_owned(),
         record(
@@ -474,6 +480,20 @@ fn ledger_round_trip_preserves_records() {
     let loaded = SubmissionLedger::load(&path).expect("ledger loads");
     assert_eq!(loaded, ledger);
     assert_eq!(loaded.entries["fb1"].github_id, Some(987));
+    assert_eq!(loaded.entries["fb1"].repository_id, Some(123));
+    assert_eq!(loaded.entries["fb1"].pull_request_number, Some(42));
+    assert_eq!(
+        loaded.entries["fb1"].head_sha.as_deref(),
+        Some("2222222222222222222222222222222222222222")
+    );
+    assert_eq!(
+        loaded.entries["fb1"].fingerprint.as_deref(),
+        Some("v1:0123456789abcdef")
+    );
+    assert_eq!(loaded.entries["fb2"].repository_id, None);
+    assert_eq!(loaded.entries["fb2"].pull_request_number, None);
+    assert_eq!(loaded.entries["fb2"].head_sha, None);
+    assert_eq!(loaded.entries["fb2"].fingerprint, None);
     assert_eq!(loaded.entries["fb2"].status, SubmissionStatus::Failed);
     std::fs::remove_file(&path).expect("cleanup");
 }
@@ -494,4 +514,191 @@ fn marker_format_is_stable() {
         marker_for("9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"),
         "<!-- openfox-feedback:9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d -->"
     );
+}
+
+#[test]
+fn entry_fingerprint_stable_for_equal_entries_and_changes_with_body() {
+    let a = entry(
+        "fb1",
+        FeedbackKind::FindingComment,
+        FILE,
+        Some(FINDING),
+        20,
+        24,
+        "Please explain this edge case.",
+    );
+    let b = entry(
+        "fb1",
+        FeedbackKind::FindingComment,
+        FILE,
+        Some(FINDING),
+        20,
+        24,
+        "Please explain this edge case.",
+    );
+    assert_eq!(a, b);
+    let fingerprint = entry_fingerprint(&a);
+    assert_eq!(fingerprint.len(), 19);
+    let hex = fingerprint
+        .strip_prefix("v1:")
+        .expect("fingerprint carries the v1: prefix");
+    assert_eq!(hex.len(), 16);
+    assert!(
+        hex.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        "fingerprint is v1: plus 16 lowercase hex chars: {fingerprint}"
+    );
+    assert_eq!(entry_fingerprint(&b), fingerprint);
+
+    let changed_body = entry(
+        "fb1",
+        FeedbackKind::FindingComment,
+        FILE,
+        Some(FINDING),
+        20,
+        24,
+        "Please explain this other edge case.",
+    );
+    assert_ne!(entry_fingerprint(&changed_body), fingerprint);
+}
+
+fn golden_entry() -> FeedbackEntry {
+    FeedbackEntry {
+        id: "fb_golden".to_owned(),
+        kind: FeedbackKind::LineComment,
+        target: Target {
+            file_path: "src/model.rs".to_owned(),
+            finding_id: Some("finding_001".to_owned()),
+            side: Some(DiffSide::Right),
+            start_line: 20,
+            end_line: 24,
+        },
+        body: "Golden body".to_owned(),
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        selected_text: Some("selected".to_owned()),
+        anchor_path: Some("src/anchor.rs".to_owned()),
+        element_selector: Some("#selector".to_owned()),
+    }
+}
+
+#[test]
+fn entry_fingerprint_golden_vector_v1() {
+    assert_eq!(entry_fingerprint(&golden_entry()), "v1:13dc0340aa057439");
+}
+
+#[test]
+fn entry_fingerprint_equal_for_shuffled_json_keys() {
+    let expected_entry = golden_entry();
+    let mut target = serde_json::Map::new();
+    target.insert("end_line".to_owned(), serde_json::json!(24));
+    target.insert("start_line".to_owned(), serde_json::json!(20));
+    target.insert("side".to_owned(), serde_json::json!("RIGHT"));
+    target.insert("finding_id".to_owned(), serde_json::json!("finding_001"));
+    target.insert("file_path".to_owned(), serde_json::json!("src/model.rs"));
+
+    let mut entry_value = serde_json::Map::new();
+    entry_value.insert(
+        "element_selector".to_owned(),
+        serde_json::json!("#selector"),
+    );
+    entry_value.insert("anchor_path".to_owned(), serde_json::json!("src/anchor.rs"));
+    entry_value.insert("selected_text".to_owned(), serde_json::json!("selected"));
+    entry_value.insert(
+        "created_at".to_owned(),
+        serde_json::json!("2026-01-01T00:00:00Z"),
+    );
+    entry_value.insert("body".to_owned(), serde_json::json!("Golden body"));
+    entry_value.insert("target".to_owned(), serde_json::Value::Object(target));
+    entry_value.insert("kind".to_owned(), serde_json::json!("line_comment"));
+    entry_value.insert("id".to_owned(), serde_json::json!("fb_golden"));
+
+    let parsed: FeedbackEntry = serde_json::from_value(serde_json::Value::Object(entry_value))
+        .expect("reversed-key entry parses");
+    assert_eq!(parsed, expected_entry);
+    assert_eq!(
+        entry_fingerprint(&parsed),
+        entry_fingerprint(&expected_entry)
+    );
+}
+
+fn test_binding() -> LedgerBinding {
+    LedgerBinding {
+        repository_id: 123,
+        pull_request_number: 42,
+        head_sha: "2222222222222222222222222222222222222222".to_owned(),
+    }
+}
+
+#[test]
+fn binding_and_fingerprint_match_legacy_none_and_reject_mismatch() {
+    let legacy = record(
+        "fb_legacy",
+        SubmissionStatus::Submitted,
+        Some(1),
+        None,
+        None,
+        "2026-01-01T00:00:00Z",
+    );
+    assert!(legacy.binding_matches(&test_binding()));
+    assert!(legacy.fingerprint_matches("v1:0123456789abcdef"));
+
+    // A stored fingerprint without the v1: prefix is legacy-format and
+    // matches any incoming fingerprint, like None.
+    let mut legacy_format = record(
+        "fb_legacy_format",
+        SubmissionStatus::Submitted,
+        Some(3),
+        None,
+        None,
+        "2026-01-01T00:00:00Z",
+    );
+    legacy_format.fingerprint = Some("0123456789abcdef".to_owned());
+    assert!(legacy_format.fingerprint_matches("v1:fedcba9876543210"));
+    assert!(legacy_format.fingerprint_matches("v1:0123456789abcdef"));
+
+    let mut bound = record(
+        "fb_bound",
+        SubmissionStatus::Submitted,
+        Some(2),
+        None,
+        None,
+        "2026-01-01T00:00:00Z",
+    );
+    bound.repository_id = Some(123);
+    bound.pull_request_number = Some(42);
+    bound.head_sha = Some("2222222222222222222222222222222222222222".to_owned());
+    bound.fingerprint = Some("v1:0123456789abcdef".to_owned());
+    assert!(bound.binding_matches(&test_binding()));
+    assert!(bound.fingerprint_matches("v1:0123456789abcdef"));
+    assert!(!bound.fingerprint_matches("v1:fedcba9876543210"));
+
+    assert!(!bound.binding_matches(&LedgerBinding {
+        repository_id: 999,
+        ..test_binding()
+    }));
+    assert!(!bound.binding_matches(&LedgerBinding {
+        pull_request_number: 7,
+        ..test_binding()
+    }));
+    assert!(!bound.binding_matches(&LedgerBinding {
+        head_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+        ..test_binding()
+    }));
+}
+
+#[test]
+fn ledger_load_missing_binding_fields_is_legacy_none() {
+    let path = ledger_path("missing-binding-fields");
+    let _ = std::fs::remove_file(&path);
+    let json = r#"{"entries":{"fb1":{"id":"fb1","status":"submitted","github_id":987,"html_url":null,"error":null,"updated_at":"2026-01-01T00:00:00Z"}}}"#;
+    std::fs::write(&path, json).expect("legacy ledger writes");
+    let loaded = SubmissionLedger::load(&path).expect("legacy ledger loads");
+    let record = &loaded.entries["fb1"];
+    assert_eq!(record.repository_id, None);
+    assert_eq!(record.pull_request_number, None);
+    assert_eq!(record.head_sha, None);
+    assert_eq!(record.fingerprint, None);
+    assert!(record.binding_matches(&test_binding()));
+    assert!(record.fingerprint_matches("v1:0123456789abcdef"));
+    std::fs::remove_file(&path).expect("cleanup");
 }

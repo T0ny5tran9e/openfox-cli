@@ -9,7 +9,7 @@
 //! - `PATCH /repos/{owner}/{repo}/issues/comments/{id}` — update a comment.
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -245,7 +245,7 @@ impl GithubClient {
             return Ok(response);
         }
         let status = response.status().as_u16();
-        let retry_after_secs = response
+        let retry_after_header = response
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
@@ -255,10 +255,23 @@ impl GithubClient {
             .get("x-ratelimit-remaining")
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
+        let rate_limited = status == 429
+            || (status == 403
+                && (retry_after_header.is_some() || remaining.as_deref() == Some("0")));
+        let retry_after_secs = retry_after_header.or_else(|| {
+            if !rate_limited {
+                return None;
+            }
+            let reset = response
+                .headers()
+                .get("x-ratelimit-reset")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+            Some(reset.saturating_sub(now.as_secs()))
+        });
         let body = response.text().await.unwrap_or_default();
         let message = redact(&trim_message(&api_message(&body)), &self.token.0);
-        let rate_limited = status == 429
-            || (status == 403 && (retry_after_secs.is_some() || remaining.as_deref() == Some("0")));
         Err(match status {
             401 => GithubError::Authentication(message),
             403 if rate_limited => GithubError::RateLimited {

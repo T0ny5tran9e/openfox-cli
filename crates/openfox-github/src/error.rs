@@ -32,7 +32,8 @@ pub enum GithubError {
     RateLimited {
         /// Trimmed API message.
         message: String,
-        /// `Retry-After` seconds, when the API sent the header.
+        /// Seconds to wait before retrying: the `Retry-After` header when
+        /// sent, otherwise derived from `x-ratelimit-reset`.
         retry_after_secs: Option<u64>,
     },
     /// HTTP 5xx.

@@ -258,6 +258,7 @@ openfox feedback submit feedback.json --repo owner/repository --dry-run --json
 | `<input>` (positional) | Feedback JSON file (schema v2; v1 files migrate on parse). Required |
 | `--repo <owner/name>` | Repository to comment on. Required (the document carries only the numeric repository id) |
 | `--pr <n>` | Pull-request number. Default: the document value; a mismatch is stale, exit `8` |
+| `--expected-review-id <id>` | Verify the review identity independently of the document. Mismatch is stale, exit `8`. Without it the review ID is taken from the document and the output says so (`review_id_verified: false` in JSON) |
 | `--github-base-url <url>` | GitHub API base URL. Default `https://api.github.com` |
 | `--ledger <path>` | Submission ledger path. Default: `<input>.openfox-ledger.json` |
 | `--min-interval-secs <n>` | Minimum seconds between mutative GitHub calls. Default `1` |
@@ -265,9 +266,9 @@ openfox feedback submit feedback.json --repo owner/repository --dry-run --json
 | `--dry-run` | Fetch, stale-check, and anchor-validate only; post nothing, write no ledger |
 | `--json` | Emit the per-item results and counts as one JSON object |
 
-- Before posting anything, repository ID and PR head SHA are fetched from the API and checked against the document generation; a stale document aborts with exit `8` and zero comments. Inline anchors are validated against the actual PR diff (file present, range commentable on the requested side); invalid anchors never post inline.
+- Before posting anything, repository ID and PR head SHA are fetched from the API and checked against the document generation; a stale document aborts with exit `8` and zero comments. A document `base_sha`, when present, is likewise compared against the live PR base SHA. Inline anchors are validated against the actual PR diff (file present, range commentable on the requested side); invalid anchors never post inline. Native v2 entries without a `side` fail with reason `missing_side` (only migrated v1 entries carry a stamped `RIGHT`) unless `--fallback-general` is passed. Duplicate entry ids fail validation (exit `4`).
 - Output is one line per entry (`<id>: <status> (<detail>)`) plus a summary line, or one `--json` object with per-entry `results` and counts. Statuses: `submitted`, `already_submitted`, `failed`, `invalid_anchor`, `uncertain`, plus `would_submit` under `--dry-run`. The bot artifact summary comment is never modified.
-- Exit `0` only when every entry is `submitted`/`already_submitted` (under `--dry-run`: every entry would post or is already submitted). Partial or incomplete submission exits `1`; already-submitted entries keep their state, so re-running resumes safely. See `docs/feedback-contract.md` for the ledger/marker reconciliation model and its residual race.
+- Exit `0` only when every entry is `submitted`/`already_submitted` (under `--dry-run`: every entry would post or is already submitted). Partial or incomplete submission exits `1`; already-submitted entries keep their state, so re-running resumes safely. Ledger records are bound to repository/PR/head SHA plus an entry-content fingerprint: a changed entry under a submitted id fails that item (`ledger_conflict` detail) instead of posting or skipping. See `docs/feedback-contract.md` for the ledger/marker reconciliation model and its residual race.
 
 ## 🩺 `openfox doctor`
 

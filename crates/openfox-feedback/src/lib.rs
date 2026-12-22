@@ -188,6 +188,20 @@ impl SubmissionStatus {
     }
 }
 
+/// Repository/PR/head identity a ledger record was bound to when posted.
+///
+/// Used by [`SubmissionRecord::binding_matches`] to detect a record that
+/// was written for a different repository, pull request, or head SHA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerBinding {
+    /// Numeric GitHub repository ID the entry was submitted to.
+    pub repository_id: u64,
+    /// Pull request number the entry was submitted to.
+    pub pull_request_number: u64,
+    /// PR head SHA the entry was submitted against.
+    pub head_sha: String,
+}
+
 /// Recorded submission outcome for one feedback entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmissionRecord {
@@ -203,6 +217,52 @@ pub struct SubmissionRecord {
     pub error: Option<String>,
     /// Timestamp of the last status update.
     pub updated_at: String,
+    /// Repository ID bound when this record was written; `None` on
+    /// legacy records that predate ledger binding.
+    pub repository_id: Option<u64>,
+    /// Pull request number bound when this record was written; `None`
+    /// on legacy records.
+    pub pull_request_number: Option<u64>,
+    /// Head SHA bound when this record was written; `None` on legacy
+    /// records.
+    pub head_sha: Option<String>,
+    /// [`entry_fingerprint`] of the entry as submitted; `None` on
+    /// legacy records.
+    pub fingerprint: Option<String>,
+}
+
+impl SubmissionRecord {
+    /// Whether this record's binding agrees with `binding`.
+    ///
+    /// A `None` field is a legacy record that predates binding and
+    /// matches any binding; a `Some` field must equal the binding's
+    /// value. All present fields must match.
+    #[must_use]
+    pub fn binding_matches(&self, binding: &LedgerBinding) -> bool {
+        self.repository_id
+            .is_none_or(|value| value == binding.repository_id)
+            && self
+                .pull_request_number
+                .is_none_or(|value| value == binding.pull_request_number)
+            && self
+                .head_sha
+                .as_deref()
+                .is_none_or(|value| value == binding.head_sha)
+    }
+
+    /// Whether this record's fingerprint agrees with `fingerprint`.
+    ///
+    /// A `None` fingerprint, or one not starting with `v1:` (the pre-v1
+    /// legacy format), matches any value. A `v1:` fingerprint must equal
+    /// `fingerprint` exactly.
+    #[must_use]
+    pub fn fingerprint_matches(&self, fingerprint: &str) -> bool {
+        match self.fingerprint.as_deref() {
+            None => true,
+            Some(stored) if !stored.starts_with("v1:") => true,
+            Some(stored) => stored == fingerprint,
+        }
+    }
 }
 
 /// Per-entry submission outcomes, keyed by feedback entry ID.
@@ -263,6 +323,10 @@ impl SubmissionLedger {
                         "html_url": record.html_url,
                         "error": record.error,
                         "updated_at": record.updated_at,
+                        "repository_id": record.repository_id,
+                        "pull_request_number": record.pull_request_number,
+                        "head_sha": record.head_sha,
+                        "fingerprint": record.fingerprint,
                     }),
                 )
             })
@@ -299,24 +363,30 @@ impl SubmissionLedger {
                 .ok_or_else(|| malformed("submission record is missing `status`"))?;
             let status = SubmissionStatus::from_str(&status_raw)
                 .ok_or_else(|| malformed("submission record has an unknown `status`"))?;
-            let github_id = match record.get("github_id") {
-                None | Some(serde_json::Value::Null) => None,
-                Some(serde_json::Value::Number(number)) => Some(
-                    number
-                        .as_u64()
-                        .ok_or_else(|| malformed("`github_id` is not an unsigned integer"))?,
-                ),
-                Some(_) => return Err(malformed("`github_id` has the wrong type")),
+            let unsigned = |field: &str| -> Result<Option<u64>, FeedbackError> {
+                match record.get(field) {
+                    None | Some(serde_json::Value::Null) => Ok(None),
+                    Some(serde_json::Value::Number(number)) => {
+                        Ok(Some(number.as_u64().ok_or_else(|| {
+                            malformed("submission record field is not an unsigned integer")
+                        })?))
+                    }
+                    Some(_) => Err(malformed("submission record field has the wrong type")),
+                }
             };
             entries.insert(
                 key.clone(),
                 SubmissionRecord {
                     id: text("id")?.unwrap_or_else(|| key.clone()),
                     status,
-                    github_id,
+                    github_id: unsigned("github_id")?,
                     html_url: text("html_url")?,
                     error: text("error")?,
                     updated_at: text("updated_at")?.unwrap_or_default(),
+                    repository_id: unsigned("repository_id")?,
+                    pull_request_number: unsigned("pull_request_number")?,
+                    head_sha: text("head_sha")?,
+                    fingerprint: text("fingerprint")?,
                 },
             );
         }
@@ -329,6 +399,62 @@ impl SubmissionLedger {
 #[must_use]
 pub fn marker_for(id: &str) -> String {
     format!("<!-- openfox-feedback:{id} -->")
+}
+
+/// `v1:` FNV-1a 64-bit fingerprint of `entry`, as `v1:` followed by 16
+/// lowercase hex characters.
+///
+/// The hash input is an explicit canonical string: the values below,
+/// in this fixed order, joined by `\u{1f}` separators — `id`,
+/// kind-as-serde-string, `target.file_path`,
+/// `target.finding_id.unwrap_or("")`, side as `"LEFT"`/`"RIGHT"`/`""`,
+/// `start_line`, `end_line`, `body`, `created_at`,
+/// `selected_text.unwrap_or("")`, `anchor_path.unwrap_or("")`, and
+/// `element_selector.unwrap_or("")`. Building the string manually keeps
+/// the fingerprint independent of JSON key order and of serialization
+/// failure paths; this function is infallible.
+#[must_use]
+pub fn entry_fingerprint(entry: &FeedbackEntry) -> String {
+    let side = match entry.target.side {
+        Some(DiffSide::Left) => "LEFT",
+        Some(DiffSide::Right) => "RIGHT",
+        None => "",
+    };
+    let start_line = entry.target.start_line.to_string();
+    let end_line = entry.target.end_line.to_string();
+    let canonical = [
+        entry.id.as_str(),
+        kind_str(entry.kind),
+        entry.target.file_path.as_str(),
+        entry.target.finding_id.as_deref().unwrap_or(""),
+        side,
+        start_line.as_str(),
+        end_line.as_str(),
+        entry.body.as_str(),
+        entry.created_at.as_str(),
+        entry.selected_text.as_deref().unwrap_or(""),
+        entry.anchor_path.as_deref().unwrap_or(""),
+        entry.element_selector.as_deref().unwrap_or(""),
+    ]
+    .join("\u{1f}");
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in canonical.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("v1:{hash:016x}")
+}
+
+fn kind_str(kind: FeedbackKind) -> &'static str {
+    match kind {
+        FeedbackKind::GeneralComment => "general_comment",
+        FeedbackKind::FindingComment => "finding_comment",
+        FeedbackKind::TextAnnotation => "text_annotation",
+        FeedbackKind::ElementAnnotation => "element_annotation",
+        FeedbackKind::RequestClarification => "request_clarification",
+        FeedbackKind::DismissFinding => "dismiss_finding",
+        FeedbackKind::LineComment => "line_comment",
+    }
 }
 
 /// Build a validated Feedback IR document from captured entries.

@@ -413,6 +413,7 @@ The older hosted Cycle 1 register (D1 through D15) is superseded for v1 wherever
   - CI green means the fmt/Clippy/test subset passes; it is not the full local gate. `cargo audit`, `cargo deny check`, and the Playwright browser suite remain local-only (no audit/deny steps: they need network-fetched advisory data and pinned tool versions, a burden deferred until justified).
   - The first run of the workflow is the proof; no CI pass is claimed before a green run on GitHub is observed.
   - Adding deploy/publish steps, secrets, write permissions, or audit steps requires a future amendment to this ADR.
+  - Amendment (Phase 1.1, 2026-12-22): the pinned `dtolnay/rust-toolchain` action requires an explicit `toolchain` input and does not fall back to `rust-toolchain.toml` (observed failure: `'toolchain' is a required input`). The workflow therefore derives the channel from `rust-toolchain.toml` in a preceding step and passes it explicitly, keeping the toml the single source of truth for the channel; `rustfmt`/`clippy` components remain explicit workflow inputs because the action does not read them from the toml.
 
 [^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
 [^pulldown-cmark]: [pulldown-cmark on GitHub](https://github.com/raphlinus/pulldown-cmark)

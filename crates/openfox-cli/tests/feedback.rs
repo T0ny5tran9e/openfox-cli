@@ -470,6 +470,18 @@ fn submit_comments_json(comments: &[(u64, String)]) -> String {
     .to_string()
 }
 
+fn submit_inner_body(raw: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("body")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| raw.to_owned())
+}
+
 fn submit_created_json(id: u64, kind: &str) -> String {
     serde_json::json!({
         "id": id,
@@ -532,7 +544,7 @@ fn submit_handle(
             guard.next_id += 1;
             let id = guard.next_id;
             guard.issue_posts.push(request.body.clone());
-            guard.issue_comments.push((id, request.body.clone()));
+            guard.issue_comments.push((id, submit_inner_body(&request.body)));
             (
                 201,
                 "application/json",
@@ -554,7 +566,7 @@ fn submit_handle(
             }
             guard.next_id += 1;
             let id = guard.next_id;
-            guard.pull_comments.push((id, request.body.clone()));
+            guard.pull_comments.push((id, submit_inner_body(&request.body)));
             if guard.first_pull_post_server_after_record && attempt == 1 {
                 return (
                     500,
@@ -647,11 +659,37 @@ fn submit_entry(
     end_line: u64,
     body: &str,
 ) -> serde_json::Value {
-    submit_entry_full(id, kind, start_line, end_line, body, None, None, None)
+    let side = if matches!(
+        kind,
+        "general_comment" | "request_clarification" | "dismiss_finding"
+    ) {
+        None
+    } else {
+        Some("RIGHT")
+    };
+    submit_entry_full(id, kind, start_line, end_line, body, side, None, None)
 }
 
 fn write_submit_doc(dir: &Path, entries: serde_json::Value, repository_id: u64) -> PathBuf {
-    let doc = serde_json::json!({
+    write_submit_doc_inner(dir, entries, repository_id, None)
+}
+
+fn write_submit_doc_with_base_sha(
+    dir: &Path,
+    entries: serde_json::Value,
+    repository_id: u64,
+    base_sha: &str,
+) -> PathBuf {
+    write_submit_doc_inner(dir, entries, repository_id, Some(base_sha))
+}
+
+fn write_submit_doc_inner(
+    dir: &Path,
+    entries: serde_json::Value,
+    repository_id: u64,
+    base_sha: Option<&str>,
+) -> PathBuf {
+    let mut doc = serde_json::json!({
         "schema_version": "2",
         "review_id": REVIEW_1,
         "repository_id": repository_id,
@@ -659,6 +697,9 @@ fn write_submit_doc(dir: &Path, entries: serde_json::Value, repository_id: u64) 
         "head_sha": HEAD_SHA,
         "feedback": entries,
     });
+    if let Some(base_sha) = base_sha {
+        doc["base_sha"] = serde_json::json!(base_sha);
+    }
     let path = dir.join("feedback.json");
     fs::write(
         &path,
@@ -721,7 +762,7 @@ fn submit_happy_mixed_inline_and_general() {
             2,
             2,
             "clarify this",
-            None,
+            Some("RIGHT"),
             Some("old two"),
             Some("src/example.rs")
         ),
@@ -884,6 +925,7 @@ fn submit_duplicate_second_run_already_submitted() {
     let value: serde_json::Value =
         serde_json::from_str(stdout(&second).trim()).expect("one JSON object");
     assert_eq!(value["already_submitted"], 2, "{value}");
+    assert_eq!(value["review_id_verified"], false, "{value}");
     assert_eq!(value["total"], 2, "{value}");
     for result in value["results"].as_array().expect("results array") {
         assert_eq!(result["status"], "already_submitted", "{result}");
@@ -1085,6 +1127,450 @@ fn submit_unwritable_ledger_fails_before_any_post() {
     assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
     assert_eq!(stub.post_count(), 0, "preflight must fail before posting");
     assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_missing_side_invalid_anchor_no_post() {
+    let dir = temp_dir("submit-missing-side");
+    let home = temp_dir("submit-missing-side-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([submit_entry_full(
+        "noside1",
+        "finding_comment",
+        2,
+        2,
+        "no side known",
+        None,
+        None,
+        None
+    )]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains("noside1: invalid_anchor (missing_side)"),
+        "{out}"
+    );
+    assert_eq!(stub.post_count(), 0, "missing side must not post");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_missing_side_fallback_general_posts_issue_comment() {
+    let dir = temp_dir("submit-missing-side-fallback");
+    let home = temp_dir("submit-missing-side-fallback-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([submit_entry_full(
+        "noside1",
+        "finding_comment",
+        2,
+        2,
+        "no side known",
+        None,
+        None,
+        None
+    )]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--fallback-general".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains("noside1: submitted (fallback_general)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("note: review_id taken from document; pass --expected-review-id"),
+        "{out}"
+    );
+    assert_eq!(stub.pull_posts().len(), 0);
+    let issues = stub.issue_posts();
+    assert_eq!(
+        issues.len(),
+        1,
+        "fallback posts one issue comment: {issues:?}"
+    );
+    assert!(
+        issues[0].contains("src/example.rs:2-2: no side known"),
+        "{}",
+        issues[0]
+    );
+    assert!(
+        issues[0].contains(&submit_marker("noside1")),
+        "{}",
+        issues[0]
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_base_sha_mismatch_exits8_no_posts() {
+    let dir = temp_dir("submit-base-sha");
+    let home = temp_dir("submit-base-sha-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([submit_entry("inline1", "finding_comment", 2, 2, "hi")]);
+    let doc_base_sha = "9".repeat(40);
+    let pr_base_sha = "1".repeat(40);
+    let input = write_submit_doc_with_base_sha(&dir, entries, 123, &doc_base_sha);
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 8, "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains(&doc_base_sha),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains(&pr_base_sha),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(stub.post_count(), 0, "base_sha mismatch must not post");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_expected_review_id_mismatch_exits8_no_posts() {
+    let dir = temp_dir("submit-expected-review-mismatch");
+    let home = temp_dir("submit-expected-review-mismatch-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([submit_entry("inline1", "finding_comment", 2, 2, "hi")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--expected-review-id".to_owned());
+    args.push("review_other0000000000".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 8, "stderr: {}", stderr(&output));
+    assert!(stderr(&output).contains("stale"), "{}", stderr(&output));
+    assert_eq!(stub.post_count(), 0, "review_id mismatch must not post");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_expected_review_id_match_submits_verified() {
+    let dir = temp_dir("submit-expected-review-match");
+    let home = temp_dir("submit-expected-review-match-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([submit_entry("inline1", "finding_comment", 2, 2, "hi")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--expected-review-id".to_owned());
+    args.push(REVIEW_1.to_owned());
+    args.push("--json".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&output).trim()).expect("one JSON object");
+    assert_eq!(value["review_id_verified"], true, "{value}");
+    assert_eq!(value["submitted"], 1, "{value}");
+    assert_eq!(stub.post_count(), 1, "matching review_id submits");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_ledger_conflict_fingerprint_blocks_entry_others_submit() {
+    let dir = temp_dir("submit-ledger-conflict");
+    let home = temp_dir("submit-ledger-conflict-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([
+        submit_entry("conflict1", "finding_comment", 2, 2, "original body"),
+        submit_entry("ok1", "finding_comment", 2, 2, "fine"),
+    ]);
+    let input = write_submit_doc(&dir, entries, 123);
+    fs::write(
+        dir.join("feedback.json.openfox-ledger.json"),
+        serde_json::json!({
+            "entries": {
+                "conflict1": {
+                    "id": "conflict1",
+                    "status": "submitted",
+                    "github_id": 4321,
+                    "html_url": "https://example.invalid/pullrequestreviewcomment-4321",
+                    "error": null,
+                    "updated_at": "2026-01-01T00:00:00Z",
+                    "repository_id": 123,
+                    "pull_request_number": 42,
+                    "head_sha": HEAD_SHA,
+                    "fingerprint": "v1:0000000000000000",
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("write seeded ledger");
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("conflict1: failed (ledger_conflict:"), "{out}");
+    assert!(out.contains("ok1: submitted"), "{out}");
+    assert_eq!(stub.post_count(), 1, "only the non-conflicting entry posts");
+    let pulls = stub.pull_posts();
+    assert!(
+        find_post(&pulls, "ok1")["body"]
+            .as_str()
+            .expect("body")
+            .contains("fine")
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_spoofed_marker_midline_not_reconciled_posts() {
+    let dir = temp_dir("submit-spoofed-marker");
+    let home = temp_dir("submit-spoofed-marker-home");
+    let stub = SubmitStub::start();
+    stub.state
+        .lock()
+        .expect("state mutex")
+        .issue_comments
+        .push((7002, format!("see {} here", submit_marker("spoof1"))));
+    let entries = serde_json::json!([submit_entry("spoof1", "finding_comment", 2, 2, "real body")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    fs::write(
+        dir.join("feedback.json.openfox-ledger.json"),
+        serde_json::json!({
+            "entries": {
+                "spoof1": {
+                    "id": "spoof1",
+                    "status": "uncertain",
+                    "github_id": null,
+                    "html_url": null,
+                    "error": "transport: timed out",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("write seeded ledger");
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("spoof1: submitted"), "{out}");
+    assert!(!out.contains("spoof1: already_submitted"), "{out}");
+    assert_eq!(
+        stub.pull_posts().len(),
+        1,
+        "spoofed marker must not reconcile; entry posts"
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_duplicate_id_exits4_no_posts() {
+    let dir = temp_dir("submit-duplicate-id");
+    let home = temp_dir("submit-duplicate-id-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([
+        submit_entry("dup1", "finding_comment", 2, 2, "first"),
+        submit_entry("dup1", "finding_comment", 2, 2, "second"),
+    ]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 4, "stderr: {}", stderr(&output));
+    assert!(stderr(&output).contains("duplicate"), "{}", stderr(&output));
+    assert_eq!(stub.post_count(), 0, "duplicate-id doc must not post");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+fn seed_legacy_submitted_ledger(dir: &Path) -> PathBuf {
+    let path = dir.join("feedback.json.openfox-ledger.json");
+    fs::write(
+        &path,
+        serde_json::json!({
+            "entries": {
+                "legacy1": {
+                    "id": "legacy1",
+                    "status": "submitted",
+                    "github_id": 4321,
+                    "html_url": "https://example.invalid/pullrequestreviewcomment-4321",
+                    "error": null,
+                    "updated_at": "2026-01-01T00:00:00Z",
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("write seeded legacy ledger");
+    path
+}
+
+#[test]
+fn submit_legacy_submitted_upgrades_binding_and_fingerprint() {
+    let dir = temp_dir("submit-legacy-upgrade");
+    let home = temp_dir("submit-legacy-upgrade-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([submit_entry("legacy1", "finding_comment", 2, 2, "check")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let ledger_path = seed_legacy_submitted_ledger(&dir);
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("legacy1: already_submitted"), "{out}");
+    assert_eq!(stub.post_count(), 0, "legacy submitted must not repost");
+    let ledger_text = fs::read_to_string(&ledger_path).expect("read upgraded ledger");
+    let value: serde_json::Value =
+        serde_json::from_str(&ledger_text).expect("upgraded ledger is JSON");
+    let record = &value["entries"]["legacy1"];
+    let fingerprint = record["fingerprint"].as_str().expect("fingerprint bound");
+    assert!(
+        fingerprint.starts_with("v1:"),
+        "upgraded fingerprint must carry v1: prefix: {ledger_text}"
+    );
+    assert_eq!(record["repository_id"], 123, "{record}");
+    assert_eq!(record["pull_request_number"], 42, "{record}");
+    assert_eq!(record["head_sha"], HEAD_SHA, "{record}");
+    assert_eq!(record["status"], "submitted", "{record}");
+    assert_eq!(record["github_id"], 4321, "{record}");
+    assert_eq!(
+        record["html_url"], "https://example.invalid/pullrequestreviewcomment-4321",
+        "{record}"
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_legacy_submitted_dry_run_leaves_ledger_byte_identical() {
+    let dir = temp_dir("submit-legacy-dry-run");
+    let home = temp_dir("submit-legacy-dry-run-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([submit_entry("legacy1", "finding_comment", 2, 2, "check")]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let ledger_path = seed_legacy_submitted_ledger(&dir);
+    let before = fs::read(&ledger_path).expect("read seeded ledger");
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--dry-run".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("legacy1: already_submitted"), "{out}");
+    assert_eq!(stub.post_count(), 0, "dry-run must not post");
+    let after = fs::read(&ledger_path).expect("read ledger after dry-run");
+    assert_eq!(
+        before, after,
+        "dry-run must leave the ledger byte-identical"
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_failed_record_with_edited_body_retries_not_conflict() {
+    let dir = temp_dir("submit-failed-retry");
+    let home = temp_dir("submit-failed-retry-home");
+    let stub = SubmitStub::start();
+    let entries = serde_json::json!([submit_entry(
+        "retry1",
+        "finding_comment",
+        2,
+        2,
+        "edited body"
+    )]);
+    let input = write_submit_doc(&dir, entries, 123);
+    fs::write(
+        dir.join("feedback.json.openfox-ledger.json"),
+        serde_json::json!({
+            "entries": {
+                "retry1": {
+                    "id": "retry1",
+                    "status": "failed",
+                    "github_id": null,
+                    "html_url": null,
+                    "error": "validation_failed: boom",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                    "repository_id": 123,
+                    "pull_request_number": 42,
+                    "head_sha": HEAD_SHA,
+                    "fingerprint": "v1:0000000000000000",
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("write seeded ledger");
+    let output = run_submit(&submit_args(&input, &stub.base_url), &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains("retry1: submitted"), "{out}");
+    assert!(!out.contains("ledger_conflict"), "{out}");
+    assert_eq!(stub.pull_posts().len(), 1, "failed entry must repost once");
+    let pulls = stub.pull_posts();
+    assert!(
+        find_post(&pulls, "retry1")["body"]
+            .as_str()
+            .expect("body")
+            .contains("edited body")
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn validate_side_less_inline_warns_but_exits0() {
+    let dir = temp_dir("validate-side-less");
+    let home = temp_dir("validate-side-less-home");
+    let entries = serde_json::json!([
+        submit_entry_full(
+            "noside1",
+            "finding_comment",
+            2,
+            2,
+            "no side known",
+            None,
+            None,
+            None
+        ),
+        submit_entry("general1", "general_comment", 1, 1, "overall"),
+    ]);
+    let input = write_submit_doc(&dir, entries, 123);
+    let human_output = run(
+        &s(&["feedback", "validate", "--input", input.to_str().unwrap()]),
+        &dir,
+        &home,
+    );
+    assert_eq!(code(&human_output), 0, "stderr: {}", stderr(&human_output));
+    let out = stdout(&human_output);
+    assert!(
+        out.contains(
+            "warning: 1 inline entries without side will fail submission (missing_side): noside1"
+        ),
+        "{out}"
+    );
+    let mut json_args = s(&["feedback", "validate", "--input", input.to_str().unwrap()]);
+    json_args.push("--json".to_owned());
+    let json_output = run(&json_args, &dir, &home);
+    assert_eq!(code(&json_output), 0, "stderr: {}", stderr(&json_output));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&json_output).trim()).expect("one JSON object");
+    assert_eq!(
+        value["side_less_inline_ids"],
+        serde_json::json!(["noside1"]),
+        "{value}"
+    );
+    assert_no_panic(&json_output);
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&home);
 }

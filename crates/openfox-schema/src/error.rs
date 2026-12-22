@@ -33,6 +33,10 @@ pub enum SchemaError {
     /// A mandatory string field was present but empty.
     #[error("empty required field: {field}")]
     EmptyField { field: &'static str },
+
+    /// A feedback entry ID appeared more than once in the document.
+    #[error("duplicate feedback entry id {id:?}")]
+    DuplicateId { id: String },
 }
 
 impl SchemaError {

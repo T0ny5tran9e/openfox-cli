@@ -8,7 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use openfox_github::{
     FEEDBACK_MARKER, GithubClient, GithubError, PullRequestCommentRequest, REVIEW_MARKER,
@@ -827,6 +827,40 @@ async fn error_statuses_map_to_typed_variants_exit_seven() {
     );
     for err in [&e401, &e403, &e404, &e429, &e500] {
         assert_eq!(err.exit_code(), 7);
+    }
+}
+
+#[tokio::test]
+async fn rate_limited_403_derives_retry_after_from_x_ratelimit_reset() {
+    let reset = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time after epoch")
+        .as_secs()
+        + 120;
+    let reset_header = reset.to_string();
+    let stub = StubServer::start(Arc::new(move |_req| StubResponse {
+        status: 403,
+        headers: vec![
+            ("content-type".into(), "application/json".into()),
+            ("x-ratelimit-remaining".into(), "0".into()),
+            ("x-ratelimit-reset".into(), reset_header.clone()),
+        ],
+        body: r#"{"message":"API rate limit exceeded"}"#.into(),
+    }));
+    let err = stub
+        .client()
+        .resolve_repository("octo", "demo")
+        .await
+        .expect_err("403 must be rate limited");
+    match err {
+        GithubError::RateLimited {
+            retry_after_secs: Some(secs),
+            ..
+        } => assert!(
+            (118..=121).contains(&secs),
+            "retry_after_secs={secs} must be ~120"
+        ),
+        other => panic!("expected RateLimited with retry_after_secs, got {other:?}"),
     }
 }
 
