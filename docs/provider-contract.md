@@ -4,6 +4,7 @@ This contract covers how OpenFox v1 gets review content from an agent. It is the
 
 ## 🤝 Shared rules for every adapter
 
+- **Claimed path.** The Claude, Pi, and direct adapters exist in code, but only the OpenCode adapter is the claimed and verified v1 path. The other three are present but unclaimed and may break; their brief shapes below are on record only.
 - **Trait shape.** Each adapter implements `ReviewProvider` (`id`, `capabilities`, `generate_review`) and returns a `ProviderResponse` with text, provider ID, optional model ID, duration, optional token usage, optional subprocess exit status, and bounded diagnostics. Production callers use `generate_review_bounded`, which applies the timeout and output cap around any adapter and sanitizes diagnostics and errors against caller secrets.
 - **Defaults.** Timeout defaults to 600s and the output cap to 2,000,000 bytes (`DEFAULT_TIMEOUT_SECS`, `DEFAULT_MAX_OUTPUT_BYTES` in `crates/openfox-agent/src/config.rs`). Config precedence is flag, then `OPENFOX_LLM_*` environment, then project `.openfox/config.toml`, then user config, then those defaults. Config files are read, never written.
 - **No shell, no prompt in argv.** Subprocess adapters build an argv array and spawn directly. The prompt goes on stdin and stdin is closed after the write. Stdout and stderr are captured separately. Stderr becomes bounded diagnostics only, never review content.
@@ -48,6 +49,7 @@ Provider failures are exit `3`. The surrounding CLI classes are:
 | `4` | Schema validation failure |
 | `5` | Git or diff failure |
 | `6` | Degraded quality (outputs written) |
+| `7` | GitHub API or permission failure |
 | `8` | Stale feedback (wrong generation or head SHA) |
 | `9` | Security refusal, such as credential-shaped render input |
 

@@ -7,7 +7,7 @@ This document pins how OpenFox v1 talks to OpenCode. Mode B (standalone CLI) use
 - **Pinned OpenCode behavior:** v1.19.6, pinned to observed OpenCode v1.19.6 source behavior (`packages/opencode/src/cli/cmd/run.ts`) plus adapter tests. Upstream docs publish no NDJSON event schema, stdin, or exit-code guarantee.
 - **Integration surface:** the `opencode` binary the operator already has installed. The review and `doctor` paths install nothing, download nothing, and edit no OpenCode configuration. Only explicit `openfox install` copies agent artifacts (see Installing agent artifacts below).
 - **Scope of the pin:** invocation shape, stdin handling, working directory, model forwarding, output format, exit codes, timeouts, and output caps. Anything outside that list is not promised and must not be assumed by callers.
-- **When the installed OpenCode differs:** `openfox doctor` reports the detected version, and a mismatch is unsupported, not a silent adaptation. The operator upgrades or pins a supported version.
+- **When the installed OpenCode differs:** `openfox doctor` reports the detected version and whether `--format json` is supported or unsupported; no pinned-version comparison is made (see Probing with doctor below). The pin above describes observed v1.19.6 behavior, so running a different version is outside the pinned contract. The operator upgrades or pins a supported version.
 
 ## 🧭 Modes at a glance
 
@@ -22,7 +22,7 @@ flowchart TD
     validate --> review[Validated Review IR]
 ```
 
-- **Mode A.** The session agent reads the segment plan, writes segment content, and the result passes the same schema validation as Mode B. No `opencode run` invocation exists. Timing out or capping a child process is meaningless here because there is no child.
+- **Mode A.** The session agent reads the segment plan, writes segment content, and the result passes the same schema validation as Mode B. No `opencode run` invocation exists. Timing out or capping a child process is meaningless here because there is no child. Validation caveat: `openfox show` recomputes scope, hard coverage, and sanitize-by-drop, but it does not re-run the pipeline-only identity and finding-location checks, and it trusts authored `quality` except for the ADR-0015 substantive-segment floor, which it recomputes and forces downward only. See [the two modes section in docs/architecture.md](architecture.md#the-two-modes).
 - **Mode B.** `openfox-agent` spawns `opencode run` per agent call, captures its output, and hands the extracted text to validation. The rest of this document describes Mode B only.
 
 ## ⚙️ Invocation contract
@@ -111,5 +111,28 @@ Only explicit `openfox install` copies agent artifacts. Artifact kinds and paths
 
 - Installing an artifact for claude-code, pi, or cursor pins no review invocation, output, or exit contract for that agent. The same-trait-later rule is unaffected, and only opencode is a claimed review contract in v1.
 
+## 🤖 ClawForger-Agent / external-agent workflow
+
+An external agent (for example ClawForger-Agent) drives OpenFox through the CLI only. It never treats feedback text or the rendered page as a submission channel, and it always passes `--json` for machine consumption and branches on the exit code first and the error kind second. JSON shapes differ per command: most commands emit the standard outcome envelope (`status`, `code`, `error`, `message`, plus command extras), while `doctor` and `provider` emit payload-specific shapes and `review` to stdout (no `--output`) and `github feedback` without `--output` emit the raw document itself. See [docs/cli-reference.md](cli-reference.md) for the per-command shapes and flags.
+
+1. **Detect the pull request.** Resolve repository and PR identity with the opt-in `github` commands. This step is manual/agent responsibility: no command runs it implicitly inside the local review pipeline.
+2. **Review.** Run `openfox review` or `openfox segments` to produce validated Review IR. Branch on the exit code (for example `3` provider failure, `4` schema failure, `5` git/diff failure, `6` degraded quality with outputs already written) before continuing.
+3. **Render HTML.** Render the review to one self-contained offline HTML file with `openfox render`.
+4. **Publish the report link.** Publish the rendered HTML and post its link. Two implemented routes exist: `openfox deploy publish` (registry-tracked Surge deployment plus PR comment) or `--host-html` on `render`/`show`. Both are opt-in and remain the manual/agent responsibility of the driving agent or operator, including Surge/GitHub token setup through the environment only. See [docs/cli-reference.md](cli-reference.md).
+5. **User feedback export.** A reader exports `feedback.json` from the report page. Export is local only. The static page makes no network calls and can never claim GitHub submission.
+6. **Submit feedback via the CLI.** Run `openfox feedback submit` with the required `--repo owner/name` flag and `GITHUB_TOKEN` set in the environment (never in argv). Suggest and prefer a `--dry-run` first (`openfox feedback submit feedback.json --repo owner/repository --dry-run --json`): it fetches, stale-checks, and anchor-validates without posting and writes no ledger. Per-item statuses are `submitted`, `already_submitted`, `failed`, `invalid_anchor`, and `uncertain`, plus `would_submit` under `--dry-run`; a changed entry under a submitted id fails that item with a `ledger_conflict` detail. Exit `0` means every entry submitted or was already submitted (under `--dry-run`, every entry would post or is already submitted); partial or incomplete submission exits `1`; a stale identity mismatch (review id, repository id, PR number, or head SHA) aborts the whole run with exit `8` and zero posts; GitHub failures exit `7`. The ledger defaults to `<input>.openfox-ledger.json` and binds repository, PR, and head SHA plus a content fingerprint per entry, so re-running after a partial failure resumes safely: already-submitted entries keep their state instead of posting twice. See [docs/cli-reference.md](cli-reference.md).
+7. **Reconcile stale or failed items.** On exit `8`, re-render or re-export feedback against the current review, then retry. On per-item `failed`, `invalid_anchor`, or `uncertain` results, fix the named cause (or re-export) and re-run submit so the ledger resumes the remaining entries. Never edit the ledger by hand to force a state.
+
+| Step | Status | Notes |
+|---|---|---|
+| Detect/resolve PR identity (`github` commands) | Implemented (opt-in) | Manual/agent responsibility; needs `GITHUB_TOKEN` from the environment |
+| `openfox review` / `openfox segments` | Implemented | Validated Review IR; branch on exit code and error kind |
+| `openfox render` (offline HTML) | Implemented | One self-contained file, no external requests by design |
+| Publish report link (`deploy publish` or `--host-html`) | Implemented (opt-in) | Manual/agent responsibility; Surge publishing plus PR comment, tokens from the environment only |
+| Feedback export from the page | Implemented | Local `feedback.json` export only; the page cannot submit |
+| `openfox feedback submit` via CLI | Implemented (opt-in) | Required `--repo`, `GITHUB_TOKEN` env only, `--dry-run` supported, per-item statuses, ledger-backed resume |
+| Reconcile stale/failed items | Manual/agent responsibility | Re-export on stale (`8`), fix per-item failures, re-run submit to resume via the ledger |
+| Hosted one-click submission from the report page | Planned | Does not exist. The hosted Surge page is static and cannot authenticate or submit to GitHub |
+| `capabilities` command | Enhancement, not existing | A future capability-discovery command is an enhancement proposal only; do not invoke it |
+
 [^opencode-cli]: [OpenCode CLI documentation: `opencode run` and `--format json`](https://opencode.ai/docs/cli/)
-[^opencode-docs]: [OpenCode documentation](https://opencode.ai/docs/)

@@ -8,7 +8,7 @@ This document lists the checks that prove OpenFox v1 behaves as specified in `do
 cargo test --workspace
 ```
 
-- `openfox-schema` tests pin the Review IR v2 and feedback shapes, deny unknown fields, reject unknown schema versions, migrate v1 documents (prologue string to `outcome`, validated segment `risk`), default absent v2 fields, exercise the v2 fixture fields, and accept the local identity defaults (repository owner empty, name `local`, ID `0`; pull request number `0`, URL empty); and reject `segments` nested inside `summary` with a hint naming the nesting mistake in both v1 and v2 arms (ADR-0021).
+- `openfox-schema` tests pin the Review IR v3 and feedback shapes, deny unknown fields, reject unknown schema versions, migrate v1 and v2 documents to v3 (prologue string to `outcome`, validated segment `risk`; absent v2 fields defaulted, v2 fixture fields exercised), and accept the local identity defaults (repository owner empty, name `local`, ID `0`; pull request number `0`, URL empty); and reject `segments` nested inside `summary` with a hint naming the nesting mistake in both v1 and v2 arms (ADR-0021).
 - `openfox-diff` tests cover base and head resolution, the `-z` inventory format, patch parsing, empty-diff handling against temporary Git repositories created inside the test, default-ignore plus `.openfoxignore` marking (negation re-includes, anchored and parent patterns), and snapshot serde round-trip with legacy sidecars defaulting `ignored` to false.
 - `openfox-core` tests pin stable ID determinism: the same input yields the same ID across runs and machines.
 - `openfox-feedback` tests cover schema validation and stale rejection by generation and by head SHA.
@@ -26,7 +26,7 @@ The OpenCode adapter in `openfox-agent` is tested against a fake `opencode` exec
 - **Timeout.** A sleeping fake trips the adapter timeout. The test asserts the call fails with a timeout error and leaves no running child.
 - **Output cap.** A fake emitting more than the cap fails as oversized. The oversized text never reaches the validator.
 - **Missing binary.** A `PATH` without `opencode` yields a missing-executable error. The test asserts no fallback tool is invoked, by giving the fake `PATH` a marker script named like a plausible substitute and asserting its marker file is never created.
-- **Mode A guard.** A test asserts the Mode A path constructs no child process at all: the `/openfox-partition` content path runs with process spawning disabled or absent from `PATH`, and still validates.
+- **Mode A artifact.** Install tests assert the shipped `/openfox-partition` command artifact exists and is non-empty (`crates/openfox-cli/tests/install.rs`). No test asserts that the in-session Mode A path spawns no child process; that property follows from Mode A starting no nested process (see `docs/agent-integration.md`).
 
 ## ⌨️ CLI tests
 
@@ -45,7 +45,7 @@ CLI tests run the built `openfox` binary against temporary projects and assert s
 
 ## 🧭 Guided-review refinement coverage
 
-Test files for the guided-review refinement exist in the tree and passed at the final gate: cargo workspace 268 passed (0 failed) and the Playwright browser suite 36/36 across chromium, firefox, and webkit (2026-12-21). No live-model run is claimed here beyond the recorded live run in `docs/acceptance-checklist.md`.
+Test files for the guided-review refinement exist in the tree. The gate is `cargo test --workspace` and `pnpm exec playwright test` (see Running everything below); this document records no pass counts or dates, so it cannot go stale when the suites grow. No live-model run is claimed here beyond the recorded live run in `docs/acceptance-checklist.md`.
 
 | Area | Test file | Coverage |
 |---|---|---|
@@ -66,7 +66,7 @@ Deferred, with tests deliberately not claimed: repair-prompt loop (none ships). 
 
 Renderer output is exercised in headless Chromium, Firefox, and WebKit through the Playwright suite pinned in the project tooling.
 
-> PASS as of 2026-12-18: the Playwright browser suite passed 36/36 (12 tests x chromium, firefox, and webkit), including guided-review selectors, viewed-state interaction, and the zero-external-requests offline check on the refined render in `tests/browser/review.spec.ts`.
+> Gate: `pnpm exec playwright test` runs the Playwright browser suite across chromium, firefox, and webkit, including guided-review selectors, viewed-state interaction, and the zero-external-requests offline check on the refined render in `tests/browser/review.spec.ts`. This document records no pass counts or dates.
 
 - The rendered file loads from a local path with network access blocked at the browser level, and the test asserts zero outbound requests.
 - Segment navigation, finding display, and feedback export controls respond to scripted interaction.
