@@ -1,6 +1,6 @@
 # CLI reference
 
-The `openfox` binary is the standalone Mode B interface defined in `docs/spec.md`. Every command is non-interactive, reads and writes local files only, and accepts the global `--json` flag. Exit codes are defined in the specification and repeated at the end of this reference.
+The `openfox` binary is the standalone Mode B interface defined in `docs/spec.md`. Every command is non-interactive, works on local files by default, and accepts the global `--json` flag. Network use is opt-in only: the `github` and `deploy` commands (ADR-0028) and the `--host-html` publish to surge.sh on `render`/`show`. Exit codes are defined in the specification and repeated at the end of this reference.
 
 ## 🌐 Global options
 
@@ -289,6 +289,23 @@ openfox install opencode --dry-run
 - With `--json`, stdout is one object: `{status,code,error,message,agent,scope,skill,dry_run,installed:[{target,source,bytes,action}]}`.
 - The install set is not the review adapter set: installing an artifact for claude-code, pi, or cursor claims no review adapter for them. Only opencode is a claimed review contract in v1.
 
+## 🐙 `openfox github ...`
+
+Opt-in GitHub API commands (`openfox-github`, ADR-0028). `GITHUB_TOKEN` (env only) is required; missing/empty exits `7` (`github`). `--github-base-url` defaults to `https://api.github.com` (loopback stubs in tests). All take `--repo owner/name`. Identity and SHAs always come from API responses, never from model output.
+
+- `github repo --repo owner/name` — resolve the immutable numeric repository id. `--json` adds `repository_id`, `owner`, `name`, `full_name`, `html_url`.
+- `github pr --repo owner/name --pr <n> [--diff | --diff-output <path>]` — fetch PR number/URL/state, base/head SHA + refs, author association. `--diff` also acquires the PR diff as data via the API (printed, or in the `diff` JSON field); `--diff-output <path>` writes it to a file instead (`diff_path`, `diff_bytes` in JSON). `--pr 0` exits `2`.
+- `github comment --repo owner/name --pr <n> --artifact-url <url> --review <ir.json> [--generation <n>]` — post or update-in-place the bot artifact comment (`<!-- openfox:review -->` marker; only bot/collaborator-authored marker comments are patched, planted markers are ignored). Review id + head SHA come from the IR; a stamped IR PR number that disagrees exits `8`. `--json` adds `comment_id`, `comment_url`, `comment_created`, `generation`, `review_id`, `head_sha`, `pr_number`.
+- `github feedback --repo owner/name --pr <n> --review <ir.json> [--output <path>]` — fetch PR conversation comments and return the latest whose `<!-- openfox:feedback -->` payload validates and matches the review id + head SHA. Malformed marker payload: exit `7` (rejectable, nothing dispatched). Only-stale feedback: exit `8`. No feedback comment at all: exit `1`. With `--output`, writes the feedback JSON file (usable by `feedback validate` and `review --feedback`) and `--json` reports `output`, `review_id`, `head_sha`, `repository_id`, `pr_number`, `feedback_entries`; without `--output`, `--json` emits the feedback document itself.
+
+## 🚀 `openfox deploy publish|teardown|reconcile`
+
+Opt-in Surge publishing with the contents-API deployment registry (`openfox-deploy`, ADR-0028; registry `.openfox/registry.json` on the default branch, machine commit `openfox: registry update`). Production writes use the contents store (`GITHUB_TOKEN`); `--registry-file <path>` swaps in the local `FileStore` (tests/local only — never commit it to a PR branch). `SURGE_TOKEN` is passed to the Surge child process environment only. Deploy failures exit `1`, invalid deployment input exits `2`, GitHub failures exit `7`.
+
+- `deploy publish --input <html> --review <ir.json> --repo owner/name --pr <n> [--repository-id <id>] [--expected-head-sha <sha>] [--generation <n>] [--surge-executable <path>] [--registry-file <path>] [--registry-branch <ref>] [--github-base-url <url>] [--dry-run]` — cross-checks stamped IR identity against the flags (mismatch, or `--expected-head-sha` mismatch, exits `8` with nothing published; local-default stamps never mismatch), resolves the repository id (flag → IR → API), computes generation (flag, else registry count for repo/PR/head + 1), mints a 128-bit random domain `pr-<n>-<32 hex>.surge.sh`, publishes, records `active`, then upserts the artifact PR comment. `--dry-run` prints the plan (human/`dry_run:true` JSON with `domain`, `deployment_id`, `generation`, `review_id`, `head_sha`, `url`) and spawns/writes/comments nothing, needing no token. Missing review file exits `4`.
+- `deploy teardown --repo owner/name --pr <n> --deployment-id <id> --domain <domain> [--repository-id <id>] [--dry-run] ...` — registry-identity-only teardown: id, PR, and exact recorded domain must match or it refuses before spawning (exit `1`); unknown deployment exits `1`; already-cleaned is a no-op success. `--dry-run` prints the plan only.
+- `deploy reconcile --repo owner/name (--closed-pr <n[,n...]> | --all-closed) [--repository-id <id>] [--dry-run] ...` — tears down every non-cleaned deployment of closed PRs (idempotent) and reports `torn_down` / `already_cleaned` / `failed` domains; `--all-closed` discovers closed PR numbers via the GitHub list API. `--dry-run` reports `would_teardown` instead and spawns nothing.
+
 ## 📤 Exit codes
 
 | Code | Meaning |
@@ -300,6 +317,7 @@ openfox install opencode --dry-run
 | `4` | Schema validation failure |
 | `5` | Git or diff failure |
 | `6` | Degraded quality: outputs are written, and the review carries `quality.status` of `degraded` with warnings |
+| `7` | GitHub API or permission failure (opt-in `github`/`deploy` commands; includes missing `GITHUB_TOKEN`) |
 | `8` | Stale feedback: wrong generation or head SHA |
 | `9` | Security refusal, such as credential-shaped render input |
 
@@ -307,6 +325,6 @@ Exit `6` is reported after outputs are written, so a degraded `review`, `segment
 
 Degraded `show` `--json` carries the same keys plus `quality`, `scope_key`, `segments`, `dropped_refs`, `dropped_key_changes`, `dropped_ref_details`, `synthetic_other`, `export`, and `store`. Successful (exit `0`) `show` `--json` also carries `dropped_ref_details`. Both payloads add `prior_finding_ids` (`{id, title, file_path}` list) when a prior run exists for the scope. Each entry of `dropped_ref_details` names one dropped line ref as `{segment_id, key_change, file_path, side, start_line, end_line, reason, valid_ranges}`, where `side` is `additions` or `deletions`, `reason` is `invalid_range`, `out_of_hunk`, or `duplicate`, and `valid_ranges` are the sorted `lo-hi` spans for that file and side in the segment (empty when the segment has no such span); the array length equals `dropped_refs` and is empty when nothing was dropped. The detail is outcome-only — it is never stored. Human `show` output appends one `dropped_ref segment=<id> file=<path> side=<side> <start>-<end> reason=<r> valid=<lo-hi,...>` line per dropped ref after the unchanged first line (key-change text appears in JSON only).
 
-There are no deployment or hosted API exit codes in v1, because those features are out of scope. See `docs/spec.md` Section 3.
+Hosting failures reuse the existing codes: a malformed `--host-html` domain (or `--host-html` with `--format md` / `--no-export`) exits `2`, and a failed surge publish exits `1` with the local HTML kept. See `docs/spec.md` Section 3. Deployment failures (`deploy ...`) follow the same mapping (invalid input `2`, everything else `1`); GitHub API failures in `github`/`deploy` exit `7` with error kind `github`.
 
 [^opencode-cli]: [OpenCode CLI documentation](https://opencode.ai/docs/cli/)

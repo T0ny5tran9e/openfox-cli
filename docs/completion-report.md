@@ -58,6 +58,7 @@ The CI audit step carried a pin defect inherited from the hosted design, where t
 - Every Mermaid diagram carries `accTitle` and `accDescr` and passes validation.
 - Claims in these documents are limited to local-first v1 behavior. Hosted publishing, pull request automation, and direct-API requirements are described only as out of scope.
 - **Supersession note (2026-12-21):** later records supersede the dated verdict and counts below — the live-model run is recorded PASS (attempt 5, below), the browser suite was rerun 36/36 (2026-12-21), the workspace records 268 passed (2026-12-21), and `prep`/`show`/`serve`, the SQLite store, and global install shipped under ADR-0014/ADR-0025. The dated 2026-12-15 evidence below is retained as history.
+- **Supersession note (2026-12-22, ADR-0028):** the hosted crates removed below were restored as `openfox-github`/`openfox-deploy` behind opt-in `github`/`deploy` commands (eleven crates; `docs/spec.md` Section 3 now carries the opt-in hosted surface). The local-first default pipeline is unchanged.
 - Verdict: v1 NOT done per pack gate: Mode A in-session execution outstanding (live-model run and browser rerun now recorded; see the supersession note above).
 - Code-level verification, executed on this branch after the refactor (not a documentation-only pass):
   - `cargo fmt --all -- --check` — pass.

@@ -1,6 +1,6 @@
 # OpenFox architecture
 
-OpenFox v1 is a nine-crate local Rust workspace. Every review flows through one versioned intermediate representation. The renderer depends on the validated document only, never on a raw agent response. Nothing in the workspace talks to a network service or a hosted API; the only database is the local SQLite store under `.openfox/` (ADR-0014) and the only server is the operator-started loopback `openfox serve`. The governing specification is `docs/spec.md`.
+OpenFox v1 is an eleven-crate local Rust workspace. Every review flows through one versioned intermediate representation. The renderer depends on the validated document only, never on a raw agent response. The default pipeline talks to no network service and no hosted API; only the opt-in `github`/`deploy` commands (and `render`/`show --host-html`) reach GitHub or Surge, through `openfox-github`/`openfox-deploy` alone (ADR-0028). The only database is the local SQLite store under `.openfox/` (ADR-0014) and the only server is the operator-started loopback `openfox serve`. The governing specification is `docs/spec.md`.
 
 ## 🧱 Crate boundaries
 
@@ -14,12 +14,14 @@ OpenFox v1 is a nine-crate local Rust workspace. Every review flows through one 
 | `openfox-feedback` | Feedback validation, stale checks, and the grouped re-import display model |
 | `openfox-store` | SQLite run store at `<repo>/.openfox/openfox.sqlite`: scope triple, prologue, segments, key changes, findings, files inventory, and reviewer view state (never the diff), with canonical hashed external ids |
 | `openfox-render` | Single-file offline HTML template (`render`/`render_with_diff` inject tokens into `assets/review-template.html` with one embedded `#run-data` JSON block), shell escaping and JSON neutralization, credential refusal over run-data, template inline JS renderer with escape-first Markdown subset for prose fields, feedback.js retained via an IR shim |
-| `openfox-cli` | The `openfox` binary: `segments`, `segment`, `review`, `diff`, `render`, `prep`, `show`, `serve`, `feedback`, `doctor`, `install`, and `provider list|check` commands, global `--json`, `diff.json` sidecar writing, render diff resolution, SQLite store wiring, loopback serving, exit codes including degraded `6` |
+| `openfox-cli` | The `openfox` binary: `segments`, `segment`, `review`, `diff`, `render`, `prep`, `show`, `serve`, `feedback`, `doctor`, `install`, `provider list|check`, `github repo|pr|comment|feedback`, and `deploy publish|teardown|reconcile` commands, global `--json`, `diff.json` sidecar writing, render diff resolution, SQLite store wiring, loopback serving, exit codes including degraded `6` and GitHub `7` |
+| `openfox-github` | GitHub REST client (opt-in commands only): repository/PR resolution from API responses, PR diff as data, bot/collaborator marker-comment upsert, feedback-comment parsing + staleness guards; `GITHUB_TOKEN` env-only, wrapped redacted |
+| `openfox-deploy` | Surge provider + deployment registry (opt-in commands and `--host-html` only): 128-bit random labels, publish/teardown/reconcile over a `RegistryStore` (contents API on the default branch in production, `FileStore` seam for tests), explicit-domain HTML staging/publishing; `SURGE_TOKEN` reaches the child env only |
 
-Removed in the local-first refactor:
+Hosted surface (restored by ADR-0028; removed in the local-first refactor, commit `afe0bc6`):
 
-- `fox-github` is gone. There is no GitHub API client, no pull request reader, and no comment writer.
-- `fox-deploy` is gone. There is no hosting adapter, no deployment registry, and no cleanup job.
+- `openfox-github`: GitHub API client, pull request reader, and comment writer — reachable only from the explicit `github` commands and `deploy publish`'s comment upsert.
+- `openfox-deploy`: Surge hosting adapter, deployment registry (`.openfox/registry.json`, contents-API writes), and reconcile/teardown cleanup — reachable only from the explicit `deploy` commands and `--host-html`.
 
 Dependency direction is one way. Lower crates do not depend on higher ones.
 
@@ -97,7 +99,7 @@ Deleting `.openfox/` deletes all local OpenFox state (files, SQLite store, prep 
 - **JS renderer trust boundary.** Everything else the page shows is built in the browser by the template renderer script from the `#run-data` block. Prose fields (prologue prose, segment summaries, finding bodies, key-change text) are HTML-escaped first and only then transformed by the inline subset, so raw HTML stays visible text; titles, ids, paths, and URLs stay plain escaped text, and the prologue `diagram` field and fenced mermaid blocks render client-side as SVG from the conditionally injected vendored mermaid bundle (ADR-0014), falling back to styled `<pre>` source; hand-rolled line-local diff token highlighting (no dependency) applies to Rust-generated diff markup only. Diff bodies are the one deliberate HTML insertion: Rust generates Pierre-style split markup from escaped diff lines at emit time and the template inserts it verbatim, so untrusted diff text still cannot become markup. The appended feedback script reads the raw IR through a shim (`window.__openfoxReview` copied from `window.__ofxData.ir` after first render) and inserts user text only via `textContent`. Swapping the `#run-data` contents and calling `window.__openfoxRender()` re-renders through the same boundary; there is no second, less careful path around it.
 - **Sidecar trust boundary.** `render` trusts an explicit `--diff` file only after read, parse, and base/head SHA checks against the review, failing as exit `5` on any mismatch. A sibling `diff.json` is trusted only when it exists, parses, and its SHAs match the review, otherwise it is ignored and resolution falls through. `--project` re-acquisition derives the diff from the review SHAs, never from sidecar contents.
 - **Local files.** Commands write inside the project by default. Two explicit operator paths write elsewhere, and the operator chooses both: an explicit `--output` path, and `openfox install --scope global`, which writes only the named agent's artifact paths.
-- **No remote boundary.** v1 has no hosted publisher, no pull request API, and no token surface. That absence is a design property, recorded in `docs/decisions.md`.
+- **Remote boundary (opt-in only).** The default pipeline has no hosted publisher, no pull request API, and no token surface. `github`, `deploy`, and `--host-html` cross that boundary only when the operator runs them: tokens come from `GITHUB_TOKEN`/`SURGE_TOKEN` env, remote identity and SHAs come only from API responses, deployment domains are registry-resolved random labels (never comment text), and every failure is sanitized/redacted. Recorded in ADR-0028 (`docs/decisions.md`).
 
 ## 🧩 Extension points, honestly scoped
 

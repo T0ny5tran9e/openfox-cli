@@ -1,6 +1,6 @@
 # OpenFox v1 specification
 
-OpenFox v1 is a local-first Rust tool for segment-based code review. It turns a local Git diff into a validated review document, then renders that document as one self-contained offline HTML file. Files and processes stay local (model inference goes to your configured provider unless local model). There is no hosted service and no pull request automation; the only database is the local SQLite store under `.openfox/` (ADR-0014).
+OpenFox v1 is a local-first Rust tool for segment-based code review. It turns a local Git diff into a validated review document, then renders that document as one self-contained offline HTML file. Files and processes stay local by default (model inference goes to your configured provider unless local model), and the only database is the local SQLite store under `.openfox/` (ADR-0014). The hosted surface is opt-in only and never runs by default: `openfox github ...` (repository/PR reads, artifact comments, feedback fetch) and `openfox deploy publish|teardown|reconcile` (Surge publishing with the contents-API deployment registry), plus `render`/`show --host-html` (ADR-0028).
 
 This specification replaces the hosted Cycle 1 specification in full. Where older documents disagree with this file, this file wins for v1 behavior.
 
@@ -26,10 +26,8 @@ This specification replaces the hosted Cycle 1 specification in full. Where olde
 
 The following are explicitly out. A v1 build must not add them back through flags, config, or hidden defaults.
 
-- Hosted publishing of any kind, including Surge and any other static hosting service.
-- GitHub pull request automation, including creating or updating pull requests, posting comments, and reading pull request state through the GitHub API.
-- API tokens for hosted services. v1 needs no GitHub token and no hosting token.
-- Automatic commit, push, or merge of reviewed code.
+- Automatic commit, push, or merge of reviewed code. (The one exception is the deployment-registry machine commit on the default branch, `openfox: registry update`, written only by `deploy publish`/`teardown`/`reconcile` through the contents API — never to a reviewed PR branch; see Section 3, `openfox deploy`.)
+- Hosted/GitHub features running by default. Every hosted feature is reachable only through an explicit operator command (`github`, `deploy`, or `--host-html`), never through the review pipeline, ambient config, or hidden defaults. Those commands read `GITHUB_TOKEN` / `SURGE_TOKEN` from the environment only; the default local pipeline needs no GitHub token and no hosting token and makes no network calls.
 - Global config installs. v1 reads project-local config and, at most, a user config the operator already has. It never installs itself into global tool configuration. Carve-out (ADR-0025): explicit operator-invoked `openfox install --scope global` may write only the named agent's artifact paths.
 - A required direct LLM API. v1 does not require the operator to hold a direct provider API key. The agent runs through an agent CLI the operator already uses. --agent also accepts claude-code, pi, and direct from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode.
 - A hosted database or a server process beyond the operator-started loopback `openfox serve`. Run state lives in a local SQLite store under `.openfox/` (ADR-0014), superseding the earlier files-only rule; every other command runs, writes files, and exits.
@@ -135,6 +133,24 @@ Copies the shipped agent artifacts for one named agent into the project or the g
 - Unknown agent, unknown skill, or global scope with `HOME` unset exits `2`.
 - Installing an artifact for claude-code, pi, or cursor claims no review adapter for them; only opencode is a claimed review contract in v1 (ADR-0025).
 
+### `openfox github ...`
+
+Opt-in GitHub API surface backed by `openfox-github` (ADR-0028). The token comes from `GITHUB_TOKEN` only, is wrapped so it cannot leak via `Debug`, errors, or output, and failures are exit `7`. `--github-base-url` overrides the API base (loopback stubs in tests).
+
+- `openfox github repo --repo owner/name` resolves the repository's immutable numeric id.
+- `openfox github pr --repo owner/name --pr <n> [--diff | --diff-output <path>]` fetches PR identity (number, URL, state, base/head SHAs and refs, author association) without checking out PR code; `--diff` acquires the PR diff as data via the API.
+- `openfox github comment --repo owner/name --pr <n> --artifact-url <url> --review <ir.json> [--generation <n>]` posts or updates (in place, by hidden marker, bot/collaborator comments only) the artifact comment carrying the hosted URL, generation, review id, and head SHA.
+- `openfox github feedback --repo owner/name --pr <n> --review <ir.json> [--output <path>]` lists PR conversation comments and returns the latest feedback comment whose marker payload validates and matches the review id + head SHA. A malformed marker payload is rejectable before any dispatch (exit `7`); only-stale feedback is exit `8`; no feedback comment is exit `1`. Without `--output`, `--json` mode emits the feedback document itself as the single JSON object; the fetched file then feeds `openfox feedback validate` / `review --feedback` like any local feedback file.
+
+### `openfox deploy publish|teardown|reconcile`
+
+Opt-in Surge publishing backed by `openfox-deploy` (ADR-0028), with the deployment registry at `.openfox/registry.json` on the default branch. Production registry writes go only through the GitHub contents API (blob-SHA precondition, machine commit `openfox: registry update`); `--registry-file` swaps in the local `FileStore` for tests/local use and must never be committed to a PR branch.
+
+- `publish --input <html> --review <ir.json> --repo owner/name --pr <n> [--repository-id <n>] [--expected-head-sha <sha>] [--generation <n>] [--dry-run]` cross-checks stamped remote identity in the IR against the flags (mismatch is stale, exit `8`; local-default stamps — owner `local`, number `0` — carry no remote identity and never mismatch), resolves the numeric repository id (flag, else IR, else the GitHub API), mints a 128-bit random label (`pr-<n>-<32 hex>.surge.sh`, never derived from caller data or comment text), publishes via Surge, records the deployment, then upserts the artifact PR comment. `--dry-run` prints the plan/JSON and spawns nothing, writes nothing, needs no token. Deploy failures are exit `1` (invalid input `2`); GitHub failures are exit `7`.
+- `teardown --repo owner/name --pr <n> --deployment-id <id> --domain <domain>` resolves identity only through the registry: repository id, PR, and exact recorded domain must all match, or teardown is refused before anything spawns. Already-cleaned is a no-op success. `--dry-run` prints the plan only.
+- `reconcile --repo owner/name (--closed-pr <n[,n...]> | --all-closed)` tears down every non-cleaned deployment belonging to closed PRs (idempotent; open-PR deployments untouched) and reports `torn_down` / `already_cleaned` / `failed` domains. `--dry-run` lists the plan.
+- `render`/`show --host-html <domain>` publishes the generated HTML to surge.sh at an explicit bare domain through the same crate (`openfox-deploy::publish_html_file`): HTML staged as `index.html` in a temp directory, `surge` subprocess with `SURGE_TOKEN` inherited (never argv), `npx surge@latest` fallback. This is the sole network use of `render`/`show` and runs only when the flag is passed.
+
 ### Global `--json`
 
 - Every command accepts a global `--json` flag.
@@ -143,7 +159,7 @@ Copies the shipped agent artifacts for one named agent into the project or the g
 
 ## 🧱 Crates
 
-The workspace has nine crates. Names use the `openfox-` prefix.
+The workspace has eleven crates. Names use the `openfox-` prefix.
 
 | Crate | Responsibility |
 |---|---|
@@ -156,13 +172,10 @@ The workspace has nine crates. Names use the `openfox-` prefix.
 | `openfox-store` | SQLite run store under `.openfox/` (scope triple, narrative, view state; never the diff) |
 | `openfox-render` | Single-file offline HTML rendering |
 | `openfox-cli` | The `openfox` binary: commands, `--json` mode, and exit codes |
+| `openfox-github` | GitHub REST client behind the opt-in `github` commands: repository/PR resolution, PR diff as data, marker-comment upsert, feedback-comment parsing (ADR-0028) |
+| `openfox-deploy` | Surge provider + deployment registry behind the opt-in `deploy` commands and `--host-html`: random labels, publish/teardown/reconcile, contents-API registry, explicit-domain HTML publishing (ADR-0028) |
 
-Two crates from the hosted design are removed in v1:
-
-- `fox-github` is removed. v1 has no GitHub API client.
-- `fox-deploy` is removed. v1 has no hosting adapter and no deployment registry.
-
-No crate may reintroduce those responsibilities under a new name. See `docs/decisions.md`.
+The two hosted-design crates were removed in the local-first refactor (ADR-0001/ADR-0005) and restored under the `openfox-` names by ADR-0028, after the deletion commit `afe0bc6`. Nothing outside `openfox-github`/`openfox-deploy` (and their `openfox-cli` wiring) may talk to the GitHub or Surge APIs. See `docs/decisions.md`.
 
 ## 📄 Review IR and local identity defaults
 
@@ -292,7 +305,7 @@ Rules that follow from the defaults:
 - The agent never invents repository or pull request identity. The pipeline stamps the defaults above.
 - Local validation treats the local default values as valid local identity. It does not reject a review for a zero repository ID or a zero pull request number.
 - Feedback files follow the same rule. A local feedback document carries repository ID `0` and pull request number `0`, and validation compares generation and head SHA instead of remote identity.
-- Any later hosted variant would need its own specification. v1 code must not read remote identity from tokens, environment variables, or network calls to fill these fields.
+- The review pipeline never reads remote identity from tokens, environment variables, or network calls to fill these fields. Real values enter only when the operator generates a review with explicit `--repository-*`/`--pr-*` flags, or when the opt-in `github`/`deploy` commands resolve identity through the API for their own commands (ADR-0028); `deploy publish` cross-checks stamped identity and treats local defaults as unstamped.
 
 ### Validation rules
 
@@ -381,12 +394,13 @@ Exit codes are part of the agent contract. Human output and `--json` output shar
 | `4` | Schema validation failure |
 | `5` | Git or diff failure |
 | `6` | Degraded quality: outputs are written, and the review carries `quality.status` of `degraded` with warnings |
+| `7` | GitHub API or permission failure (including missing `GITHUB_TOKEN`) |
 | `8` | Stale feedback: wrong generation or head SHA |
 | `9` | Security refusal, such as credential-shaped render input |
 
 NDJSON parse/empty/provider failure -> 3 (provider class); assembled-text IR schema failure -> 4. Exit `6` is reported after outputs are written: in human mode a warning goes to stderr. For file-output `review`/`segments` and degraded `render`, `--json` carries the standard outcome keys plus the full `quality` report with `"error": "degraded_quality"`; stdout `review` with `--json` instead emits the IR itself as the single JSON object, with no outcome keys, and still exits `6`. Exit `6` paths include degraded `review`, `segments`, `show`, and `render` runs. Degraded `show` `--json` carries the standard keys plus `quality`, `scope_key`, `segments`, `dropped_refs`, `dropped_key_changes`, `dropped_ref_details`, `synthetic_other`, `export`, and `store`; successful (exit `0`) `show` `--json` also carries `dropped_ref_details`. When a prior run exists for the same scope, both exit-`0` and degraded `show` `--json` also carry `prior_finding_ids` (`[{id, title, file_path}]` sorted by id, absent on first show). Before storing, `show` compares the new review against the prior stored review for the same scope (whole document excluding `generated_at` and `quality.warnings`, findings sorted by id): reusing the same `review_id` with different content is a hard failure (exit `4`, prior run and export untouched; remedy: regenerate `review_id` from scope+stamp and re-show); identical-content re-show remains idempotent. Each entry names one dropped line ref as `{segment_id, key_change, file_path, side, start_line, end_line, reason, valid_ranges}` (`reason`: `invalid_range`, `out_of_hunk`, or `duplicate`; `valid_ranges`: sorted `lo-hi` spans for that file and side in the segment, empty when none), its length equals `dropped_refs`, and it is outcome-only — never stored. Human `show` output appends one `dropped_ref segment=<id> file=<path> side=<side> <start>-<end> reason=<r> valid=<lo-hi,...>` line per dropped ref after the unchanged first line. Store and serve failures (database open, bind) are general failures (exit `1`).
 
-Codes for deployment and hosted API failures do not exist in v1, because those features do not exist in v1.
+Deployment failures (`deploy publish`/`teardown`/`reconcile`, `--host-html`) are exit `1` (invalid deployment input exits `2`); GitHub API failures in the opt-in `github`/`deploy` commands are exit `7`. The default local pipeline raises neither.
 
 ## ✅ Definition of done for v1
 
@@ -403,7 +417,7 @@ v1 is done when all of the following hold:
 - Global `--json` emits exactly one JSON object on stdout for every command.
 - Mode A `/openfox-partition` produces the same local files inside a current OpenCode session, with no nested process, via `openfox prep` → author → `openfox show` (verified end-to-end on the polar prototype fixture; in-session slash execution itself remains operator-verified).
 - `openfox prep` writes the dual-number artifact and `openfox show` validates coverage, stores the run in SQLite, and exports one HTML file; `openfox serve` serves a stored run over loopback with per-request recomputation.
-- The workspace contains only the nine `openfox-*` crates in Section 4. No hosting or GitHub API crate remains.
+- The workspace contains only the eleven `openfox-*` crates in Section 4, with GitHub/Surge access confined to `openfox-github`/`openfox-deploy` behind the opt-in `github`/`deploy` commands (ADR-0028); the default pipeline needs no token and makes no network calls.
 - The test suite in `docs/testing.md` passes (final-tree rerun recorded in completion-report).
 - A recorded live-model full-segments pass (met 2026-12-15: attempt 5 PASS in 89s, opencode/deepseek-v4.1-flash-free on the dummy project; single-model evidence, re-verify on other models).
 - A browser suite rerun (met 2026-12-18: 36/36 across chromium, firefox, and webkit on the template-v2 suite).

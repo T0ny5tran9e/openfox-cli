@@ -13,7 +13,7 @@ The older hosted Cycle 1 register (D1 through D15) is superseded for v1 wherever
 
 ## 🏠 ADR-0001: Local-first operation, no hosted features
 
-- **Status:** Accepted (no-database clause superseded by ADR-0014: local SQLite store under `.openfox/` only, no hosted service; global-installs clause superseded by ADR-0025: explicit `openfox install` only, see ADR-0025)
+- **Status:** Accepted (no-database clause superseded by ADR-0014: local SQLite store under `.openfox/` only, no hosted service; global-installs clause superseded by ADR-0025: explicit `openfox install` only, see ADR-0025; hosted-publishing/GitHub-PR clauses superseded by ADR-0028: opt-in `github`/`deploy` commands only, default pipeline unchanged)
 - **Context:** The hosted design published reviews to a public URL, posted pull request comments, and kept deployment state in a remote registry. That design needs hosting tokens, pull request API access, and workflow credentials before a developer can review a local diff. Most local review work needs none of that.
 - **Decision:** OpenFox v1 is local-first. Inputs are local Git repositories and local files. Outputs are local files under `.openfox/` by default. The following are explicitly out of scope for v1:
   - Surge or any other hosted publishing.
@@ -69,7 +69,7 @@ The older hosted Cycle 1 register (D1 through D15) is superseded for v1 wherever
 
 ## 🧱 ADR-0005: Eight `openfox-*` crates, hosted crates removed
 
-- **Status:** Accepted (crate count superseded by ADR-0014: nine crates with `openfox-store`; hosted-crate removal stands)
+- **Status:** Accepted (crate count superseded by ADR-0014: nine crates with `openfox-store`; hosted-crate removal superseded by ADR-0028: restored as `openfox-github`/`openfox-deploy`, eleven crates)
 - **Context:** The hosted workspace had ten crates, including a GitHub API crate and a deployment crate. Keeping those crates in a local-first v1, even unused, would preserve token handling, network clients, and registry code with no local purpose.
 - **Decision:** The v1 workspace has eight crates: `openfox-core`, `openfox-schema`, `openfox-diff`, `openfox-agent`, `openfox-review`, `openfox-feedback`, `openfox-render`, and `openfox-cli`. The `fox-github` and `fox-deploy` crates are removed entirely.
 - **Consequences:**
@@ -390,6 +390,18 @@ The older hosted Cycle 1 register (D1 through D15) is superseded for v1 wherever
   - Stored local runs and hand-written v2 review files: v2 JSON migrates on parse; SQLite stores built under old scope keys are simply unreachable (re-show under the new key).
   - Agents/prompts must use the new prep header grammar (`grep "^--- "`) and segment vocabulary; the four prompt surfaces were updated together.
   - No behavior change beyond naming: coverage, floor, store, and serve semantics are ADR-0014/0015 as amended.
+
+## 🦊 ADR-0028: Hosted surface restored as opt-in `openfox-github`/`openfox-deploy`
+
+- **Status:** Accepted (supersedes ADR-0001's hosted-publishing/GitHub-PR/token clauses and ADR-0005's hosted-crate removal; local-first default, ADR-0003 identity defaults, and the no-automatic-commit rule otherwise stand, with the registry machine-commit exception below)
+- **Context:** ADR-0001/ADR-0005 removed `fox-github`/`fox-deploy` entirely (commit `afe0bc6`) so v1 could not quietly grow a hosted surface. The local pipeline (prep/show/serve/store, feedback files, offline render) is now the shipped default, and `--host-html` had already reintroduced explicit-domain Surge publishing inside `openfox-cli`. Operators who run review automation in CI need the rest of that surface — PR identity/diff reads, the artifact comment, feedback ingestion from PR comments, and registry-tracked publishing with teardown/reconcile — without giving the default pipeline a network or token dependency. F-REVIEW-018 recorded exactly this layer as deferred.
+- **Decision:** Restore the deleted crates from `afe0bc6`'s parent history under the current names — `openfox-github` (repository/PR/diff resolution, marker-comment upsert, feedback-comment parse + staleness guards) and `openfox-deploy` (Surge publish/teardown/reconcile, CSPRNG labels, contents-API registry at `.openfox/registry.json`, plus explicit-domain `publish_html_file` absorbing the former `host_cmd` staging) — and wire them only behind explicit commands: `openfox github repo|pr|comment|feedback`, `openfox deploy publish|teardown|reconcile`, and `render`/`show --host-html`. Tokens (`GITHUB_TOKEN`, `SURGE_TOKEN`) come from the environment only at those commands, travel in argv never, and are redacted from every diagnostic. Current-CLI adaptations: local-default reviews (owner `local`, PR/id `0`) never mismatch in `deploy publish` (only stamped remote identity cross-checks; `--expected-head-sha` always does), `--repository-id` lets a trusted caller skip the API lookup (including `--dry-run`), `github feedback` closes the PR-comment loop into the existing local feedback validation, and `deploy reconcile --all-closed` discovers closed PRs via the list API. Exit codes: GitHub failures `7` (the previously unused slot), deployment failures `1` with invalid deployment input `2` (exit `6` remains degraded quality); `render`/`show --host-html` failure semantics are unchanged (local file kept, exit `1`).
+- **Consequences:**
+  - The default pipeline is unchanged: no command reaches the network or reads a token unless the operator runs `github`, `deploy`, or passes `--host-html`; missing tokens fail closed (`7` for GitHub, refused-before-spawn for token-requiring Surge publishes).
+  - The registry machine commit (`openfox: registry update` on the default branch via the contents API) is the sole exception to the no-automatic-commit rule; `--registry-file` remains a test/local seam that must never be committed to a PR branch.
+  - Trust rules from the hosted design carry over: domains are 128-bit random labels never derived from caller data or comment text, teardown resolves only through exact registry identity, marker comments are patched only when bot/collaborator-authored, and remote identity/SHAs come only from API responses.
+  - No GitHub Actions workflows are restored; automation calls the same scriptable, non-interactive CLI commands (`--json` on every command).
+  - Evidence: `crates/openfox-github/tests/github_api.rs` (15 loopback tests), `crates/openfox-deploy/tests/{lifecycle,contents}.rs` (12 fake-surge/registry tests + `host` unit tests), `crates/openfox-cli/tests/deploy.rs` (13 hermetic publish/teardown/reconcile tests incl. local-default `--repository-id` dry-run), `crates/openfox-cli/tests/github_cli.rs` (6 loopback-stub CLI tests incl. missing-token exit `7` and stale-feedback exit `8`), and the pre-existing `--host-html` suites in `tests/cli.rs`/`tests/show_prep.rs` now running through `openfox-deploy`.
 
 [^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
 [^pulldown-cmark]: [pulldown-cmark on GitHub](https://github.com/raphlinus/pulldown-cmark)

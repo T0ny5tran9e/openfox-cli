@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/github/license/T0ny5tran9e/openfox-cli.svg)](./LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-dea584?logo=rust&logoColor=white)](https://www.rust-lang.org/tools/install)
 
-OpenFox is a local-first CLI that turns a local Git diff into a schema-validated code review and renders it as one self-contained offline HTML file (or GitHub-flavored markdown). It runs entirely on your machine and delegates the review itself to your configured agent provider; there is no hosted service, no pull-request automation, and no deployment step.
+OpenFox is a local-first CLI that turns a local Git diff into a schema-validated code review and renders it as one self-contained offline HTML file (or GitHub-flavored markdown). It runs entirely on your machine and delegates the review itself to your configured agent provider. The hosted surface is opt-in only: `openfox github ...` reads/posts GitHub PR state, comments, and feedback, `openfox deploy publish|teardown|reconcile` publishes the rendered review to Surge with a registry-tracked random domain and upserts the PR comment, and `render`/`show --host-html` publishes to surge.sh at a domain you name. The default pipeline needs no GitHub or hosting token and makes no network calls.
 
 ## Quickstart
 
@@ -36,7 +36,7 @@ openfox feedback validate --input .openfox/feedback.json --json
 
 ## Project shape
 
-OpenFox is a nine-crate Rust workspace; `openfox-cli` is the only binary. State lives in the target project's `.openfox/` directory (Review IR JSON, `diff.json` sidecars, and the `openfox.sqlite` run store). Git access is subprocess-only, and agent calls go through one pinned provider contract.
+OpenFox is an eleven-crate Rust workspace; `openfox-cli` is the only binary. State lives in the target project's `.openfox/` directory (Review IR JSON, `diff.json` sidecars, and the `openfox.sqlite` run store). Git access is subprocess-only, and agent calls go through one pinned provider contract.
 
 | Crate | Responsibility |
 |---|---|
@@ -48,6 +48,8 @@ OpenFox is a nine-crate Rust workspace; `openfox-cli` is the only binary. State 
 | `openfox-render` | Single-file HTML and markdown rendering of a Review IR document |
 | `openfox-feedback` | Feedback capture model, export, validation, and re-import |
 | `openfox-store` | SQLite persistence for runs, segments, and view state |
+| `openfox-github` | GitHub REST client for the opt-in `github` commands (repo/PR reads, PR diff, artifact comments, feedback fetch) |
+| `openfox-deploy` | Surge publishing + deployment registry for the opt-in `deploy` commands and `--host-html` |
 | `openfox-cli` | The `openfox` binary: clap parsing, `--json` mode, exit-code contract |
 
 ```mermaid
@@ -77,14 +79,16 @@ Every command accepts the global `--json` flag (exactly one JSON object on stdou
 | `openfox segment --id <ID> [PROJECT]` | Review containing one segment only |
 | `openfox review [PROJECT]` | Diff to validated Review IR JSON on stdout, or `--output` path |
 | `openfox diff` | Changed-file inventory as JSON, no agent call |
-| `openfox render --input <IR> --output <FILE>` | Render one offline HTML file (or `--format md`); embeds the diff when resolvable |
+| `openfox render --input <IR> --output <FILE>` | Render one offline HTML file (or `--format md`); embeds the diff when resolvable; `--host-html <domain>` also publishes it to surge.sh (public URL, needs `SURGE_TOKEN`) |
 | `openfox prep` / `openfox show` / `openfox serve` | Deterministic prep artifact; validate + store agent segments and export HTML; serve a stored run over loopback HTTP |
 | `openfox feedback inspect` / `validate` | Show what a feedback file targets; check schema, generation, and head SHA |
 | `openfox provider list` / `check` | List known providers; probe one |
 | `openfox doctor` | Report local readiness; installs nothing |
 | `openfox install <AGENT>` | Copy shipped agent artifacts (`opencode`, `claude-code`, `pi`, `cursor`) into project or global scope |
+| `openfox github repo\|pr\|comment\|feedback` | Resolve repo/PR identity, fetch the PR diff, upsert the artifact comment, fetch matching feedback from PR comments (opt-in; needs `GITHUB_TOKEN`) |
+| `openfox deploy publish\|teardown\|reconcile` | Publish the rendered review to Surge (registry + PR comment), tear down by registry identity, reconcile closed-PR deployments (opt-in; `--dry-run` supported) |
 
-Exit codes: `0` success, `1` general failure (render/export or write failures), `2` argument/config error, `3` provider/agent failure, `4` schema validation failure, `5` git/diff failure, `6` degraded quality (outputs still written), `8` stale feedback, `9` security refusal (for example credential-shaped render input).
+Exit codes: `0` success, `1` general failure (render/export or write failures; deployment failures), `2` argument/config error, `3` provider/agent failure, `4` schema validation failure, `5` git/diff failure, `6` degraded quality (outputs still written), `7` GitHub API failure (opt-in `github`/`deploy` commands), `8` stale feedback, `9` security refusal (for example credential-shaped render input).
 
 ## Configuration
 

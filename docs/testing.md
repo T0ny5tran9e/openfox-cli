@@ -76,8 +76,8 @@ Renderer output is exercised in headless Chromium, Firefox, and WebKit through t
 
 - `cargo audit` and `cargo deny check` bans/licenses/sources pass locally; `deny.toml` is a dependency-license policy (allows Apache-2.0/MIT/ISC/BSD etc.), the project itself is Apache-2.0 only (see ADR-0006 in `docs/decisions.md`).
 - Test fixtures use planted fake secrets only, fingerprinted as fixtures, never real credentials.
-- No workflow or config in the tree requires a hosting token or a GitHub API token, mirroring the out-of-scope list in `docs/spec.md` Section 3.
-- Removed crate names (`fox-github`, `fox-deploy`) and hosted publish commands must not reappear in `crates/` or in the CLI surface (grep guards, checked by hand).
+- The default pipeline requires no hosting token and no GitHub API token; only the opt-in `github`/`deploy` commands and `--host-html` read `GITHUB_TOKEN`/`SURGE_TOKEN` from the environment (ADR-0028, `docs/spec.md` Section 3).
+- GitHub/Surge API code is confined to `openfox-github`/`openfox-deploy` and their `github`/`deploy` CLI wiring; no other crate may call those APIs, and the old `fox-github`/`fox-deploy` names must not reappear (grep guards, checked by hand).
 
 ## 🚀 Running everything
 
