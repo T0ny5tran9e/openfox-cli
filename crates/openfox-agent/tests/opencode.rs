@@ -11,8 +11,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use openfox_agent::{
-    BoundedExecution, MAX_DIAGNOSTIC_LINES, OpenCodeProvider, ProviderError, ReviewProvider,
-    ReviewRequest, SecretString, TokenUsage,
+    BoundedExecution, MAX_DIAGNOSTIC_LINES, MAX_STDOUT_BYTES, OpenCodeProvider, ProviderError,
+    ReviewProvider, ReviewRequest, SecretString, TokenUsage,
 };
 
 const VALID_IR: &str = include_str!("../../../fixtures/reviews/valid-review.json");
@@ -223,6 +223,10 @@ async fn empty_model_uses_agent_default_without_model_flag() {
         .await
         .expect("empty model must spawn with agent default");
     assert_eq!(resp.text, "x");
+    assert_eq!(
+        resp.model_id, None,
+        "empty model reports unknown, not Some(\"\")"
+    );
     let argv = fs::read_to_string(&marker).expect("fake must have run");
     assert!(!argv.contains("--model"), "argv must omit --model: {argv}");
 }
@@ -289,4 +293,75 @@ async fn secret_sanitized_through_bounded_path() {
     );
     let rendered = format!("{err} {err:?}");
     assert!(!rendered.contains(SENTINEL), "sentinel leaked: {rendered}");
+}
+
+#[tokio::test]
+async fn huge_stdout_fails_output_too_large() {
+    let fake = FakeExe::new("huge-stdout", "cat >/dev/null\nyes x | head -c 17000000\n");
+    let err = provider(&fake)
+        .generate_review(request("provider/model"))
+        .await
+        .expect_err("stdout beyond the hard cap must fail");
+    assert!(
+        matches!(err, ProviderError::OutputTooLarge { limit_bytes, .. } if limit_bytes == MAX_STDOUT_BYTES),
+        "expected OutputTooLarge at cap, got: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn huge_stderr_succeeds_with_bounded_diagnostics() {
+    let body = format!(
+        "cat >/dev/null\n\
+         yes noise | head -n 300000 >&2\n\
+         echo '{}'\n",
+        text_event("review text")
+    );
+    let fake = FakeExe::new("huge-stderr", &body);
+    let response = provider(&fake)
+        .generate_review(request("provider/model"))
+        .await
+        .expect("oversized stderr is drained/discarded, not fatal");
+    assert_eq!(response.text, "review text");
+    assert_eq!(response.diagnostics.len(), MAX_DIAGNOSTIC_LINES);
+}
+
+#[tokio::test]
+async fn stdin_blocker_times_out() {
+    // Child never reads stdin and outlives the timeout; a prompt larger
+    // than the pipe buffer makes the write itself block, so this only
+    // returns promptly if the timeout covers the stdin write.
+    let fake = FakeExe::new("stdin-blocker", "sleep 5\n");
+    let fast = OpenCodeProvider::new(fake.path(), Duration::from_millis(100));
+    let started = Instant::now();
+    let err = fast
+        .generate_review(ReviewRequest {
+            model_id: "provider/model".to_owned(),
+            prompt: "x".repeat(1_000_000),
+        })
+        .await
+        .expect_err("stdin-blocked child must time out");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "timeout must cover the stdin write, took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        matches!(err, ProviderError::Timeout { .. }),
+        "expected Timeout, got: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn probe_rejects_split_format_and_json_lines() {
+    let fake = FakeExe::new(
+        "probe-split",
+        "if [ \"$1\" = \"--version\" ]; then echo \"1.99.0-fake\"; exit 0; fi\n\
+         if [ \"$2\" = \"--help\" ]; then echo \"--format something\"; echo \"json is a word elsewhere\"; exit 0; fi\n\
+         echo \"unexpected args: $*\" >&2; exit 9\n",
+    );
+    let probe = provider(&fake).probe().await.expect("probe succeeds");
+    assert!(
+        !probe.supports_json_format,
+        "--format and json on different lines must not count as support"
+    );
 }

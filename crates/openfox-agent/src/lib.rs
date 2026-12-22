@@ -47,7 +47,8 @@ pub use fallback::{
     FallbackPolicy, FallbackProvider, ProviderCandidate, generate_with_fallback, resolve_candidates,
 };
 pub use opencode::{
-    MAX_DIAGNOSTIC_LINE_CHARS, MAX_DIAGNOSTIC_LINES, OpenCodeProbe, OpenCodeProvider,
+    MAX_DIAGNOSTIC_LINE_CHARS, MAX_DIAGNOSTIC_LINES, MAX_STDOUT_BYTES, OpenCodeProbe,
+    OpenCodeProvider,
 };
 pub use pi::{PI_PROVIDER_ID, PiProvider};
 pub use provider::{

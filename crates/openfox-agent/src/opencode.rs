@@ -18,9 +18,19 @@
 //!
 //! Timeout layers: this raw adapter applies its own
 //! [`std::time::Duration`] (constructor-configured, default
-//! [`DEFAULT_TIMEOUT_SECS`](crate::DEFAULT_TIMEOUT_SECS)) around the
-//! subprocess and kills the child on expiry, so direct callers cannot
-//! hang forever. Production callers additionally go through
+//! [`DEFAULT_TIMEOUT_SECS`](crate::DEFAULT_TIMEOUT_SECS)) wrapping
+//! the whole interaction from immediately after spawn — stdin
+//! writing, stdout/stderr draining, and the exit wait all run inside
+//! it — and kills the child on expiry, so direct callers cannot hang
+//! forever. Output collection is bounded while reading: stdout
+//! beyond [`MAX_STDOUT_BYTES`] fails with
+//! [`ProviderError::OutputTooLarge`] (the first error from any
+//! direction cancels the siblings via `try_join!` and drops the
+//! child) instead of accumulating in memory, and stderr is retained
+//! only up to
+//! `MAX_STDERR_RETAINED_BYTES` (excess is drained and discarded, so a
+//! chatty child still cannot block on a full pipe). Production
+//! callers additionally go through
 //! [`ReviewProvider::generate_review_bounded`](crate::ReviewProvider::generate_review_bounded),
 //! which enforces the config timeout, output cap, and secret
 //! sanitization centrally (Todo 9); the adapter itself never reads or
@@ -34,7 +44,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::config::DEFAULT_TIMEOUT_SECS;
@@ -47,6 +57,13 @@ use crate::provider::{
 pub const MAX_DIAGNOSTIC_LINES: usize = 20;
 /// Maximum chars per retained diagnostic line.
 pub const MAX_DIAGNOSTIC_LINE_CHARS: usize = 500;
+/// Hard cap on collected stdout bytes. The NDJSON stream carries the
+/// final text plus event overhead, so this sits well above the
+/// default accepted-response cap (2 MB, enforced by the bounded
+/// wrapper) while still bounding memory for a misbehaving child.
+pub const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+/// Retained stderr cap; bytes beyond it are drained and discarded.
+const MAX_STDERR_RETAINED_BYTES: usize = 1024 * 1024;
 
 /// Result of [`OpenCodeProvider::probe`]: executable identity, the
 /// version string reported by `--version`, and whether `run --help`
@@ -136,9 +153,14 @@ impl OpenCodeProvider {
             String::from_utf8_lossy(&help_out.stdout),
             String::from_utf8_lossy(&help_out.stderr)
         );
+        // Same-line check: the option and its `json` choice must be
+        // advertised together (the probed v1.19.6 help puts both on
+        // the `--format` line). A whole-text substring match would
+        // false-positive when the two tokens appear anywhere.
         let supports_json_format = help_out.status.success()
-            && help_text.contains("--format")
-            && help_text.contains("json");
+            && help_text
+                .lines()
+                .any(|line| line.contains("--format") && line.contains("json"));
         Ok(OpenCodeProbe {
             executable: self.executable.display().to_string(),
             version,
@@ -147,9 +169,13 @@ impl OpenCodeProvider {
     }
 
     /// Spawn the executable with `args` (argv array, no shell),
-    /// optionally feed `stdin_data` then close stdin, collect stdout
-    /// and stderr separately, and kill the child on timeout
-    /// (`kill_on_drop` plus dropping the timed-out future).
+    /// optionally feed `stdin_data` then close stdin, and collect
+    /// stdout/stderr separately. The timeout wraps the whole
+    /// interaction (stdin write, both pipe drains, exit wait);
+    /// drains run concurrently via `try_join!`, so a child filling
+    /// one pipe while ignoring stdin cannot deadlock us, and the
+    /// first error cancels the siblings and drops the child. On
+    /// expiry the future is dropped and `kill_on_drop` ends it.
     async fn run_capture(
         &self,
         args: &[&str],
@@ -167,40 +193,100 @@ impl OpenCodeProvider {
         let mut child = command
             .spawn()
             .map_err(|error| spawn_error(&self.executable, &error))?;
-        match stdin_data {
-            Some(data) => {
-                let mut stdin = child
-                    .stdin
-                    .take()
-                    .ok_or_else(|| ProviderError::Unavailable {
-                        reason: "provider stdin unavailable".to_owned(),
-                    })?;
-                stdin
-                    .write_all(data)
-                    .await
-                    .map_err(|error| ProviderError::Unavailable {
-                        reason: format!("failed to write prompt to provider stdin: {error}"),
-                    })?;
-                stdin
-                    .shutdown()
-                    .await
-                    .map_err(|error| ProviderError::Unavailable {
-                        reason: format!("failed to close provider stdin: {error}"),
-                    })?;
-            }
-            None => {
-                drop(child.stdin.take());
-            }
-        }
-        match tokio::time::timeout(self.timeout, child.wait_with_output()).await {
-            Ok(Ok(output)) => Ok(output),
-            Ok(Err(error)) => Err(ProviderError::Unavailable {
-                reason: format!("failed to collect provider output: {error}"),
-            }),
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ProviderError::Unavailable {
+                reason: "provider stdin unavailable".to_owned(),
+            })?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ProviderError::Unavailable {
+                reason: "provider stdout unavailable".to_owned(),
+            })?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| ProviderError::Unavailable {
+                reason: "provider stderr unavailable".to_owned(),
+            })?;
+        let data = stdin_data.map(<[u8]>::to_vec);
+        let interact = async move {
+            let writer = async move {
+                if let Some(data) = &data {
+                    stdin
+                        .write_all(data)
+                        .await
+                        .map_err(|error| ProviderError::Unavailable {
+                            reason: format!("failed to write prompt to provider stdin: {error}"),
+                        })?;
+                    stdin
+                        .shutdown()
+                        .await
+                        .map_err(|error| ProviderError::Unavailable {
+                            reason: format!("failed to close provider stdin: {error}"),
+                        })?;
+                }
+                Ok::<(), ProviderError>(())
+            };
+            let read_stdout = async move { read_capped(&mut stdout, MAX_STDOUT_BYTES, true).await };
+            let read_stderr =
+                async move { read_capped(&mut stderr, MAX_STDERR_RETAINED_BYTES, false).await };
+            let ((), stdout_bytes, stderr_bytes) =
+                tokio::try_join!(writer, read_stdout, read_stderr)?;
+            let status = child
+                .wait()
+                .await
+                .map_err(|error| ProviderError::Unavailable {
+                    reason: format!("failed to collect provider output: {error}"),
+                })?;
+            Ok::<std::process::Output, ProviderError>(std::process::Output {
+                status,
+                stdout: stdout_bytes,
+                stderr: stderr_bytes,
+            })
+        };
+        match tokio::time::timeout(self.timeout, interact).await {
+            Ok(result) => result,
             Err(_elapsed) => Err(ProviderError::Timeout {
                 timeout: self.timeout,
             }),
         }
+    }
+}
+
+/// Drain `reader` to EOF, retaining at most `cap` bytes. With
+/// `hard` set, exceeding the cap is [`ProviderError::OutputTooLarge`];
+/// otherwise excess bytes are discarded (the pipe keeps draining so
+/// the child never blocks) and the retained prefix is returned.
+async fn read_capped<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    cap: usize,
+    hard: bool,
+) -> Result<Vec<u8>, ProviderError> {
+    let mut retained: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = reader
+            .read(&mut chunk)
+            .await
+            .map_err(|error| ProviderError::Unavailable {
+                reason: format!("failed to read provider output: {error}"),
+            })?;
+        if n == 0 {
+            return Ok(retained);
+        }
+        if retained.len() + n > cap {
+            if hard {
+                return Err(ProviderError::OutputTooLarge {
+                    limit_bytes: cap,
+                    observed_bytes: retained.len() + n,
+                });
+            }
+            continue;
+        }
+        retained.extend_from_slice(&chunk[..n]);
     }
 }
 
@@ -328,7 +414,10 @@ impl ReviewProvider for OpenCodeProvider {
         Ok(ProviderResponse {
             text,
             provider_id: self.id().to_owned(),
-            model_id: Some(request.model_id.clone()),
+            // An empty requested model means OpenCode picked its own
+            // configured default; report None rather than Some("") so
+            // downstream never mistakes it for known metadata.
+            model_id: (!request.model_id.trim().is_empty()).then(|| request.model_id.clone()),
             duration: started.elapsed(),
             token_usage,
             subprocess_exit: output.status.code(),

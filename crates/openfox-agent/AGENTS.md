@@ -13,7 +13,7 @@ Provider trait, config resolution, fallback policy, adapters. Invocation pin tru
 
 ## CONVENTIONS (traps)
 
-- Bounds live in the wrapper, never per-adapter: `generate_review_bounded` enforces per-request timeout and `max_output_bytes` around ANY provider and sanitizes diagnostics/errors.
+- Bounds live in the wrapper, never per-adapter: `generate_review_bounded` enforces per-request timeout and `max_output_bytes` around ANY provider and sanitizes diagnostics/errors. The OpenCode adapter additionally enforces its own hard caps while reading (`MAX_STDOUT_BYTES` 16 MiB -> `OutputTooLarge`; stderr retained 1 MiB, excess drained/discarded) and wraps its timeout around the whole interaction (stdin write + concurrent drains + wait, first error cancels siblings) — see `src/opencode.rs` `run_capture`. The unclaimed claude/pi adapters still use unbounded `wait_with_output`; do not copy that pattern into new adapters.
 - Config precedence: flag > env (`OPENFOX_LLM_*`) > project `.openfox/config.toml` > user config > defaults. Provider and model are explicit with **no default** (D5); fallback is disabled by default with its ordered list inert (D6).
 - Config files are read, never written. Config stores the API-key env var *name*, never key material; keys are read at runtime and held in redacted `SecretString`.
 - Only the OpenCode adapter is claimed for v1, pinned to observed v1.19.6 behavior (`opencode run --format json`, prompt on stdin then closed, NDJSON last-text/step_finish extraction). `claude`/`pi`/`direct` adapters exist but are present-but-unclaimed — do not document or sell them as supported without verification.

@@ -43,7 +43,7 @@ flowchart TD
 ### Model selection
 
 - `--model` is optional. When the operator passes `--model <provider/model>`, the adapter forwards that single value, unchanged, as `--model <provider/model>`.
-- When the operator passes no model, the adapter passes no `--model` flag at all. OpenCode then uses its own configured default model. OpenFox records no invented model name and claims none in its output.
+- When the operator passes no model, the adapter passes no `--model` flag at all. OpenCode then uses its own configured default model. OpenFox records no invented model name and claims none in its output: the response reports no model (`None`), never an empty-string model.
 - OpenFox never splits, rewrites, or suffix-parses a model value. What the operator typed is what OpenCode receives.
 
 ## 📨 Output contract: NDJSON text parts
@@ -68,14 +68,14 @@ Agent-produced text is sanitized before strict IR validation: unknown keys strip
 
 ### Timeout
 
-- Every Mode B agent call runs under a timeout. The timeout covers the whole call: stdin write, process run, and stdout read.
+- Every Mode B agent call runs under a timeout. The timeout covers the whole call: stdin write, process run, and stdout read. The OpenCode adapter wraps the whole interaction in its own timeout (from immediately after spawn) and runs the stdin write and the stdout/stderr drains concurrently inside it, so a child that never reads stdin cannot hang the write outside the timeout. The first error from any direction cancels the others and drops the child.
 - On expiry the adapter kills the child process and reports a timeout error. A killed child writes nothing.
 - The default provider timeout is 600s and the default output cap is 2,000,000 bytes. There is no `--timeout` flag; set `OPENFOX_LLM_TIMEOUT_SECONDS` or the `timeout_seconds` key in `.openfox/config.toml`.
 
 ### Output caps
 
-- Stdout is capped (default cap 2,000,000 bytes). The adapter collects the child's stdout under the timeout; the bounded wrapper then checks the assembled text length, and oversized text fails as a provider error without reaching the validator. Output size alone does not stop the child.
-- Stderr is capped separately and kept only as bounded diagnostics: a limited number of non-empty lines, each length-capped. Raw stderr is never embedded whole in errors, JSON output, or review files.
+- Stdout is capped at two layers. While reading, the OpenCode adapter enforces a hard cap of 16 MiB (`MAX_STDOUT_BYTES`) on collected stdout and fails with an oversized-output provider error, so a misbehaving child cannot grow memory without bound. The bounded wrapper then checks the assembled text length against the configured cap (default 2,000,000 bytes), and oversized text fails as a provider error without reaching the validator.
+- Stderr is capped separately and kept only as bounded diagnostics: the first 20 lines, each capped at 500 chars. The adapter retains at most 1 MiB of stderr and drains-and-discards the rest, so a chatty child cannot block on a full stderr pipe. Raw stderr is never embedded whole in errors, JSON output, or review files.
 - Secret-shaped strings in diagnostics are redacted before display. Diagnostics must never become a side channel for credentials.
 
 ## 🔁 Failure behavior: no silent fallback
@@ -99,11 +99,18 @@ Agent-produced text is sanitized before strict IR validation: unknown keys strip
 
 `openfox doctor` reports, for the pinned contract:
 
-- Whether `opencode`, `pi`, and `claude` exist on `PATH`, with probed version strings (for `opencode`, also whether `--format json` is supported; no pinned-version comparison is made).
+- Whether `opencode`, `pi`, and `claude` exist on `PATH`, with probed version strings (for `opencode`, also whether `--format json` is supported — the `json` choice must appear on the `--format` help line itself, not merely somewhere in the help text; no pinned-version comparison is made).
 - Git availability.
 - Config provider/model validity for the selected project (`--repo`, default current directory).
 
 `doctor` never installs, upgrades, or reconfigures OpenCode. It reports state and exits.
+
+## ⚠️ Known limitations (Mode B)
+
+- **OpenCode version compatibility is established only for the pinned v1.19.6 behavior.** `doctor` reports the detected version and JSON-format support, but no version range is gated and the NDJSON event shape (`type`/`part.text`, `part.tokens`) is assumed, not negotiated. A future OpenCode release that changes the event structure can break extraction (surfacing as `no text event in opencode JSON output`) even if `--format json` still exists. Do not advertise OpenCode v2 support until it is demonstrated.
+- **No context-size preflight.** The adapter honestly reports unknown context/output token limits, and no prompt-size estimate is checked before the call. Git diff acquisition caps git output (50 MiB), but a prompt can still exceed the model's context window; that surfaces as a provider failure, not a preflight error.
+- **Single-pass generation.** Mode B makes one generation call and validates the whole response; there is no automatic repair-prompt loop for recoverable validation failures (see `docs/architecture.md`).
+- **Child termination.** Timeout/drop kills the direct child (`kill_on_drop`); descendants spawned by the agent process are not guaranteed to be terminated.
 
 ## 📥 Installing agent artifacts
 

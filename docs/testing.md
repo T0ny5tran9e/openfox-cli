@@ -25,6 +25,9 @@ The OpenCode adapter in `openfox-agent` is tested against a fake `opencode` exec
 - **Exit codes.** Fake exit `1` yields a provider error and no review content. Non-JSON lines are skipped as noise; an event stream with no text parts yields an invalid-response error.
 - **Timeout.** A sleeping fake trips the adapter timeout. The test asserts the call fails with a timeout error and leaves no running child.
 - **Output cap.** A fake emitting more than the cap fails as oversized. The oversized text never reaches the validator.
+- **Bounded streaming.** A fake spewing more than the adapter's 16 MiB stdout hard cap fails with `OutputTooLarge` at the cap; a fake spewing more than the 1 MiB retained-stderr cap still succeeds, with excess drained and discarded and diagnostics bounded.
+- **Stdin timeout.** A fake that never reads stdin, given a prompt larger than the pipe buffer, times out promptly: the adapter timeout covers the stdin write, not just the wait.
+- **Probe precision and model metadata.** Help text with `--format` and `json` on different lines reports no JSON-format support. An empty requested model yields a response with no model recorded (`None`), not an empty string.
 - **Missing binary.** A `PATH` without `opencode` yields a missing-executable error. The test asserts no fallback tool is invoked, by giving the fake `PATH` a marker script named like a plausible substitute and asserting its marker file is never created.
 - **Mode A artifact.** Install tests assert the shipped `/openfox-partition` command artifact exists and is non-empty (`crates/openfox-cli/tests/install.rs`). No test asserts that the in-session Mode A path spawns no child process; that property follows from Mode A starting no nested process (see `docs/agent-integration.md`).
 
