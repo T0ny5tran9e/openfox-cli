@@ -435,6 +435,92 @@ async fn upsert_paginates_comment_scan_to_find_marker() {
     assert_eq!(gets, 2);
 }
 
+#[tokio::test]
+async fn list_paginates_beyond_ten_pages_to_completion() {
+    let stub = StubServer::start(Arc::new(move |req| {
+        let page: u32 = req
+            .path
+            .rsplit("page=")
+            .next()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(1);
+        if req.method != "GET" || page > 11 {
+            return StubResponse::json(500, r#"{"message":"unexpected"}"#);
+        }
+        if page == 11 {
+            return StubResponse::json(
+                200,
+                r#"[{"id": 11001, "body": "tail-marker", "html_url": "https://github.example/c/11001", "author_association": "NONE", "user": {"login": "human", "type": "User"}}]"#,
+            );
+        }
+        let fillers: Vec<String> = (0..100)
+            .map(|i| {
+                format!(
+                    r#"{{"id": {}, "body": "filler {i}", "html_url": "https://github.example/c/{i}", "author_association": "NONE", "user": {{"login": "human", "type": "User"}}}}"#,
+                    page * 100 + i
+                )
+            })
+            .collect();
+        StubResponse {
+            status: 200,
+            headers: vec![
+                ("content-type".into(), "application/json".into()),
+                (
+                    "link".into(),
+                    format!(
+                        "<http://stub/repos/octo/demo/issues/42/comments?page={}>; rel=\"next\"",
+                        page + 1
+                    ),
+                ),
+            ],
+            body: format!("[{}]", fillers.join(",")),
+        }
+    }));
+    let comments = stub
+        .client()
+        .list_issue_comments("octo", "demo", 42)
+        .await
+        .expect("list follows pagination to completion");
+    assert_eq!(comments.len(), 1001);
+    assert_eq!(comments.last().expect("last comment").body, "tail-marker");
+}
+
+#[tokio::test]
+async fn list_incomplete_scan_errors_instead_of_partial_ok() {
+    let fillers: Vec<String> = (0..100)
+        .map(|i| {
+            format!(
+                r#"{{"id": {}, "body": "filler {i}", "html_url": "https://github.example/c/{i}", "author_association": "NONE", "user": {{"login": "human", "type": "User"}}}}"#,
+                2000 + i
+            )
+        })
+        .collect();
+    let page1 = format!("[{}]", fillers.join(","));
+    let stub = StubServer::start(Arc::new(move |req| {
+        if req.method == "GET" && req.path.ends_with("page=1") {
+            StubResponse {
+                status: 200,
+                headers: vec![
+                    ("content-type".into(), "application/json".into()),
+                    (
+                        "link".into(),
+                        "<http://stub/repos/octo/demo/issues/42/comments?page=2>; rel=\"next\""
+                            .into(),
+                    ),
+                ],
+                body: page1.clone(),
+            }
+        } else {
+            StubResponse::json(500, r#"{"message":"boom"}"#)
+        }
+    }));
+    let result = stub.client().list_issue_comments("octo", "demo", 42).await;
+    assert!(
+        matches!(result, Err(GithubError::Server { .. })),
+        "incomplete scan must error, got: {result:?}",
+    );
+}
+
 // ---------- pull request inline comments ----------
 
 fn inline_comment_request(

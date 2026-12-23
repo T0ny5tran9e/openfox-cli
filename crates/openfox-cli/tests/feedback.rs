@@ -315,6 +315,9 @@ struct SubmitStubState {
     pull_posts: Vec<String>,
     first_pull_post_rate_limited: bool,
     first_pull_post_server_after_record: bool,
+    list_fail_from_page: Option<u32>,
+    post_garbage_body: bool,
+    post_garbage_records: bool,
     next_id: u64,
 }
 
@@ -345,6 +348,9 @@ impl SubmitStub {
             pull_posts: Vec::new(),
             first_pull_post_rate_limited: false,
             first_pull_post_server_after_record: false,
+            list_fail_from_page: None,
+            post_garbage_body: false,
+            post_garbage_records: false,
             next_id: 9000,
         }));
         let thread_state = Arc::clone(&state);
@@ -456,6 +462,47 @@ fn submit_read_request(stream: &mut TcpStream) -> Option<SubmitRecorded> {
     })
 }
 
+fn submit_list_page(
+    request: &SubmitRecorded,
+    comments: &[(u64, String)],
+    fail_from_page: Option<u32>,
+) -> (u16, &'static str, String, String) {
+    let page: u32 = request
+        .path
+        .split('?')
+        .nth(1)
+        .unwrap_or_default()
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("page="))
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(1)
+        .max(1);
+    if fail_from_page.is_some_and(|from| page >= from) {
+        return (
+            500,
+            "application/json",
+            r#"{"message":"boom"}"#.to_owned(),
+            String::new(),
+        );
+    }
+    let start = ((page - 1) * 100) as usize;
+    let end = (start + 100).min(comments.len());
+    let slice: &[(u64, String)] = if start >= comments.len() {
+        &[]
+    } else {
+        &comments[start..end]
+    };
+    let extra = if end < comments.len() {
+        format!(
+            "Link: <http://stub/comments?page={}>; rel=\"next\"\r\n",
+            page + 1
+        )
+    } else {
+        String::new()
+    };
+    (200, "application/json", submit_comments_json(slice), extra)
+}
+
 fn submit_comments_json(comments: &[(u64, String)]) -> String {
     serde_json::json!(
         comments
@@ -523,27 +570,30 @@ fn submit_handle(
         }
         ("GET", "/repos/example/project/issues/42/comments") => {
             let guard = state.lock().expect("state mutex");
-            (
-                200,
-                "application/json",
-                submit_comments_json(&guard.issue_comments),
-                String::new(),
-            )
+            submit_list_page(request, &guard.issue_comments, guard.list_fail_from_page)
         }
         ("GET", "/repos/example/project/pulls/42/comments") => {
             let guard = state.lock().expect("state mutex");
-            (
-                200,
-                "application/json",
-                submit_comments_json(&guard.pull_comments),
-                String::new(),
-            )
+            submit_list_page(request, &guard.pull_comments, guard.list_fail_from_page)
         }
         ("POST", "/repos/example/project/issues/42/comments") => {
             let mut guard = state.lock().expect("state mutex");
             guard.next_id += 1;
             let id = guard.next_id;
             guard.issue_posts.push(request.body.clone());
+            if guard.post_garbage_body {
+                if guard.post_garbage_records {
+                    guard
+                        .issue_comments
+                        .push((id, submit_inner_body(&request.body)));
+                }
+                return (
+                    201,
+                    "application/json",
+                    "not-json{{{".to_owned(),
+                    String::new(),
+                );
+            }
             guard.issue_comments.push((id, submit_inner_body(&request.body)));
             (
                 201,
@@ -562,6 +612,21 @@ fn submit_handle(
                     "application/json",
                     r#"{"message":"rate limited"}"#.to_owned(),
                     "Retry-After: 0\r\n".to_owned(),
+                );
+            }
+            if guard.post_garbage_body {
+                if guard.post_garbage_records {
+                    guard.next_id += 1;
+                    let gid = guard.next_id;
+                    guard
+                        .pull_comments
+                        .push((gid, submit_inner_body(&request.body)));
+                }
+                return (
+                    201,
+                    "application/json",
+                    "not-json{{{".to_owned(),
+                    String::new(),
                 );
             }
             guard.next_id += 1;
@@ -1571,6 +1636,164 @@ fn validate_side_less_inline_warns_but_exits0() {
         "{value}"
     );
     assert_no_panic(&json_output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+fn seed_uncertain_ledger(dir: &Path, id: &str) {
+    fs::write(
+        dir.join("feedback.json.openfox-ledger.json"),
+        serde_json::json!({
+            "entries": {
+                id: {
+                    "id": id,
+                    "status": "uncertain",
+                    "github_id": null,
+                    "html_url": null,
+                    "error": "transport: timed out",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("write seeded ledger");
+}
+
+fn ledger_status(dir: &Path, id: &str) -> String {
+    let raw = fs::read_to_string(dir.join("feedback.json.openfox-ledger.json"))
+        .expect("ledger exists after submit");
+    let value: serde_json::Value = serde_json::from_str(&raw).expect("ledger is JSON");
+    value["entries"][id]["status"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn submit_reconcile_finds_marker_beyond_first_1000_comments() {
+    let dir = temp_dir("submit-marker-past-1000");
+    let home = temp_dir("submit-marker-past-1000-home");
+    let stub = SubmitStub::start();
+    {
+        let mut guard = stub.state.lock().expect("state mutex");
+        for i in 0..1000u64 {
+            guard
+                .pull_comments
+                .push((20_000 + i, format!("filler {i}")));
+        }
+        guard.pull_comments.push((
+            31_001,
+            format!("src/example.rs:2-2: x\n{}", submit_marker("fb1")),
+        ));
+    }
+    let input = write_feedback(&dir, REVIEW_1, HEAD_SHA);
+    seed_uncertain_ledger(&dir, "fb1");
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--json".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&output).trim()).expect("one JSON object");
+    assert_eq!(
+        value["results"][0]["status"], "already_submitted",
+        "{value}"
+    );
+    assert_eq!(stub.post_count(), 0, "marker past page 10 must not repost");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_reconcile_incomplete_scan_stays_uncertain_without_repost() {
+    let dir = temp_dir("submit-incomplete-scan");
+    let home = temp_dir("submit-incomplete-scan-home");
+    let stub = SubmitStub::start();
+    {
+        let mut guard = stub.state.lock().expect("state mutex");
+        for i in 0..100u64 {
+            guard
+                .pull_comments
+                .push((40_000 + i, format!("filler {i}")));
+        }
+        guard.list_fail_from_page = Some(2);
+    }
+    let input = write_feedback(&dir, REVIEW_1, HEAD_SHA);
+    seed_uncertain_ledger(&dir, "fb1");
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--json".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&output).trim()).expect("one JSON object");
+    assert_eq!(value["results"][0]["status"], "uncertain", "{value}");
+    assert_eq!(stub.post_count(), 0, "incomplete scan must never repost");
+    assert_eq!(ledger_status(&dir, "fb1"), "uncertain");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_post_garbage_body_reconciles_to_already_submitted() {
+    let dir = temp_dir("submit-garbage-recorded");
+    let home = temp_dir("submit-garbage-recorded-home");
+    let stub = SubmitStub::start();
+    {
+        let mut guard = stub.state.lock().expect("state mutex");
+        guard.post_garbage_body = true;
+        guard.post_garbage_records = true;
+    }
+    let input = write_feedback(&dir, REVIEW_1, HEAD_SHA);
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--json".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&output).trim()).expect("one JSON object");
+    assert_eq!(
+        value["results"][0]["status"], "already_submitted",
+        "{value}"
+    );
+    assert_eq!(
+        stub.issue_posts().len(),
+        1,
+        "recorded garbage must not repost"
+    );
+    assert_eq!(ledger_status(&dir, "fb1"), "submitted");
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn submit_post_garbage_body_without_record_stays_uncertain_after_retry() {
+    let dir = temp_dir("submit-garbage-unrecorded");
+    let home = temp_dir("submit-garbage-unrecorded-home");
+    let stub = SubmitStub::start();
+    {
+        let mut guard = stub.state.lock().expect("state mutex");
+        guard.post_garbage_body = true;
+        guard.post_garbage_records = false;
+    }
+    let input = write_feedback(&dir, REVIEW_1, HEAD_SHA);
+    let mut args = submit_args(&input, &stub.base_url);
+    args.push("--json".to_owned());
+    let output = run_submit(&args, &dir, &home);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&output).trim()).expect("one JSON object");
+    assert_eq!(value["results"][0]["status"], "uncertain", "{value}");
+    let detail = value["results"][0]["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("ambiguous_parse"), "detail: {detail}");
+    assert_eq!(
+        stub.issue_posts().len(),
+        2,
+        "one initial POST plus one reconciled retry, no more"
+    );
+    assert_eq!(ledger_status(&dir, "fb1"), "uncertain");
+    assert_no_panic(&output);
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&home);
 }

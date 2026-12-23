@@ -1,0 +1,5 @@
+# Disposable auth copy mounted into spike containers — never commit.
+.run-auth.json
+# Run logs (captured JSONL fixtures are committed selectively under fixtures/).
+results/*.log
+results/*.stderr

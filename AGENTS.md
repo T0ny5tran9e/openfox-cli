@@ -29,8 +29,11 @@ Key directories:
 - `integrations/`: shipped agent artifacts copied in by `openfox install` and used by Mode A (`integrations/opencode/commands/`).
 - `fixtures/`: test inputs (`dummy-project`, `fake-agent`, `reviews`).
 - `tests/browser/`: Playwright browser suite (`review.spec.ts`) over the rendered report.
-- `rust/`, `scripts/`, `temp/`: empty or scratch (screenshots/notes) — not source; never wire code or docs to them.
+- `rust/`, `scripts/`: empty — not source; never wire code or docs to them. `temp/`: scratch (screenshots, notes, generated stage/template prototypes) — likewise not source.
+- `openfox-opencode-v2-spike/`: isolated OpenCode v2.4.4 compatibility spike (Docker harness, fixtures, results in its README) — not a workspace member and not shipped; v2 remains unsupported, see [docs/agent-integration.md](docs/agent-integration.md).
 - `.opencode/`: local agent tooling and vendored skills/plugins — not shipped product code. Do not edit vendored copies as if they were project source.
+
+Per-crate `AGENTS.md` files exist for six crates (`openfox-agent`, `openfox-cli`, `openfox-deploy`, `openfox-diff`, `openfox-render`, `openfox-schema`); the other five (`openfox-core`, `openfox-feedback`, `openfox-github`, `openfox-review`, `openfox-store`) intentionally rely on this root contract only.
 
 Architecture and crate boundaries: [docs/architecture.md](docs/architecture.md). Agent invocation pin: [docs/agent-integration.md](docs/agent-integration.md).
 
@@ -133,4 +136,4 @@ Do not modify these without understanding the linked contract first.
 - Do not invent commands, flags, exit codes, or output shapes. Check [docs/cli-reference.md](docs/cli-reference.md) first.
 - Do not duplicate the CLI reference tables in this file or elsewhere. Link instead.
 - Do not make out-of-scope edits. Stay inside the asked change.
-- Do not edit `.opencode/` vendored skills/plugins or scratch dirs (`rust/`, `temp/`) as project source.
+- Do not edit `.opencode/` vendored skills/plugins or scratch dirs (`rust/`, `scripts/`, `temp/`) as project source.

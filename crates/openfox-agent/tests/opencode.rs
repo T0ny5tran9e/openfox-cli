@@ -352,6 +352,59 @@ async fn stdin_blocker_times_out() {
 }
 
 #[tokio::test]
+async fn v2_shape_without_total_yields_text_and_no_usage() {
+    // Captured from real OpenCode v2.4.4 (openfox-opencode-v2-spike):
+    // step_finish tokens carry input/output/reasoning/cache but no
+    // `total`, so the adapter extracts text and reports usage None.
+    let step_start =
+        serde_json::json!({"type": "step_start", "part": {"type": "step-start"}}).to_string();
+    let step_finish = serde_json::json!({
+        "type": "step_finish",
+        "part": {"type": "step-finish", "tokens": {"input": 7071, "output": 11, "reasoning": 78, "cache": {"read": 0, "write": 0}}}
+    })
+    .to_string();
+    let body = format!(
+        "cat >/dev/null\necho '{step_start}'\necho '{}'\necho '{step_finish}'\n",
+        text_event("OPENFOX_V2_TEXT_EVENT_OK")
+    );
+    let fake = FakeExe::new("v2-shape", &body);
+    let response = provider(&fake)
+        .generate_review(request("provider/model"))
+        .await
+        .expect("v2-shaped stream must extract text");
+    assert_eq!(response.text, "OPENFOX_V2_TEXT_EVENT_OK");
+    assert_eq!(response.token_usage, None, "no total field -> no usage");
+}
+
+/// Opt-in live smoke test against a real OpenCode binary. Skipped
+/// (passes trivially) unless both env vars are set, keeping the
+/// default suite hermetic:
+///   OPENFOX_TEST_OPENCODE_BIN=/path/to/opencode (e.g. extracted v2.4.4 from openfox-opencode-v2-spike)
+///   OPENFOX_TEST_OPENCODE_MODEL=provider/model
+#[tokio::test]
+async fn live_opencode_binary_smoke() {
+    let (Ok(bin), Ok(model)) = (
+        std::env::var("OPENFOX_TEST_OPENCODE_BIN"),
+        std::env::var("OPENFOX_TEST_OPENCODE_MODEL"),
+    ) else {
+        return;
+    };
+    let live = OpenCodeProvider::new(bin, Duration::from_secs(120));
+    let response = live
+        .generate_review(ReviewRequest {
+            model_id: model,
+            prompt: "Do not use tools. Return exactly:\n\nOPENFOX_LIVE_SMOKE_OK\n".to_owned(),
+        })
+        .await
+        .expect("live binary must complete unattended within timeout");
+    assert!(
+        response.text.contains("OPENFOX_LIVE_SMOKE_OK"),
+        "live response must contain marker, got: {}",
+        response.text
+    );
+}
+
+#[tokio::test]
 async fn probe_rejects_split_format_and_json_lines() {
     let fake = FakeExe::new(
         "probe-split",

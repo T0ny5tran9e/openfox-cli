@@ -28,6 +28,8 @@ The OpenCode adapter in `openfox-agent` is tested against a fake `opencode` exec
 - **Bounded streaming.** A fake spewing more than the adapter's 16 MiB stdout hard cap fails with `OutputTooLarge` at the cap; a fake spewing more than the 1 MiB retained-stderr cap still succeeds, with excess drained and discarded and diagnostics bounded.
 - **Stdin timeout.** A fake that never reads stdin, given a prompt larger than the pipe buffer, times out promptly: the adapter timeout covers the stdin write, not just the wait.
 - **Probe precision and model metadata.** Help text with `--format` and `json` on different lines reports no JSON-format support. An empty requested model yields a response with no model recorded (`None`), not an empty string.
+- **OpenCode v2 shape (hermetic).** A fake emitting the shape captured from real v2.4.4 (text event plus `step_finish` tokens without `total`) extracts text and reports no token usage. The captured streams live in `openfox-opencode-v2-spike/fixtures/`.
+- **Live binary smoke (opt-in).** `live_opencode_binary_smoke` runs the real adapter against a real binary only when `OPENFOX_TEST_OPENCODE_BIN` and `OPENFOX_TEST_OPENCODE_MODEL` are both set; otherwise it passes trivially. Against extracted v2.4.4 on the host it currently fails (startup timeout / provider-auth 401); under the isolated round-2 invocation (`--standalone`, read-only policy, fresh credential import) smoke prompts pass but a repeated full polar review timed out — see the spike verdict in `docs/agent-integration.md`. Never gate CI on it.
 - **Missing binary.** A `PATH` without `opencode` yields a missing-executable error. The test asserts no fallback tool is invoked, by giving the fake `PATH` a marker script named like a plausible substitute and asserting its marker file is never created.
 - **Mode A artifact.** Install tests assert the shipped `/openfox-partition` command artifact exists and is non-empty (`crates/openfox-cli/tests/install.rs`). No test asserts that the in-session Mode A path spawns no child process; that property follows from Mode A starting no nested process (see `docs/agent-integration.md`).
 
@@ -77,7 +79,7 @@ Renderer output is exercised in headless Chromium, Firefox, and WebKit through t
 
 ## 🔒 Security and hygiene checks
 
-- `cargo audit` and `cargo deny check` bans/licenses/sources pass locally; `deny.toml` is a dependency-license policy (allows Apache-2.0/MIT/ISC/BSD etc.), the project itself is Apache-2.0 only (see ADR-0006 in `docs/decisions.md`).
+- `cargo audit` and `cargo deny check` bans/licenses/sources pass locally; `deny.toml` allows MIT/Apache-2.0 only, with narrow per-crate exceptions (ISC, BSD-3-Clause, MIT-0, Unicode-3.0, etc.) each carrying a stated rationale; the project itself is Apache-2.0 only (see ADR-0006 in `docs/decisions.md`).
 - Test fixtures use planted fake secrets only, fingerprinted as fixtures, never real credentials.
 - The default pipeline requires no hosting token and no GitHub API token; only the opt-in `github`/`deploy` commands and `--host-html` read `GITHUB_TOKEN`/`SURGE_TOKEN` from the environment (ADR-0028, `docs/spec.md` Section 3).
 - GitHub/Surge API code is confined to `openfox-github`/`openfox-deploy` and their `github`/`deploy` CLI wiring; no other crate may call those APIs, and the old `fox-github`/`fox-deploy` names must not reappear (grep guards, checked by hand).

@@ -5,17 +5,20 @@ use serde::Serialize;
 use crate::client::{CommentBody, CommentWire, GithubClient, parse_json, validate_segment};
 use crate::error::{GithubError, redact};
 
-/// Maximum comment-list pages scanned by [`GithubClient::upsert_review_comment`]
-/// at `per_page=100` (1000 comments) before creating a new comment.
-pub const MAX_COMMENT_PAGES: u32 = 10;
+/// Safety bound on comment-list pagination at `per_page=100`. Scans follow
+/// pagination to completion; hitting this bound without exhausting the
+/// list is an error, never a silently truncated partial result (callers
+/// that reconcile by marker scan must treat it as uncertain, not absent).
+pub const MAX_COMMENT_PAGES: u32 = 10_000;
 const COMMENTS_PER_PAGE: u32 = 100;
 
 impl GithubClient {
     /// Post the artifact comment, or update the existing one in place.
     ///
     /// Scans issue comments (`per_page=100`, page by page until the marker
-    /// is found, a short page / absent `next` link ends the scan, capped
-    /// at [`MAX_COMMENT_PAGES`] pages) for a comment carrying
+    /// is found or the list is exhausted; exceeding the
+    /// [`MAX_COMMENT_PAGES`] safety bound errors instead of truncating)
+    /// for a comment carrying
     /// [`crate::REVIEW_MARKER`] authored by a bot or a collaborator. A
     /// marker planted by an unrelated user is ignored, never patched.
     /// Found: `PATCH` it. Not found: `POST` a new comment.
@@ -172,8 +175,11 @@ impl GithubClient {
                 return Ok(Some(found));
             }
             let exhausted = !has_next_link && count < COMMENTS_PER_PAGE as usize;
-            if exhausted || page >= MAX_COMMENT_PAGES {
+            if exhausted {
                 return Ok(None);
+            }
+            if page >= MAX_COMMENT_PAGES {
+                return Err(scan_incomplete_error());
             }
             page += 1;
         }
@@ -218,8 +224,9 @@ pub struct PullRequestCommentRequest {
 
 impl GithubClient {
     /// List PR conversation comments for feedback ingestion: pages of
-    /// 100 in order, following `Link` pagination, capped at
-    /// [`MAX_COMMENT_PAGES`] pages (see [`GithubClient::upsert_review_comment`]).
+    /// 100 in order, following `Link` pagination to completion (see
+    /// [`GithubClient::upsert_review_comment`]); exceeding the
+    /// [`MAX_COMMENT_PAGES`] safety bound is an error, not a partial list.
     pub async fn list_issue_comments(
         &self,
         owner: &str,
@@ -236,8 +243,9 @@ impl GithubClient {
     }
 
     /// List inline PR review comments: pages of 100 in order, following
-    /// `Link` pagination, capped at [`MAX_COMMENT_PAGES`] pages (see
-    /// [`GithubClient::list_issue_comments`]).
+    /// `Link` pagination to completion (see
+    /// [`GithubClient::list_issue_comments`]); exceeding the
+    /// [`MAX_COMMENT_PAGES`] safety bound is an error, not a partial list.
     pub async fn list_pull_request_comments(
         &self,
         owner: &str,
@@ -287,8 +295,11 @@ impl GithubClient {
                 user_type: c.user.and_then(|u| u.user_type),
             }));
             let exhausted = !has_next_link && count < COMMENTS_PER_PAGE as usize;
-            if exhausted || page >= MAX_COMMENT_PAGES {
+            if exhausted {
                 return Ok(out);
+            }
+            if page >= MAX_COMMENT_PAGES {
+                return Err(scan_incomplete_error());
             }
             page += 1;
         }
@@ -304,6 +315,12 @@ pub struct ReviewComment {
     pub html_url: String,
     /// True when a new comment was posted; false when one was updated.
     pub created: bool,
+}
+
+fn scan_incomplete_error() -> GithubError {
+    GithubError::Transport(format!(
+        "comment scan incomplete: exceeded {MAX_COMMENT_PAGES} pages"
+    ))
 }
 
 fn is_own_review_comment(comment: &CommentWire) -> bool {

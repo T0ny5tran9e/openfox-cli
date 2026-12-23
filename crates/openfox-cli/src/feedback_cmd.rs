@@ -596,9 +596,10 @@ struct SubmitCtx<'a> {
     binding: &'a LedgerBinding,
 }
 
-/// Transport/server failure on POST: persist `Uncertain`, then reconcile by
-/// marker scan (found → submitted; absent → caller retries once; scan
-/// failure → stays uncertain).
+/// Transport/server failure or ambiguous POST outcome (unreadable 2xx
+/// body) on POST: persist `Uncertain`, then reconcile by marker scan
+/// (found → submitted; absent → caller retries once; scan failure →
+/// stays uncertain).
 async fn handle_uncertain_post(
     ctx: &SubmitCtx<'_>,
     ledger: &mut SubmissionLedger,
@@ -945,13 +946,23 @@ pub(crate) async fn run_feedback_submit(args: &FeedbackSubmitArgs) -> Result<Cmd
                     .await;
                 }
                 Err(err)
-                    if matches!(err, GithubError::Transport(_) | GithubError::Server { .. }) =>
+                    if matches!(
+                        err,
+                        GithubError::Transport(_)
+                            | GithubError::Server { .. }
+                            | GithubError::Parse(_)
+                    ) =>
                 {
+                    // Parse on a mutative POST is ambiguous: the comment may
+                    // already exist server-side, so it takes the same
+                    // persist-Uncertain-then-reconcile path as transport and
+                    // server failures, never a blind Failed+repost.
                     let detail = match &err {
                         GithubError::Transport(message) => format!("transport: {message}"),
                         GithubError::Server { status, message } => {
                             format!("server {status}: {message}")
                         }
+                        GithubError::Parse(message) => format!("ambiguous_parse: {message}"),
                         _ => format!("failed: {err}"),
                     };
                     match handle_uncertain_post(

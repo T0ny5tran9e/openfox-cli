@@ -1,0 +1,18 @@
+{
+  "provider": {
+    "nvidia": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "NVIDIA (custom qwen)",
+      "options": {
+        "baseURL": "https://integrate.api.nvidia.com/v1",
+        "apiKey": "{env:NVIDIA_API_KEY}"
+      },
+      "models": {
+        "qwen/qwen4-35b-a3b": {
+          "name": "Qwen4 35B A3B (custom)",
+          "limit": { "context": 131072, "output": 8192 }
+        }
+      }
+    }
+  }
+}
