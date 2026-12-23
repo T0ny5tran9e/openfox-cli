@@ -30,7 +30,7 @@ Key directories:
 - `fixtures/`: test inputs (`dummy-project`, `fake-agent`, `reviews`).
 - `tests/browser/`: Playwright browser suite (`review.spec.ts`) over the rendered report.
 - `rust/`, `scripts/`: empty — not source; never wire code or docs to them. `temp/`: scratch (screenshots, notes, generated stage/template prototypes) — likewise not source.
-- `openfox-opencode-v2-spike/`: isolated OpenCode v2.4.4 compatibility spike (Docker harness, fixtures, results in its README) — not a workspace member and not shipped; v2 remains unsupported, see [docs/agent-integration.md](docs/agent-integration.md).
+- `openfox-opencode-v2-spike/`: isolated OpenCode v2 compatibility spike (pinned 2.4.4 Docker harness plus host v2.6.7 check; fixtures/results in its README) — not a workspace member and not shipped; v2 remains unsupported, see [docs/agent-integration.md](docs/agent-integration.md).
 - `.opencode/`: local agent tooling and vendored skills/plugins — not shipped product code. Do not edit vendored copies as if they were project source.
 
 Per-crate `AGENTS.md` files exist for six crates (`openfox-agent`, `openfox-cli`, `openfox-deploy`, `openfox-diff`, `openfox-render`, `openfox-schema`); the other five (`openfox-core`, `openfox-feedback`, `openfox-github`, `openfox-review`, `openfox-store`) intentionally rely on this root contract only.
