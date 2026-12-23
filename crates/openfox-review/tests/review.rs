@@ -1289,3 +1289,245 @@ fn prompt_frames_diff_as_data_and_marks_binary_files() {
         "prompted: {prompted}"
     );
 }
+
+// ---------------------------------------------------------------------
+// Segmented (chunked) generation: prompt-aware fake + large fixture
+// ---------------------------------------------------------------------
+
+const BIG_LINES: usize = 300;
+
+fn big_file_text(tag: &str) -> String {
+    (1..=BIG_LINES)
+        .map(|i| format!("{tag} line {i:04} {}", "x".repeat(64)))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+fn seg_identity(prompt: &str, key: &str) -> String {
+    if let Some(line) = prompt
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}: ")))
+    {
+        return line.trim().to_owned();
+    }
+    prompt
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix(&format!("{key}=")))
+        .unwrap_or_default()
+        .trim_matches(|c| c == ',' || c == '"')
+        .to_owned()
+}
+
+fn seg_minimal_summary() -> Value {
+    json!({
+        "title": "Chunked fixture review",
+        "prologue": {
+            "motivation": null,
+            "root_cause": null,
+            "outcome": "Two large files were added.",
+            "diagram": null,
+            "key_changes": [{"summary": "New files", "description": "big_a.txt and big_b.txt are new."}],
+            "focus_areas": [],
+            "complexity": {"level": "medium", "reasoning": "Two large new files."}
+        },
+        "risk_context": "New files only; no credentials involved."
+    })
+}
+
+fn seg_chunk_review(prompt: &str, file: &str) -> Value {
+    let repo = seg_identity(prompt, "repository");
+    let (owner, name) = repo.split_once('/').unwrap_or(("octo", "demo"));
+    json!({
+        "schema_version": "3",
+        "review_id": seg_identity(prompt, "review_id"),
+        "repository": {"owner": owner, "name": name, "id": 123},
+        "pull_request": {"number": 42, "url": "https://example.invalid/octo/demo/pull/42"},
+        "base_sha": seg_identity(prompt, "base_sha"),
+        "head_sha": seg_identity(prompt, "head_sha"),
+        "generated_at": seg_identity(prompt, "generated_at"),
+        "summary": seg_minimal_summary(),
+        "segments": [{
+            "id": "seg-1", "title": "New file",
+            "summary": "Impact first: this chunk adds one large file of new content.",
+            "file_paths": [file],
+            "hunk_refs": [{"file_path": file, "old_start": 0}],
+            "key_changes": [{"content": "New content", "line_refs": [{"file_path": file, "side": "additions", "start_line": 1, "end_line": 1}]}],
+            "risk": "low", "risk_reasons": ["new file"],
+            "finding_ids": ["finding-1"], "clearance_note": null
+        }],
+        "files": [{"path": file, "status": "added", "additions": BIG_LINES, "deletions": 0}],
+        "findings": [{
+            "id": "finding-1", "severity": "info", "title": "New file added",
+            "body": "A large new file was added in this chunk.",
+            "file_path": file, "start_line": 1, "end_line": 1, "side": "RIGHT",
+            "confidence": 0.5, "evidence": ["chunk prompt listed the file"]
+        }],
+        "quality": {"status": "full", "warnings": []}
+    })
+}
+
+struct SegmentedFakeProvider {
+    prompts: Arc<Mutex<Vec<String>>>,
+    break_consolidation_once: bool,
+}
+
+impl SegmentedFakeProvider {
+    fn new(break_consolidation_once: bool) -> Self {
+        Self {
+            prompts: Arc::new(Mutex::new(Vec::new())),
+            break_consolidation_once,
+        }
+    }
+    fn prompts(&self) -> Vec<String> {
+        self.prompts.lock().expect("prompts lock").clone()
+    }
+}
+
+#[async_trait]
+impl ReviewProvider for SegmentedFakeProvider {
+    fn id(&self) -> &'static str {
+        PROVIDER_ID
+    }
+
+    async fn capabilities(&self) -> Result<ProviderCapabilities, ProviderError> {
+        Ok(ProviderCapabilities {
+            structured_output: true,
+            streaming: false,
+            max_context_tokens: None,
+            max_output_tokens: None,
+        })
+    }
+
+    async fn generate_review(
+        &self,
+        request: ReviewRequest,
+    ) -> Result<ProviderResponse, ProviderError> {
+        let prompt = request.prompt.clone();
+        let seen = {
+            let mut guard = self.prompts.lock().expect("prompts lock");
+            guard.push(prompt.clone());
+            guard.len()
+        };
+        let text = if prompt.contains("SEGMENTED BATCH") {
+            if prompt.contains("big_a.txt") && !prompt.contains("big_b.txt") {
+                seg_chunk_review(&prompt, "big_a.txt").to_string()
+            } else if prompt.contains("big_b.txt") && !prompt.contains("big_a.txt") {
+                seg_chunk_review(&prompt, "big_b.txt").to_string()
+            } else {
+                return Err(ProviderError::InvalidResponse {
+                    reason: "chunk prompt must list exactly one big file".to_owned(),
+                });
+            }
+        } else if prompt.starts_with("REPAIR:") {
+            let repo = seg_identity(&prompt, "repository");
+            let (owner, name) = repo.split_once('/').unwrap_or(("octo", "demo"));
+            let mut both = seg_chunk_review(&prompt, "big_a.txt");
+            let mut other = seg_chunk_review(&prompt, "big_b.txt");
+            other["findings"][0]["id"] = json!("finding-2");
+            other["segments"][0]["id"] = json!("seg-2");
+            other["segments"][0]["finding_ids"] = json!(["finding-2"]);
+            both["segments"] = json!([both["segments"][0].clone(), other["segments"][0].clone()]);
+            both["findings"] = json!([both["findings"][0].clone(), other["findings"][0].clone()]);
+            both["files"] = json!([both["files"][0].clone(), other["files"][0].clone()]);
+            both["repository"] = json!({"owner": owner, "name": name, "id": 123});
+            both.to_string()
+        } else if prompt.contains("consolidating a chunked code review") {
+            if self.break_consolidation_once && seen == 3 {
+                // Missing title: final validation must fail, then repair fixes it.
+                json!({"summary": {"prologue": {"outcome": "x"}}}).to_string()
+            } else {
+                json!({"summary": seg_minimal_summary()}).to_string()
+            }
+        } else {
+            return Err(ProviderError::InvalidResponse {
+                reason: "unexpected segmented-path prompt".to_owned(),
+            });
+        };
+        Ok(ProviderResponse {
+            text,
+            provider_id: self.id().to_owned(),
+            model_id: Some(request.model_id),
+            duration: Duration::ZERO,
+            token_usage: None,
+            subprocess_exit: None,
+            diagnostics: Vec::new(),
+        })
+    }
+}
+
+fn two_big_files_fixture() -> (TestRepo, String, String) {
+    let repo = TestRepo::new("two-big-files");
+    repo.write("keep.txt", b"keep\n");
+    repo.commit_all("base");
+    let base_sha = repo.rev_parse("main");
+    repo.branch("feature/two-big");
+    repo.write("big_a.txt", big_file_text("alpha").as_bytes());
+    repo.write("big_b.txt", big_file_text("beta").as_bytes());
+    repo.commit_all("add big files");
+    let head_sha = repo.rev_parse("HEAD");
+    (repo, base_sha, head_sha)
+}
+
+#[tokio::test]
+async fn segmented_review_chunks_merges_and_consolidates() {
+    let (repo, base_sha, head_sha) = two_big_files_fixture();
+    let provider = SegmentedFakeProvider::new(false);
+    let outcome = run_review(&provider, &input(repo.path(), &base_sha, &head_sha))
+        .await
+        .expect("segmented review validates");
+    assert_eq!(outcome.review.files.len(), 2, "both files inventoried");
+    assert_eq!(outcome.review.segments.len(), 2, "one segment per chunk");
+    assert_eq!(outcome.review.findings.len(), 2, "one finding per chunk");
+    let mut finding_ids: Vec<&str> = outcome
+        .review
+        .findings
+        .iter()
+        .map(|f| f.id.as_str())
+        .collect();
+    finding_ids.sort_unstable();
+    finding_ids.dedup();
+    assert_eq!(
+        finding_ids.len(),
+        2,
+        "finding ids remapped unique: {finding_ids:?}"
+    );
+    let prompts = provider.prompts();
+    assert_eq!(prompts.len(), 3, "2 chunks + 1 consolidation: {prompts:?}");
+    assert!(
+        prompts[0].contains("SEGMENTED BATCH 1 OF 2"),
+        "batch 1 header"
+    );
+    assert!(
+        prompts[1].contains("SEGMENTED BATCH 2 OF 2"),
+        "batch 2 header"
+    );
+    assert!(
+        prompts[2].contains("consolidating a chunked code review"),
+        "consolidation prompt third"
+    );
+    assert!(
+        prompts.iter().all(|p| !p.starts_with("REPAIR:")),
+        "no repair on the happy path"
+    );
+}
+
+#[tokio::test]
+async fn segmented_review_repairs_invalid_consolidation_once() {
+    let (repo, base_sha, head_sha) = two_big_files_fixture();
+    let provider = SegmentedFakeProvider::new(true);
+    let outcome = run_review(&provider, &input(repo.path(), &base_sha, &head_sha))
+        .await
+        .expect("bounded repair must recover a broken consolidation");
+    assert_eq!(outcome.review.segments.len(), 2);
+    let prompts = provider.prompts();
+    assert_eq!(prompts.len(), 4, "2 chunks + consolidation + 1 repair");
+    assert!(
+        prompts[3].starts_with("REPAIR:"),
+        "fourth call is the repair"
+    );
+    assert!(
+        prompts[3].contains("VALIDATION ERROR:"),
+        "repair prompt carries the validator error"
+    );
+}

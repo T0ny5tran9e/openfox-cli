@@ -40,6 +40,8 @@ pub const ENV_MAX_OUTPUT_BYTES: &str = "OPENFOX_LLM_MAX_OUTPUT_BYTES";
 pub const ENV_FALLBACK_ENABLED: &str = "OPENFOX_LLM_FALLBACK_ENABLED";
 /// Environment variable listing fallback providers, comma-separated.
 pub const ENV_FALLBACK_PROVIDERS: &str = "OPENFOX_LLM_FALLBACK_PROVIDERS";
+/// Environment variable opting the OpenCode adapter into `--standalone` (`true`/`false` only).
+pub const ENV_OPENCODE_STANDALONE: &str = "OPENFOX_LLM_OPENCODE_STANDALONE";
 
 /// Safe default timeout, from the spec §9.4 example shape.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 600;
@@ -56,6 +58,11 @@ pub struct LlmConfig {
     pub api_key_env: Option<String>,
     pub timeout: Duration,
     pub max_output_bytes: usize,
+    /// Tri-state OpenCode `--standalone` opt-in: `None` = unset (legacy
+    /// invocation), `Some(true)` = pass `--standalone`, `Some(false)` =
+    /// explicitly legacy. Experimental escape hatch for OpenCode v2 CI;
+    /// not v2 support.
+    pub opencode_standalone: Option<bool>,
     pub fallback: FallbackPolicy,
 }
 
@@ -69,6 +76,7 @@ pub struct FlagValues {
     pub api_key_env: Option<String>,
     pub timeout: Option<Duration>,
     pub max_output_bytes: Option<usize>,
+    pub opencode_standalone: Option<bool>,
     pub fallback_enabled: Option<bool>,
     pub fallback_providers: Option<Vec<String>>,
 }
@@ -260,6 +268,17 @@ fn resolve_parsed(
         },
     };
 
+    let opencode_standalone = match flags.opencode_standalone {
+        Some(value) => Some(value),
+        None => match env(ENV_OPENCODE_STANDALONE) {
+            Some(raw) => Some(parse_bool(&raw, "opencode_standalone")?),
+            None => project
+                .as_ref()
+                .and_then(|f| f.opencode_standalone)
+                .or_else(|| user.as_ref().and_then(|f| f.opencode_standalone)),
+        },
+    };
+
     Ok(LlmConfig {
         provider,
         model,
@@ -267,6 +286,7 @@ fn resolve_parsed(
         api_key_env,
         timeout: Duration::from_secs(timeout_secs),
         max_output_bytes,
+        opencode_standalone,
         fallback: FallbackPolicy {
             enabled: fallback_enabled,
             providers: fallback_providers,

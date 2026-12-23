@@ -35,9 +35,10 @@ pub mod secret;
 pub use claude::{ALLOWED_TOOLS, ClaudeCodeProvider, ClaudeProbe};
 pub use config::{
     ConfigError, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT_SECS, ENV_API_KEY_ENV, ENV_BASE_URL,
-    ENV_FALLBACK_ENABLED, ENV_FALLBACK_PROVIDERS, ENV_MAX_OUTPUT_BYTES, ENV_MODEL, ENV_PROVIDER,
-    ENV_TIMEOUT_SECONDS, FlagValues, LlmConfig, ResolutionInputs, resolve_api_key,
-    resolve_api_key_from_env, resolve_config, resolve_config_from_env,
+    ENV_FALLBACK_ENABLED, ENV_FALLBACK_PROVIDERS, ENV_MAX_OUTPUT_BYTES, ENV_MODEL,
+    ENV_OPENCODE_STANDALONE, ENV_PROVIDER, ENV_TIMEOUT_SECONDS, FlagValues, LlmConfig,
+    ResolutionInputs, resolve_api_key, resolve_api_key_from_env, resolve_config,
+    resolve_config_from_env,
 };
 pub use direct::{
     DEFAULT_BASE_URL, OpenAiCompatibleConfig, OpenAiCompatibleProvider,

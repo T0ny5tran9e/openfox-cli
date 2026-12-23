@@ -173,8 +173,10 @@ pub(crate) async fn run_doctor(repo: &Path) -> Result<CmdOutcome, CliError> {
             });
         }
     };
+    let standalone_opt_in =
+        matches!(&soft, SoftResolve::Ready(c) if c.opencode_standalone == Some(true));
     let tools: [(&str, Probe); 4] = [
-        ("opencode", probe_opencode().await),
+        ("opencode", probe_opencode(standalone_opt_in).await),
         ("pi", probe_version_cmd("pi").await),
         ("claude", probe_claude().await),
         ("git", probe_version_cmd("git").await),

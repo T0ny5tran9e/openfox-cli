@@ -203,3 +203,67 @@ fn unknown_llm_toml_key_fails_closed() {
     assert!(matches!(err, ConfigError::Parse { .. }), "got: {err:?}");
     let _ = fs::remove_dir_all(project.parent().expect("temp dir"));
 }
+
+#[test]
+fn opencode_standalone_tri_state_precedence() {
+    let flags = FlagValues {
+        provider: Some("p".to_owned()),
+        model: Some("m".to_owned()),
+        ..FlagValues::default()
+    };
+
+    // Unset everywhere: tri-state stays None (legacy invocation).
+    let env = env_from(&[]);
+    let config = resolve(flags.clone(), &env, None, None).expect("resolves");
+    assert_eq!(config.opencode_standalone, None, "unset by default");
+
+    // Env true/false are the only accepted spellings.
+    let env_true = env_from(&[(openfox_agent::ENV_OPENCODE_STANDALONE, "true")]);
+    let config = resolve(flags.clone(), &env_true, None, None).expect("resolves");
+    assert_eq!(config.opencode_standalone, Some(true));
+    let env_false = env_from(&[(openfox_agent::ENV_OPENCODE_STANDALONE, "false")]);
+    let config = resolve(flags.clone(), &env_false, None, None).expect("resolves");
+    assert_eq!(config.opencode_standalone, Some(false));
+
+    // Invalid env value fails closed (exit-2 class) without echoing it.
+    let env_bad = env_from(&[(openfox_agent::ENV_OPENCODE_STANDALONE, "yes")]);
+    let err = resolve(flags.clone(), &env_bad, None, None)
+        .expect_err("invalid standalone value must fail");
+    assert!(
+        matches!(
+            err,
+            ConfigError::InvalidValue {
+                field: "opencode_standalone"
+            }
+        ),
+        "got: {err:?}"
+    );
+    assert_eq!(err.exit_code(), 2);
+    assert!(!err.to_string().contains("yes"), "value not echoed: {err}");
+
+    // Explicit flag beats env, including an explicit opt-out.
+    let flag_off = FlagValues {
+        opencode_standalone: Some(false),
+        ..flags.clone()
+    };
+    let config = resolve(flag_off, &env_true, None, None).expect("resolves");
+    assert_eq!(config.opencode_standalone, Some(false), "flag beats env");
+
+    // Project file beats user file; env beats project file.
+    let project = temp_config(
+        "standalone-project",
+        "[llm]\nprovider = \"p\"\nmodel = \"m\"\nopencode_standalone = true\n",
+    );
+    let user = temp_config(
+        "standalone-user",
+        "[llm]\nprovider = \"p\"\nmodel = \"m\"\nopencode_standalone = false\n",
+    );
+    let config = resolve(FlagValues::default(), &env, Some(&project), Some(&user))
+        .expect("resolves from files");
+    assert_eq!(config.opencode_standalone, Some(true), "project beats user");
+    let config =
+        resolve(FlagValues::default(), &env_false, Some(&project), None).expect("resolves");
+    assert_eq!(config.opencode_standalone, Some(false), "env beats project");
+    let _ = fs::remove_dir_all(project.parent().expect("temp dir"));
+    let _ = fs::remove_dir_all(user.parent().expect("temp dir"));
+}

@@ -9,6 +9,7 @@ The `openfox` binary is the standalone Mode B interface defined in `docs/spec.md
 - Project paths resolve against the current directory. A relative `--project` is made absolute before any child process starts, so the agent working directory is never ambiguous. See `docs/agent-integration.md`.
 - No command prompts. A missing required value is an argument error (exit `2`), never a question.
 - Provider timeout and output cap defaults are 600s and 2,000,000 bytes. There is no `--timeout` flag; set `OPENFOX_LLM_TIMEOUT_SECONDS` or the `timeout_seconds` key in `.openfox/config.toml`.
+- OpenCode `--standalone` is opt-in only (experimental OpenCode v2 CI escape hatch, not v2 support): set `OPENFOX_LLM_OPENCODE_STANDALONE=true` (only `true`/`false` accepted) or `opencode_standalone` in `.openfox/config.toml` under `[llm]`. Default off. See [docs/agent-integration.md](agent-integration.md).
 
 ## 🗂 `openfox segments`
 

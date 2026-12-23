@@ -30,6 +30,7 @@ pub(crate) struct FileLlmConfig {
     #[serde(alias = "timeout_secs")]
     pub(crate) timeout_seconds: Option<u64>,
     pub(crate) max_output_bytes: Option<usize>,
+    pub(crate) opencode_standalone: Option<bool>,
     pub(crate) fallback: Option<FileFallbackConfig>,
 }
 

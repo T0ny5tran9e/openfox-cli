@@ -42,18 +42,28 @@ impl Probe {
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(crate) async fn probe_opencode() -> Probe {
+pub(crate) async fn probe_opencode(standalone_opt_in: bool) -> Probe {
     match tokio::time::timeout(PROBE_TIMEOUT, OpenCodeProvider::default().probe()).await {
         Err(_elapsed) => Probe::Unavailable("probe timed out: opencode".to_owned()),
-        Ok(Ok(probe)) => Probe::Present(format!(
-            "{} (--format json: {})",
-            probe.version,
-            if probe.supports_json_format {
-                "supported"
-            } else {
-                "unsupported"
+        Ok(Ok(probe)) => {
+            let state = |ok: bool| if ok { "supported" } else { "unsupported" };
+            let mut detail = format!(
+                "{} (--format json: {}; --standalone: {}",
+                probe.version,
+                state(probe.supports_json_format),
+                state(probe.supports_standalone),
+            );
+            if probe.major_version.is_some_and(|major| major >= 2) {
+                detail.push_str("; profile: unclaimed-v2");
             }
-        )),
+            if standalone_opt_in && !probe.supports_standalone {
+                detail.push_str(
+                    "; warning: opencode_standalone configured but --standalone unsupported",
+                );
+            }
+            detail.push(')');
+            Probe::Present(detail)
+        }
         Ok(Err(err)) => Probe::from_provider_error(&err),
     }
 }
@@ -121,7 +131,7 @@ pub(crate) async fn probe_known(kind: KnownProvider) -> Probe {
         KnownProvider::Direct => {
             Probe::Unavailable("direct provider has no local executable to probe".to_owned())
         }
-        KnownProvider::OpenCode => probe_opencode().await,
+        KnownProvider::OpenCode => probe_opencode(false).await,
         KnownProvider::Pi => probe_version_cmd("pi").await,
         KnownProvider::Claude => probe_claude().await,
     }

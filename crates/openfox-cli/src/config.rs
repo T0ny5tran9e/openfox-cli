@@ -198,9 +198,11 @@ pub(crate) fn build_provider(
                     .map_err(|err| CliError::Provider(err.to_string()))?,
             )
         }
-        KnownProvider::OpenCode => {
-            Box::new(OpenCodeProvider::new("opencode", config.timeout).with_dir(repo.to_path_buf()))
-        }
+        KnownProvider::OpenCode => Box::new(
+            OpenCodeProvider::new("opencode", config.timeout)
+                .with_dir(repo.to_path_buf())
+                .with_standalone(config.opencode_standalone.unwrap_or(false)),
+        ),
         KnownProvider::Pi => {
             if config.model.trim().is_empty() {
                 return Err(CliError::InvalidArgs(

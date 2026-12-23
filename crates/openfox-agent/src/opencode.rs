@@ -66,25 +66,49 @@ pub const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STDERR_RETAINED_BYTES: usize = 1024 * 1024;
 
 /// Result of [`OpenCodeProvider::probe`]: executable identity, the
-/// version string reported by `--version`, and whether `run --help`
-/// advertises the `--format json` mode this adapter relies on.
+/// version string reported by `--version`, whether `run --help`
+/// advertises the `--format json` mode this adapter relies on, the
+/// parsed version major, and whether help advertises `--standalone`
+/// (the documented OpenCode v2 CI private-server mode).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenCodeProbe {
     pub executable: String,
     pub version: String,
     pub supports_json_format: bool,
+    pub supports_standalone: bool,
+    pub major_version: Option<u64>,
+}
+
+/// Parse the leading major version from a `--version` first line
+/// (`"1.19.6"`, `"opencode v2.6.7"`, `"1.99.0-fake"` -> `Some(1)` /
+/// `Some(2)`; no recognisable version token -> `None`).
+fn parse_major_version(version_line: &str) -> Option<u64> {
+    version_line.split_whitespace().find_map(|token| {
+        token
+            .trim_start_matches('v')
+            .split('.')
+            .next()?
+            .parse::<u64>()
+            .ok()
+    })
 }
 
 /// `ReviewProvider` backed by the `opencode` CLI subprocess.
 ///
 /// An explicit model is passed as one `--model <value>` argv pair;
 /// an empty model omits the flag so OpenCode uses its configured
-/// model. `dir`, when set, is the child working directory.
+/// model. `dir`, when set, is the child working directory. When the
+/// standalone opt-in is set, `--standalone` follows `run` (private
+/// server; the documented OpenCode v2 CI mode so run-scoped env
+/// secrets reach the server). Default off: v1.19.6 has no such flag,
+/// and auto-detection is deferred pending the spike reliability
+/// gate. `--auto` is never passed.
 #[derive(Debug, Clone)]
 pub struct OpenCodeProvider {
     executable: PathBuf,
     timeout: Duration,
     dir: Option<PathBuf>,
+    standalone: bool,
 }
 
 impl Default for OpenCodeProvider {
@@ -93,6 +117,7 @@ impl Default for OpenCodeProvider {
             executable: PathBuf::from("opencode"),
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
             dir: None,
+            standalone: false,
         }
     }
 }
@@ -105,7 +130,15 @@ impl OpenCodeProvider {
             executable: executable.into(),
             timeout,
             dir: None,
+            standalone: false,
         }
+    }
+
+    /// Opt in (or out) of `--standalone` (see struct docs).
+    #[must_use]
+    pub fn with_standalone(mut self, enabled: bool) -> Self {
+        self.standalone = enabled;
+        self
     }
 
     #[must_use]
@@ -161,10 +194,15 @@ impl OpenCodeProvider {
             && help_text
                 .lines()
                 .any(|line| line.contains("--format") && line.contains("json"));
+        let supports_standalone = help_out.status.success()
+            && help_text.lines().any(|line| line.contains("--standalone"));
+        let major_version = parse_major_version(&version);
         Ok(OpenCodeProbe {
             executable: self.executable.display().to_string(),
             version,
             supports_json_format,
+            supports_standalone,
+            major_version,
         })
     }
 
@@ -336,6 +374,12 @@ fn extract_json_events(stdout: &str) -> (Option<String>, Option<TokenUsage>) {
                 }
             }
             Some("step_finish") => {
+                // Usage is reported only when the stream reports
+                // `total` itself. Providers disagree on whether
+                // `output` includes reasoning and whether `input`
+                // includes cache tokens, so deriving a total by
+                // summing fields would fabricate a number; absent
+                // `total` (OpenCode v2) honestly yields no usage.
                 if let Some(tokens) = part.get("tokens") {
                     let field = |name: &str| tokens.get(name).and_then(Value::as_u64);
                     if let (Some(input), Some(output), Some(total)) =
@@ -378,7 +422,12 @@ impl ReviewProvider for OpenCodeProvider {
         request: ReviewRequest,
     ) -> Result<ProviderResponse, ProviderError> {
         let started = Instant::now();
-        let mut argv: Vec<&str> = vec!["run", "--format", "json"];
+        let mut argv: Vec<&str> = vec!["run"];
+        if self.standalone {
+            argv.push("--standalone");
+        }
+        argv.push("--format");
+        argv.push("json");
         if !request.model_id.trim().is_empty() {
             argv.push("--model");
             argv.push(request.model_id.as_str());

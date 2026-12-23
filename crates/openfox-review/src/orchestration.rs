@@ -15,15 +15,19 @@
 use std::path::PathBuf;
 
 use openfox_agent::{BoundedExecution, ProviderResponse, ReviewProvider, ReviewRequest};
-use openfox_diff::DiffSnapshot;
+use openfox_diff::{ChangedFile, DiffSnapshot, format_prep_snapshot};
 use openfox_schema::{
-    Feedback, FileEntry, Prologue, PullRequest, QualityReport, Repository, Review, Summary,
+    Feedback, FileEntry, Finding, Prologue, PullRequest, QualityReport, Repository, Review,
+    RiskLevel, Segment, Summary,
 };
 use serde_json::{Map, Value};
 
 use crate::error::ReviewError;
 use crate::normalize::{ExpectedIdentity, validate_against_snapshot};
-use crate::prompt::{PromptContext, build_prompt};
+use crate::prompt::{
+    PromptContext, build_chunk_prompt, build_consolidation_prompt, build_prompt,
+    build_repair_prompt,
+};
 use crate::state::ReviewerState;
 
 /// Title of the deterministic empty-diff review.
@@ -33,6 +37,15 @@ pub const EMPTY_REVIEW_PROLOGUE: &str =
     "No changes were found between the base and head revisions.";
 /// Risk context of the deterministic empty-diff review.
 pub const EMPTY_REVIEW_RISK_CONTEXT: &str = "No changes were found between the base and head revisions, so there is no change risk to assess.";
+/// Formatted-diff size above which generation switches to the
+/// segmented path: one bounded call per deterministic file chunk,
+/// then consolidation, existing validation, and bounded repair.
+/// Small diffs keep the proven single-shot path byte-identical.
+pub const SEGMENTED_DIFF_BYTES_THRESHOLD: usize = 32 * 1024;
+/// Per-chunk formatted-diff byte budget in segmented mode.
+const CHUNK_DIFF_BYTES_BUDGET: usize = 24 * 1024;
+/// Hard cap on whole-review repair rounds in segmented mode.
+const MAX_REPAIR_ATTEMPTS: usize = 2;
 
 /// Everything `run_review` needs besides the provider itself.
 ///
@@ -474,7 +487,246 @@ fn sanitize_model_review_json(text: &str) -> String {
     serde_json::to_string(&value).unwrap_or_else(|_| text.to_owned())
 }
 
+fn sub_snapshot(snapshot: &DiffSnapshot, files: Vec<ChangedFile>) -> DiffSnapshot {
+    DiffSnapshot {
+        base_sha: snapshot.base_sha.clone(),
+        head_sha: snapshot.head_sha.clone(),
+        files,
+    }
+}
+
+fn file_diff_bytes(snapshot: &DiffSnapshot, file: &ChangedFile) -> usize {
+    format_prep_snapshot(&sub_snapshot(snapshot, vec![file.clone()])).len()
+}
+
+/// Deterministically chunk the non-ignored files by formatted-diff
+/// bytes, preserving snapshot order. A single oversized file forms
+/// its own chunk. Ignored files never enter a chunk (inventory-only).
+fn chunk_snapshots(snapshot: &DiffSnapshot) -> Vec<DiffSnapshot> {
+    let mut chunks: Vec<DiffSnapshot> = Vec::new();
+    let mut current: Vec<ChangedFile> = Vec::new();
+    let mut current_bytes = 0usize;
+    for file in snapshot.files.iter().filter(|f| !f.ignored) {
+        let bytes = file_diff_bytes(snapshot, file);
+        if !current.is_empty() && current_bytes + bytes > CHUNK_DIFF_BYTES_BUDGET {
+            chunks.push(sub_snapshot(snapshot, std::mem::take(&mut current)));
+            current_bytes = 0;
+        }
+        current_bytes += bytes;
+        current.push(file.clone());
+    }
+    if !current.is_empty() {
+        chunks.push(sub_snapshot(snapshot, current));
+    }
+    chunks
+}
+
+fn use_segmented(snapshot: &DiffSnapshot) -> bool {
+    format_prep_snapshot(snapshot).len() > SEGMENTED_DIFF_BYTES_THRESHOLD
+}
+
+/// Segmented generation: bounded per-chunk calls (each chunk's
+/// segments/findings are merged with chunk-scoped ID remapping), one
+/// consolidation call for the summary, deterministic file inventory,
+/// then the same sanitize/parse/validate finalize as single-shot
+/// with at most [`MAX_REPAIR_ATTEMPTS`] repair rounds on failure.
+async fn run_segmented_review<P: ReviewProvider + ?Sized>(
+    provider: &P,
+    input: &OrchestrationInput,
+    snapshot: &DiffSnapshot,
+    context: &PromptContext<'_>,
+    review_id: &str,
+    mut state: ReviewerState,
+) -> Result<ReviewOutcome, ReviewError> {
+    let chunks = chunk_snapshots(snapshot);
+    let total = chunks.len();
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut findings: Vec<Finding> = Vec::new();
+
+    for (index, chunk) in chunks.iter().enumerate() {
+        let batch = index + 1;
+        let prompt = build_chunk_prompt(chunk, context, batch, total);
+        let response = provider
+            .generate_review_bounded(
+                ReviewRequest {
+                    model_id: input.model_id.clone(),
+                    prompt,
+                },
+                &input.bounds,
+            )
+            .await?;
+        let sanitized = sanitize_model_review_json(&response.text);
+        let mut chunk_review = Review::parse(&sanitized)
+            .map_err(|error| ReviewError::schema_class(error.to_string()))?;
+        let mut id_map: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for finding in &mut chunk_review.findings {
+            let renamed = format!("{}-b{batch}", finding.id);
+            id_map.insert(finding.id.clone(), renamed.clone());
+            finding.id = renamed;
+        }
+        for segment in &mut chunk_review.segments {
+            segment.id = format!("{}-b{batch}", segment.id);
+            segment.finding_ids = segment
+                .finding_ids
+                .iter()
+                .map(|id| id_map.get(id).cloned().unwrap_or_else(|| id.clone()))
+                .collect();
+        }
+        segments.extend(chunk_review.segments);
+        findings.extend(chunk_review.findings);
+    }
+
+    // Ignored files are inventory-only: any the model never placed
+    // get one deterministic support segment (chunk prompts never
+    // see ignored files, so this is the normal path for them).
+    let covered: std::collections::HashSet<String> = segments
+        .iter()
+        .flat_map(|s| s.file_paths.iter().cloned())
+        .collect();
+    let ignored_paths: Vec<String> = snapshot
+        .files
+        .iter()
+        .filter(|f| f.ignored && !covered.contains(&f.path))
+        .map(|f| f.path.clone())
+        .collect();
+    if !ignored_paths.is_empty() {
+        segments.push(Segment {
+            id: "other-support".to_owned(),
+            title: "Other / support".to_owned(),
+            summary: "Inventory-only files excluded from content review by ignore rules."
+                .to_owned(),
+            file_paths: ignored_paths,
+            hunk_refs: Vec::new(),
+            key_changes: Vec::new(),
+            risk: Some(RiskLevel::Low),
+            risk_reasons: vec!["Ignored files are not content-reviewed.".to_owned()],
+            finding_ids: Vec::new(),
+            clearance_note: Some(
+                "Ignored files are inventory-only; no content findings were made for them."
+                    .to_owned(),
+            ),
+        });
+    }
+
+    let consolidation_prompt =
+        build_consolidation_prompt(&segments, &findings, input.feedback.as_ref());
+    let response = provider
+        .generate_review_bounded(
+            ReviewRequest {
+                model_id: input.model_id.clone(),
+                prompt: consolidation_prompt,
+            },
+            &input.bounds,
+        )
+        .await?;
+    let summary_value: Value = serde_json::from_str(&sanitize_model_review_json(&response.text))
+        .map_err(|error| {
+            ReviewError::schema_class(format!("consolidation response is not JSON: {error}"))
+        })?;
+    let summary = summary_value
+        .get("summary")
+        .cloned()
+        .or_else(|| summary_value.get("prologue").map(|_| summary_value.clone()))
+        .filter(|v| v.is_object())
+        .ok_or_else(|| {
+            ReviewError::schema_class("consolidation response missing summary object".to_owned())
+        })?;
+    let mut last_response = Some(response);
+
+    let files_json: Vec<Value> = snapshot
+        .files
+        .iter()
+        .map(|f| {
+            serde_json::json!({
+                "path": f.path,
+                "status": f.status.as_str(),
+                "additions": f.additions,
+                "deletions": f.deletions,
+            })
+        })
+        .collect();
+    let mut candidate = serde_json::json!({
+        "schema_version": "2",
+        "review_id": review_id,
+        "repository": {
+            "owner": input.repository_owner,
+            "name": input.repository_name,
+            "id": input.repository_id,
+        },
+        "pull_request": {
+            "number": input.pull_request_number,
+            "url": input.pull_request_url,
+        },
+        "base_sha": snapshot.base_sha,
+        "head_sha": snapshot.head_sha,
+        "generated_at": input.generated_at,
+        "summary": summary,
+        "segments": serde_json::to_value(&segments).unwrap_or(Value::Array(Vec::new())),
+        "files": files_json,
+        "findings": serde_json::to_value(&findings).unwrap_or(Value::Array(Vec::new())),
+        "quality": {"status": "full", "warnings": []},
+    });
+
+    let expected = ExpectedIdentity {
+        review_id,
+        generated_at: &input.generated_at,
+        repository_owner: &input.repository_owner,
+        repository_name: &input.repository_name,
+        repository_id: input.repository_id,
+        pull_request_number: input.pull_request_number,
+        pull_request_url: &input.pull_request_url,
+    };
+    let mut attempt = 0usize;
+    loop {
+        let sanitized = sanitize_model_review_json(&candidate.to_string());
+        let result = Review::parse(&sanitized)
+            .map_err(|error| ReviewError::schema_class(error.to_string()))
+            .and_then(|mut review| {
+                validate_against_snapshot(&mut review, snapshot, &expected).map(|()| review)
+            });
+        match result {
+            Ok(review) => {
+                state.mark_complete(&input.generated_at);
+                return Ok(ReviewOutcome {
+                    review,
+                    state,
+                    snapshot: snapshot.clone(),
+                    provider_response: last_response,
+                });
+            }
+            Err(error) => {
+                if attempt >= MAX_REPAIR_ATTEMPTS {
+                    state.mark_failed(&input.generated_at);
+                    return Err(error);
+                }
+                attempt += 1;
+                let prompt = build_repair_prompt(context, &candidate, &error.to_string());
+                let response = provider
+                    .generate_review_bounded(
+                        ReviewRequest {
+                            model_id: input.model_id.clone(),
+                            prompt,
+                        },
+                        &input.bounds,
+                    )
+                    .await?;
+                candidate = serde_json::from_str(&sanitize_model_review_json(&response.text))
+                    .map_err(|parse_error| {
+                        ReviewError::schema_class(format!(
+                            "repair response is not JSON: {parse_error}"
+                        ))
+                    })?;
+                last_response = Some(response);
+            }
+        }
+    }
+}
+
 /// Run the full review pipeline for `input` against `provider`.
+///
+/// Large diffs (formatted diff over [`SEGMENTED_DIFF_BYTES_THRESHOLD`])
+/// use segmented generation; smaller diffs keep the single-shot path.
 ///
 /// # Errors
 /// - [`ReviewError::Diff`] when the diff cannot be acquired (exit 5).
@@ -537,6 +789,10 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
         pull_request_number: input.pull_request_number,
         pull_request_url: &input.pull_request_url,
     };
+    if use_segmented(&snapshot) {
+        return run_segmented_review(provider, input, &snapshot, &context, &review_id, state).await;
+    }
+
     let prompt = build_prompt(&snapshot, &context, input.feedback.as_ref());
     let request = ReviewRequest {
         model_id: input.model_id.clone(),

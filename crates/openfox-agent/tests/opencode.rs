@@ -125,6 +125,8 @@ async fn probe_detects_version_and_json_support() {
     let probe = provider(&fake).probe().await.expect("probe succeeds");
     assert_eq!(probe.version, "1.99.0-fake");
     assert!(probe.supports_json_format);
+    assert_eq!(probe.major_version, Some(1));
+    assert!(!probe.supports_standalone, "v1 help has no --standalone");
 
     let err = missing_provider()
         .probe()
@@ -389,7 +391,10 @@ async fn live_opencode_binary_smoke() {
     ) else {
         return;
     };
-    let live = OpenCodeProvider::new(bin, Duration::from_secs(120));
+    let mut live = OpenCodeProvider::new(bin, Duration::from_secs(120));
+    if std::env::var("OPENFOX_TEST_OPENCODE_STANDALONE").as_deref() == Ok("true") {
+        live = live.with_standalone(true);
+    }
     let response = live
         .generate_review(ReviewRequest {
             model_id: model,
@@ -417,4 +422,70 @@ async fn probe_rejects_split_format_and_json_lines() {
         !probe.supports_json_format,
         "--format and json on different lines must not count as support"
     );
+}
+
+#[tokio::test]
+async fn standalone_opt_in_puts_flag_immediately_after_run() {
+    let fake = FakeExe::new("standalone-on", "true\n");
+    let marker = fake.dir.join("argv");
+    let body = format!(
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" > {}\necho '{}'\n",
+        marker.display(),
+        text_event("review text")
+    );
+    fs::write(fake.path(), body).expect("rewrite fake with marker path");
+    let response = OpenCodeProvider::new(fake.path(), Duration::from_secs(5))
+        .with_standalone(true)
+        .generate_review(request("provider/model"))
+        .await
+        .expect("standalone fake output");
+    assert_eq!(response.text, "review text");
+    let recorded = fs::read_to_string(&marker).expect("fake must have run");
+    let argv: Vec<&str> = recorded.lines().collect();
+    assert_eq!(
+        argv,
+        vec![
+            "run",
+            "--standalone",
+            "--format",
+            "json",
+            "--model",
+            "provider/model"
+        ],
+        "pinned spike/CI argv order"
+    );
+}
+
+#[tokio::test]
+async fn standalone_rejected_by_v1_style_fake_is_nonzero_exit() {
+    let body = format!(
+        "cat >/dev/null\n\
+         case \"$*\" in *--standalone*) echo \"unknown flag\" >&2; exit 1;; esac\n\
+         echo '{}'\n",
+        text_event("review text")
+    );
+    let fake = FakeExe::new("standalone-rejected", &body);
+    let err = OpenCodeProvider::new(fake.path(), Duration::from_secs(5))
+        .with_standalone(true)
+        .generate_review(request("provider/model"))
+        .await
+        .expect_err("v1-style binary must reject --standalone visibly");
+    assert!(
+        matches!(err, ProviderError::NonZeroExit { status: 1 }),
+        "expected NonZeroExit, got: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn probe_reports_v2_major_and_standalone_support() {
+    let fake = FakeExe::new(
+        "probe-v2",
+        "if [ \"$1\" = \"--version\" ]; then echo \"opencode v2.4.4\"; exit 0; fi\n\
+         if [ \"$2\" = \"--help\" ]; then echo \"--format format: default (formatted) or json (raw JSON events)\"; echo \"--standalone Run with a private server instead of the background service\"; exit 0; fi\n\
+         echo \"unexpected args: $*\" >&2; exit 9\n",
+    );
+    let probe = provider(&fake).probe().await.expect("probe succeeds");
+    assert_eq!(probe.major_version, Some(2));
+    assert!(probe.supports_json_format);
+    assert!(probe.supports_standalone);
 }
