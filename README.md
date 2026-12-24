@@ -100,6 +100,31 @@ openfox feedback submit --repo owner/repository .openfox/feedback.json
 
 `openfox deploy publish|teardown|reconcile` publishes the rendered review to Surge under a registry-tracked domain and upserts the PR comment.
 
+To use a `.surge.sh` base (for example `openfox.surge.sh` only if you own it), claim the base first, then mint a wildcard token for it:
+
+1. Pick a base `{wildcard}.surge.sh` you can own; it becomes `OPENFOX_SURGE_BASE_DOMAIN` (bare, no `*.`).
+2. Run `surge login` as the account or org that will own it.
+3. Claim the base itself by publishing a small directory to it:
+
+```bash
+mkdir -p claim-dir && printf '<h1>ok</h1>\n' > claim-dir/index.html
+surge ./claim-dir {wildcard}.surge.sh
+```
+
+Publishing only a subdomain under it (e.g. `foo.{wildcard}.surge.sh`) does **not** unlock the wildcard — the base itself must be published and live under the same logged-in account.
+
+4. Only then mint the wildcard token and copy the token shown once:
+
+```bash
+surge tokens add --domain '*.{wildcard}.surge.sh' -m 'openfox ci'
+export OPENFOX_SURGE_BASE_DOMAIN={wildcard}.surge.sh
+export SURGE_TOKEN=<token scoped to *.{wildcard}.surge.sh>
+```
+
+5. Verify with `surge {wildcard}.surge.sh status` (live and owned by you) and `surge whoami` / `surge tokens list` (shows the scoped token).
+
+Troubleshooting: `Error - token scope must be limited to domains this account can publish` means the base was not yet claimed by this account — do step 3 and retry. If publishing the base itself says you lack permission, the name is taken; pick a different `{wildcard}`.
+
 ```bash
 export OPENFOX_SURGE_BASE_DOMAIN=previews.example.com
 export SURGE_TOKEN=<token scoped to *.previews.example.com>
