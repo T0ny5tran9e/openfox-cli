@@ -437,6 +437,64 @@ The older hosted Cycle 1 register (D1 through D15) is superseded for v1 wherever
   - `segment --id` still filters after full generation (per-segment API remains future work); repair is bounded and only in segmented mode for now.
   - Evidence: `crates/openfox-review/tests/review.rs` segmented tests (merge/consolidate/repair, mutation-checked gate) and the live polar runs above; spike record in `openfox-opencode-v2-spike/README.md`.
 
+## 🦊 ADR-0032: CI identity stamped from forge API responses only
+
+- **Status:** Accepted (extends ADR-0003: the local zeroed defaults are unchanged for local runs; the ADR-0028 "identity only from API responses" rule now also covers the CI review path)
+- **Context:** ADR-0003 zeroes `repository` and `pull_request` on every locally generated review and forbids filling them from tokens, environment variables, or network calls. The CI expansion adds operator-installed review workflows that must post summaries, inline findings, and stale checks against a real repository and pull request, so the pipeline needs a CI identity path that does not weaken the local rule.
+- **Decision:** In CI runs the pipeline stamps remote repository identity, pull request number, and base/head SHAs **only from forge API responses** (resolved through the opt-in forge/GitHub client). The agent never supplies identity, and no identity value is derived from prompt text, comment text, or any other untrusted input. Local runs are unchanged: ADR-0003's zeroed local defaults remain the identity of every locally generated review, local validation still accepts them, and nothing in the local pipeline reads identity from tokens, environment variables, or network calls. Existing mismatch handling stands (schema-class exit `4`; stale identity exit `8`).
+- **Consequences:**
+  - Local fixtures, feedback stale checks, and `deploy publish`'s local-default behavior are untouched; only the explicit CI/forge path carries real identity.
+  - Identity remains pipeline-stamped data: a model response, a comment, or a diff can never choose repository or pull request identity.
+  - A forged or stale identity fails closed under the existing exit rules rather than being corrected heuristically.
+
+## 📄 ADR-0033: Committed `.openfox/config.toml` via an inverted `.gitignore` rule
+
+- **Status:** Accepted (amends the wholesale `.openfox/` ignore treatment; `[llm]`/`[llm.fallback]` key semantics and the default provider/model rules are unchanged)
+- **Context:** `.openfox/` is ignored as a whole, so a CI checkout contains no project configuration and CI behavior diverges from local behavior. Behavior that must be identical locally and in CI needs one committed, code-reviewed config file while every other byte of local OpenFox state stays out of the repository.
+- **Decision:** Invert the ignore rule to `.openfox/*` with `!.openfox/config.toml` — exactly `.openfox/config.toml` becomes committable and all other local state stays ignored; the inverted pair is the entire rule. Configuration precedence is **flag > environment > committed project config > user config**. The committed file is ordinary reviewed input: unknown keys fail closed (exit `2` naming the key), and changing it is a normal change subject to code review.
+- **Consequences:**
+  - CI and local runs read the same committed configuration, so operator intent is visible in review and CI no longer runs configless.
+  - All other `.openfox/` content remains local-only, so deleting `.openfox/` still deletes only local state (ADR-0014 unaffected) and no store, cache, or override can be committed by accident.
+  - The committed key set and its defaults are specified with the config change itself; this ADR settles only the file's committability and the precedence order, so config code and ADR cannot drift apart.
+
+## 🦊 ADR-0034: `direct` claimed for CI, the `--gate` contract, ADR-0029 amendment, frozen GitLab wire contract
+
+- **Status:** Accepted (claims the previously unclaimed `direct` adapter under the `docs/agent-integration.md` "same trait, later" rule; records an amendment-by-addition to ADR-0029 — the ADR-0029 body above is not edited; exit codes `0`–`9` are unchanged)
+- **Context:** CI cannot rely on an interactive OpenCode subprocess: the OpenCode v1.19.6 pin stays the local Mode B contract and OpenCode v2 remains unclaimed (ADR-0030), while CI runners need a provider that authenticates from the environment only and fails closed on spend. CI also needs a merge-time signal that a human or workflow can act on, and ADR-0029 deliberately ships only the gate-only `ci.yml` for this repository while operators install review workflows in their own repositories. The GitLab adapter needs a frozen wire contract before any adapter code is written.
+- **Decision:**
+  1. **Provider claim.** The `direct` adapter is claimed as the CI provider: environment-only API key (never argv, never logged), structured output mirroring the Review IR, and a fail-closed cost cap with no fallback on auth errors, per the pinned contract in `docs/agent-integration.md`. OpenCode v1.19.6 stays the claimed local Mode B contract; OpenCode v2 remains unclaimed (ADR-0030); `claude-code` and `pi` remain unclaimed.
+  2. **`--gate`.** `--gate` is a severity threshold, not an exit code. When any emitted finding meets the configured gate threshold, the run (a) writes its outputs first, (b) appends an annotation to the job summary (`$GITHUB_STEP_SUMMARY`), (c) sets `openfox_gate=failed` in `$GITHUB_OUTPUT`, and (d) exits `1`. The gate is evaluated over emitted findings even on degraded runs: exit `1` wins when the threshold is met, a degraded run below the threshold still exits `6` as today, and the gate never converts a run into a pass.
+  3. **Not a Checks-API conclusion.** The gate writes no check-run conclusion: check runs require a GitHub App, so a Checks-API conclusion is explicitly out of scope here and deferred as a future additive opt-in requiring app tokens, recorded by addition when implemented.
+  4. **Exit codes unchanged.** The exit-code contract `0`–`9` is unchanged, and exit `6` (degraded quality, outputs written) never means approval.
+  5. **ADR-0029 amendment (appended by addition; the ADR-0029 text above is not edited).** The operator-installed review workflow is distinct from this repository's gate-only `ci.yml`. This repository ships no executable workflow under `.github/workflows/` other than `ci.yml`; the example pipelines live in `openfox-action/examples/`.
+  6. **GitLab wire contract (frozen from docs.gitlab.com/api/draft_notes).**
+
+| Operation | Endpoint (frozen) | Parameters (frozen) |
+|---|---|---|
+| Draft creation | `POST /projects/:id/merge_requests/:iid/draft_notes` | One pending draft per call: `note` body, plus `position` (`base_sha`, `head_sha`, `start_sha`, `new_path`, `old_path`, `position_type: "text"`, `new_line` or `old_line`, `line_range`) for inline findings. No `action` parameter. |
+| Batch publish | `POST /projects/:id/merge_requests/:iid/draft_notes/bulk_publish` | Optional `ids`, optional `note`. No `action` parameter — the `draft_notes/bulk` + `action` shape does not exist and must never be used. |
+
+  7. **GitLab suggestion rendering (frozen).** Remediation suggestions render as plain fenced-diff blocks in v1. OpenFox never emits GitLab's native suggestion block syntax in v1.
+- **Consequences:**
+  - CI operators get the gate signal from three surfaces — job summary, `openfox_gate` step output, and exit code — with no GitHub App, no new exit codes, and no change to any existing script that branches on `0`–`9`.
+  - A Checks-API conclusion stays an explicitly deferred, additive opt-in; adding it requires app tokens and a recorded decision, never a silent behavior change.
+  - The GitLab adapter and its loopback tests must assert the exact frozen paths and parameters; any deviation is a contract break, and the frozen suggestion rendering keeps v1 output forge-portable.
+  - ADR-0029's gate-only posture for this repository is unchanged; the appended amendment clarifies its scope without rewriting decision history.
+
+## 📄 ADR-0035: Review IR v4 with migration; `deep` research preview; clean-room porting log
+
+- **Status:** Accepted (moves the schema to v4 with a v3 migration; ADR-0027's segment vocabulary and wire-spelling decisions stand; the v2/v1 migrations are retained)
+- **Context:** IR v3 lacks the fields the CI expansion needs — finding category, remediation suggestion, fingerprint, and source; blast radius; effort; requirement coverage — and the deepest review mode (`deep`) runs multiple generation rounds, which is expensive and experimental. Ports from donor repositories and from KnowGrapher must respect license boundaries: GitNexus is PolyForm Noncommercial (concepts only, never source), and `rust/` is forbidden scratch in this repository.
+- **Decision:**
+  1. **Review IR v4.** `SCHEMA_VERSION` moves to `"4"` with optional-with-default additions: `Finding.category`, `Finding.suggestion`, `Finding.fingerprint` (one canonical recipe applied to every source so twins deduplicate), `Finding.source`, `Review.blast_radius`, `Review.effort`, and `review-summary.requirement_coverage` (`RequirementCoverage`, never bare "coverage"). Readers accept `"4"` natively, migrate `"3"`, `"2"`, and `"1"`, and fail closed on unknown majors (exit `4`). The store change is additive (one nullable column, `user_version` unchanged) so a pre-v4 binary still opens the database. Schemas are regenerated from the Rust types (`gen_artifacts`) and never hand-edited; `entry_fingerprint` (the feedback ledger) is untouched.
+  2. **`deep` research preview.** The `deep` effort mode requires `[ci] research_preview=true` (default false). Without the flag, selecting `deep` fails as a configuration error (exit `2` naming `research_preview`), and `auto` never selects `deep` while the flag is off.
+  3. **rust-anything bridge location.** Recorded port units run in a scratch clone outside `/WORK/openfox-cli/rust/`; the ported logic is lifted into workspace crates as native code with recorded cases as golden tests. Scratch clones are never committed as product source.
+  4. **GitNexus clean-room log.** GitNexus is referenced clean-room-concepts-only: its source is never copied and no derivative of it enters the tree. Each borrowed concept is recorded in the clean-room log (concept, origin, and the statement that no code was copied), and no copyleft dependency is added (`deny.toml` stays MIT/Apache-2.0 plus narrow exceptions).
+- **Consequences:**
+  - Additive-read rollback holds: reverting the code after v4 lands keeps v3 documents readable, while documents written as `"4"` require the new reader.
+  - `deep` stays opt-in and off by default, so multi-round spend cannot be reached accidentally and CI cost stays bounded by the committed config.
+  - Donor and KnowGrapher ports ship only as reviewed Rust with golden fixtures; provenance records (pinned donor checkouts, clean-room log) live outside the shipped tree.
+
 [^apache-2]: [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
 [^pulldown-cmark]: [pulldown-cmark on GitHub](https://github.com/raphlinus/pulldown-cmark)
 [^structured-validation]: MLflow, “Enforce, Validate, Observe: 3 LLM Structured Output Patterns” — validate before the side-effecting step, bound repair attempts, feed the exact validator error. https://mlflow.org/articles/structured-outputs-llm

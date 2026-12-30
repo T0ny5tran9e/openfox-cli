@@ -355,4 +355,6 @@ Degraded `show` `--json` carries the same keys plus `quality`, `scope_key`, `seg
 
 Hosting failures reuse the existing codes: a malformed `--host-html` domain (or `--host-html` with `--format md` / `--no-export`) exits `2`, and a failed surge publish exits `1` with the local HTML kept. See `docs/spec.md` Section 3. Deployment failures (`deploy ...`) follow the same mapping (invalid input `2`, everything else `1`); GitHub API failures in `github`/`deploy` exit `7` with error kind `github`.
 
+`--gate` (ADR-0034 in [`docs/decisions.md`](decisions.md)) is a severity threshold, not an additional exit code: when any emitted finding meets the configured gate threshold, the command writes its outputs, appends the job-summary annotation, sets `openfox_gate=failed` in `$GITHUB_OUTPUT`, and exits `1`. The gate is evaluated over emitted findings even on degraded runs — exit `1` wins when the threshold is met, while a degraded run below the threshold still exits `6` as above. Exit codes `0`–`9` are unchanged and exit `6` never means approval. No Checks-API conclusion is produced (check runs require a GitHub App; a deferred additive opt-in).
+
 [^opencode-cli]: [OpenCode CLI documentation](https://opencode.ai/docs/cli/)
