@@ -29,6 +29,7 @@ pub mod direct_schema;
 pub mod fallback;
 pub mod opencode;
 pub mod pi;
+pub mod pricing;
 pub mod provider;
 pub mod secret;
 
@@ -57,6 +58,7 @@ pub use opencode::{
     OpenCodeProvider,
 };
 pub use pi::{PI_PROVIDER_ID, PiProvider};
+pub use pricing::{CostCap, estimate_cost_usd, lookup_model_pricing, resolve_max_cost_usd};
 pub use provider::{
     BoundedExecution, ProviderCapabilities, ProviderError, ProviderResponse, ReviewProvider,
     ReviewRequest, TokenUsage, run_bounded, should_fallback_on,

@@ -12,8 +12,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use openfox_agent::{
-    OpenAiCompatibleConfig, OpenAiCompatibleProvider, ProviderError, ReviewProvider, ReviewRequest,
-    SecretString, TokenUsage,
+    CostCap, OpenAiCompatibleConfig, OpenAiCompatibleProvider, ProviderError, ReviewProvider,
+    ReviewRequest, SecretString, TokenUsage,
 };
 use serde_json::{Value, json};
 
@@ -329,6 +329,11 @@ async fn direct_401_authentication_no_key_leak() {
         "got {error:?}"
     );
     assert_no_key_leak(&error);
+    assert_eq!(
+        stub.recorded().len(),
+        1,
+        "exactly 1 request (no retry/fallback)"
+    );
     assert!(
         stub.recorded()[0].sent_fake_auth(),
         "key was sent as header, never printed"
@@ -581,4 +586,183 @@ fn assert_strict_object(node: &Value, objects: &mut usize) {
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
+}
+
+#[tokio::test]
+async fn direct_pre_call_token_ceiling_zero_http() {
+    // Cap with tiny token ceiling: prompt estimate alone exceeds it => reject
+    // before any HTTP request is made.
+    let stub = StubServer::start(Arc::new(|_req| {
+        StubResponse::json(200, completion_json(REVIEW_TEXT))
+    }));
+    let config = OpenAiCompatibleConfig::new(SecretString::new(FAKE_KEY), "gpt-4o-mini")
+        .with_base_url(format!("{}/v1", stub.base_url))
+        .with_timeout(Duration::from_secs(5))
+        .with_cost_cap(CostCap {
+            max_cost_usd: 10.0,
+            max_calls: 10,
+            max_total_tokens: Some(1),
+            max_output_bytes: 2_000_000,
+        });
+    let provider = OpenAiCompatibleProvider::new(config).expect("provider builds");
+    let error = provider
+        .generate_review(request())
+        .await
+        .expect_err("pre-call token ceiling must reject");
+    assert!(
+        matches!(error, ProviderError::InvalidResponse { .. }),
+        "got {error:?}"
+    );
+    let msg = format!("{error}");
+    assert!(msg.contains("token ceiling"), "reason names ceiling: {msg}");
+    assert_eq!(error.exit_code(), 3);
+    assert_no_key_leak(&error);
+    assert_eq!(
+        stub.recorded().len(),
+        0,
+        "no HTTP request must be made on pre-call cap reject"
+    );
+}
+
+#[tokio::test]
+async fn direct_cost_cap_abort_before_second_call() {
+    // Usage reported as 1000/1000 tokens on gpt-4o-mini => $0.00075 per call.
+    // Cap $0.0010 allows first call but second pre-call sees remaining < estimate.
+    let body = json!({
+        "id": "chatcmpl-fake",
+        "object": "chat.completion",
+        "model": "gpt-4o-mini",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": REVIEW_TEXT},
+            "finish_reason": "stop",
+        }],
+        "usage": {"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000},
+    })
+    .to_string();
+    let stub = StubServer::start(Arc::new(move |_req| StubResponse::json(200, body.clone())));
+    let config = OpenAiCompatibleConfig::new(SecretString::new(FAKE_KEY), "gpt-4o-mini")
+        .with_base_url(format!("{}/v1", stub.base_url))
+        .with_timeout(Duration::from_secs(5))
+        .with_cost_cap(CostCap {
+            max_cost_usd: 0.0010,
+            max_calls: 10,
+            max_total_tokens: None,
+            max_output_bytes: 4096,
+        });
+    let provider = OpenAiCompatibleProvider::new(config).expect("provider builds");
+    let req = ReviewRequest {
+        model_id: "gpt-4o-mini".to_owned(),
+        prompt: "Review this change and reply with the review JSON.".to_owned(),
+    };
+
+    let ok = provider
+        .generate_review(req.clone())
+        .await
+        .expect("first call under cap");
+    assert_eq!(ok.provider_id, "openai-compatible");
+
+    let err = provider
+        .generate_review(req)
+        .await
+        .expect_err("second call must be blocked by cost cap");
+    assert!(
+        matches!(err, ProviderError::InvalidResponse { .. }),
+        "got {err:?}"
+    );
+    let msg = format!("{err}");
+    assert!(msg.contains("cost cap"), "reason names cost cap: {msg}");
+    assert_eq!(err.exit_code(), 3);
+    assert_eq!(
+        stub.recorded().len(),
+        1,
+        "only the first call reached HTTP; second aborted before dispatch"
+    );
+}
+
+#[tokio::test]
+async fn direct_missing_usage_with_cap_fails_closed() {
+    // Response has no usage field but cap is active => fail closed (exit 3).
+    let body = json!({
+        "id": "chatcmpl-fake",
+        "object": "chat.completion",
+        "model": "gpt-4o-mini",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": REVIEW_TEXT},
+            "finish_reason": "stop",
+        }]
+    })
+    .to_string();
+    let stub = StubServer::start(Arc::new(move |_req| StubResponse::json(200, body.clone())));
+    let config = OpenAiCompatibleConfig::new(SecretString::new(FAKE_KEY), "gpt-4o-mini")
+        .with_base_url(format!("{}/v1", stub.base_url))
+        .with_timeout(Duration::from_secs(5))
+        .with_cost_cap(CostCap {
+            max_cost_usd: 1.0,
+            max_calls: 10,
+            max_total_tokens: None,
+            max_output_bytes: 4096,
+        });
+    let provider = OpenAiCompatibleProvider::new(config).expect("provider builds");
+    let req = ReviewRequest {
+        model_id: "gpt-4o-mini".to_owned(),
+        prompt: "Review this change and reply with the review JSON.".to_owned(),
+    };
+    let err = provider
+        .generate_review(req)
+        .await
+        .expect_err("missing usage with cap must fail closed");
+    assert!(
+        matches!(err, ProviderError::InvalidResponse { .. }),
+        "got {err:?}"
+    );
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("missing usage"),
+        "reason names missing usage: {msg}"
+    );
+    assert_eq!(err.exit_code(), 3);
+    assert_no_key_leak(&err);
+    assert_eq!(
+        stub.recorded().len(),
+        1,
+        "request was made but response rejected fail-closed"
+    );
+}
+
+#[tokio::test]
+async fn direct_unknown_model_with_active_cap_rejected_pre_call() {
+    let stub = StubServer::start(Arc::new(|_req| {
+        StubResponse::json(200, completion_json(REVIEW_TEXT))
+    }));
+    let config = OpenAiCompatibleConfig::new(SecretString::new(FAKE_KEY), "unknown-model-x")
+        .with_base_url(format!("{}/v1", stub.base_url))
+        .with_timeout(Duration::from_secs(5))
+        .with_cost_cap(CostCap {
+            max_cost_usd: 1.0,
+            max_calls: 10,
+            max_total_tokens: None,
+            max_output_bytes: 4096,
+        });
+    let provider = OpenAiCompatibleProvider::new(config).expect("provider builds");
+    let err = provider
+        .generate_review(request())
+        .await
+        .expect_err("unknown model with active cap must be rejected");
+    assert!(
+        matches!(err, ProviderError::InvalidResponse { .. }),
+        "got {err:?}"
+    );
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("unknown model pricing"),
+        "reason names unknown model: {msg}"
+    );
+    assert_eq!(err.exit_code(), 3);
+    assert_eq!(
+        stub.recorded().len(),
+        0,
+        "no HTTP request when model pricing unknown and cap active"
+    );
 }

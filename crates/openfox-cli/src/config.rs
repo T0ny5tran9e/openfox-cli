@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use openfox_agent::{
-    ClaudeCodeProvider, ConfigError, FlagValues, LlmConfig, OpenAiCompatibleConfig,
-    OpenAiCompatibleProvider, OpenCodeProvider, PiProvider, ReviewProvider,
-    resolve_api_key_from_env, resolve_config_from_env,
+    ClaudeCodeProvider, ConfigError, CostCap, FlagValues, LlmConfig, OpenAiCompatibleConfig,
+    OpenAiCompatibleProvider, OpenCodeProvider, PiProvider, ReviewProvider, load_project_config,
+    resolve_api_key_from_env, resolve_config_from_env, resolve_max_cost_usd,
 };
 
 use crate::error::CliError;
@@ -246,6 +246,13 @@ pub(crate) fn build_provider(
                         .to_owned(),
                 )
             })?;
+            let project = effective_project_config_path(repo);
+            let project_cfg = load_project_config(Some(&project), user_config_path().as_deref())
+                .unwrap_or_default();
+            let max_cost_usd = resolve_max_cost_usd(
+                &|name: &str| std::env::var(name).ok(),
+                project_cfg.ci.max_cost_usd,
+            );
             let direct_config = OpenAiCompatibleConfig::new(key, config.model.clone())
                 .with_base_url(
                     config
@@ -253,7 +260,13 @@ pub(crate) fn build_provider(
                         .clone()
                         .unwrap_or_else(|| openfox_agent::DEFAULT_BASE_URL.to_owned()),
                 )
-                .with_timeout(config.timeout);
+                .with_timeout(config.timeout)
+                .with_cost_cap(CostCap {
+                    max_cost_usd,
+                    max_calls: 32,
+                    max_total_tokens: None,
+                    max_output_bytes: config.max_output_bytes,
+                });
             Box::new(
                 OpenAiCompatibleProvider::new(direct_config)
                     .map_err(|err| CliError::Provider(err.to_string()))?,

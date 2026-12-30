@@ -24,7 +24,8 @@
 mod http;
 
 use std::fmt;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::Duration;
 
 use http::{ChatMessage, strict_request};
@@ -33,6 +34,7 @@ use crate::config::DEFAULT_TIMEOUT_SECS;
 use crate::direct_schema::{
     PROBE_SCHEMA_NAME, REVIEW_SCHEMA_NAME, probe_strict_schema, review_strict_schema,
 };
+use crate::pricing::CostCap;
 use crate::provider::{
     ProviderCapabilities, ProviderError, ProviderResponse, ReviewProvider, ReviewRequest,
     TokenUsage,
@@ -66,6 +68,8 @@ pub struct OpenAiCompatibleConfig {
     /// Per-request HTTP timeout handed to reqwest. The bounded
     /// wrapper's timeout is authoritative in production.
     pub timeout: Duration,
+    /// Optional hard pre-call cost/call/token ceiling (fail closed, exit 3).
+    pub cost_cap: Option<CostCap>,
 }
 
 impl OpenAiCompatibleConfig {
@@ -76,6 +80,7 @@ impl OpenAiCompatibleConfig {
             model_id: model_id.into(),
             api_key,
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+            cost_cap: None,
         }
     }
 
@@ -92,6 +97,13 @@ impl OpenAiCompatibleConfig {
         self.timeout = timeout;
         self
     }
+
+    /// Set a hard pre-call cost/call/token ceiling (fail closed, exit 3).
+    #[must_use]
+    pub fn with_cost_cap(mut self, cap: CostCap) -> Self {
+        self.cost_cap = Some(cap);
+        self
+    }
 }
 
 /// OpenAI-compatible chat-completions provider. Inject `base_url` +
@@ -101,6 +113,8 @@ pub struct OpenAiCompatibleProvider {
     pub(crate) config: OpenAiCompatibleConfig,
     pub(crate) http: reqwest::Client,
     pub(crate) structured_state: AtomicU8,
+    pub(crate) call_count: AtomicU32,
+    pub(crate) spent_usd_micros: Mutex<u64>,
 }
 
 impl fmt::Debug for OpenAiCompatibleProvider {
@@ -154,6 +168,8 @@ impl OpenAiCompatibleProvider {
             config,
             http,
             structured_state: AtomicU8::new(STATE_UNKNOWN),
+            call_count: AtomicU32::new(0),
+            spent_usd_micros: Mutex::new(0),
         })
     }
 
@@ -249,6 +265,17 @@ impl ReviewProvider for OpenAiCompatibleProvider {
         } else {
             request.model_id.clone()
         };
+        // HARD PRE-CALL cost/call/ceiling stop (fail closed, exit 3). No HTTP
+        // request is made when this rejects.
+        if let Some(cap) = &self.config.cost_cap {
+            let calls_so_far = self.call_count.load(Ordering::SeqCst);
+            let spent_usd = (*self
+                .spent_usd_micros
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) as f64)
+                / 1_000_000.0;
+            cap.check_pre_call(&model, calls_so_far, spent_usd, request.prompt.len())?;
+        }
         let messages = vec![
             ChatMessage {
                 role: "system",
@@ -267,6 +294,8 @@ impl ReviewProvider for OpenAiCompatibleProvider {
                 review_strict_schema(),
             ))
             .await?;
+        // Count the call only after a completed HTTP round trip (a dispatched call).
+        self.call_count.fetch_add(1, Ordering::SeqCst);
         let content = completion
             .choices
             .first()
@@ -279,16 +308,37 @@ impl ReviewProvider for OpenAiCompatibleProvider {
         }
         let token_usage = completion.usage.as_ref().and_then(|usage| {
             match (usage.prompt_tokens, usage.completion_tokens) {
-                (Some(prompt), Some(completion)) => Some(TokenUsage {
+                (Some(prompt), Some(completion_tokens)) => Some(TokenUsage {
                     prompt_tokens: prompt,
-                    completion_tokens: completion,
+                    completion_tokens,
                     total_tokens: usage
                         .total_tokens
-                        .unwrap_or_else(|| prompt.saturating_add(completion)),
+                        .unwrap_or_else(|| prompt.saturating_add(completion_tokens)),
                 }),
                 _ => None,
             }
         });
+        // Post-call: missing usage with an active cap is fail closed (exit 3).
+        if let Some(cap) = &self.config.cost_cap {
+            let usage = token_usage.ok_or_else(|| ProviderError::InvalidResponse {
+                reason: "cost cap: response missing usage with active cap (fail closed)".to_owned(),
+            })?;
+            let cost = cap.check_post_call(&model, usage.prompt_tokens, usage.completion_tokens)?;
+            let mut spent = self
+                .spent_usd_micros
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *spent = spent.saturating_add((cost * 1_000_000.0).ceil() as u64);
+            let spent_usd = (*spent as f64) / 1_000_000.0;
+            if spent_usd > cap.max_cost_usd {
+                return Err(ProviderError::InvalidResponse {
+                    reason: format!(
+                        "cost cap: actual spend {spent_usd:.6} USD exceeds cap {:.6} USD",
+                        cap.max_cost_usd
+                    ),
+                });
+            }
+        }
         let model_id = completion
             .model
             .filter(|value| !value.trim().is_empty())

@@ -96,7 +96,7 @@ Agent-produced text is sanitized before strict IR validation: unknown keys strip
 - There is exactly one Mode B agent path per invocation: the installed `opencode` CLI, under this contract. The one exception is an explicitly configured fallback provider pool (disabled by default): configured candidates are tried in order, each with its per-candidate model, and auth failures stop the chain.
 - If that path fails for any reason (missing binary, bad version probe, non-zero exit, timeout, oversized output, empty text, invalid NDJSON, schema failure), the command fails with a structured error and a non-zero OpenFox exit code.
 - Outside that explicit fallback pool, OpenFox never substitutes another agent CLI, another model, or a direct LLM API, and never reuses output from a previous run as if it were fresh.
-- --agent also accepts claude-code, pi, and direct from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode. The agent trait is the seam for them, under the rule **same trait, later**: a future adapter pins its own version, shape, output format, and exit codes in this document before it ships.
+- --agent also accepts claude-code, pi, and direct from the earlier design; claude-code and pi remain present-but-unclaimed in v1 (may break). The `direct` OpenAI-compatible provider is the claimed CI provider (pinned contract below). OpenCode remains the claimed local Mode B contract. The agent trait is the seam for unclaimed adapters, under the rule **same trait, later**: a future adapter pins its own version, shape, output format, and exit codes in this document before it ships.
 
 ## 🛡 Safety invariants for implementers
 
@@ -107,6 +107,17 @@ Agent-produced text is sanitized before strict IR validation: unknown keys strip
 - `kill_on_drop` or equivalent discipline: a dropped or timed-out call leaves no running child behind.
 - No credentials in argv, prompts, diagnostics, or error text. OpenCode reads its own auth state. OpenFox passes none of its own.
 - Assembled text is untrusted input to `openfox-schema` validation. Nothing the agent emits skips validation, including in Mode A.
+
+## 🔌 Direct provider (CI, claimed)
+
+`direct` (`openai-compatible`) is the claimed CI provider. Local Mode B remains OpenCode v1.19.6; claude-code and pi remain present-but-unclaimed; OpenCode v2 is unclaimed.
+
+- **Invocation shape:** HTTPS POST `{base_url}/chat/completions` (OpenAI-compatible). `base_url` defaults to `https://api.openai.com/v1`; a trailing `/` is trimmed. Request body: `model`, `messages` (system + user prompt), and `response_format` as strict `json_schema` (`json_schema.strict=true`, schema derived from the Review IR schema). No streaming.
+- **Authentication:** Bearer API key read at runtime from the environment variable named by config (`api_key_env` / `OPENFOX_LLM_API_KEY_ENV`, default name `OPENFOX_LLM_API_KEY` is set by operator config). The key is held in a redacted `SecretString`, passed only as the HTTP `Authorization` header, never in argv, logs, errors, diagnostics, or JSON output.
+- **Structured output:** the adapter requires strict structured output. A 400 naming `response_format`/`json_schema` is reported as `structured output unsupported by endpoint` (typed provider failure, exit 3) — no silent prose downgrade.
+- **Bounds:** production calls go through `generate_review_bounded` (timeout + max output bytes). The adapter also enforces a HARD PRE-CALL cost/call/ceiling stop before dispatch (fail closed, exit 3): call count, token/output-byte ceiling estimate from the bounded `max_output_bytes`, and a USD cap. USD cap source: `OPENFOX_LLM_MAX_COST_USD` env > `[ci] max_cost_usd` (default 2.00). Pricing is a pinned model→USD table; unknown model with an active cap is rejected before dispatch (no silent substitution). Missing `usage` in a response when a cap is active fails closed (exit 3).
+- **Errors:** 401/403 → authentication (no retry, no fallback on auth). 404 → unsupported model. 429/5xx/transport → unavailable. Malformed/empty response → invalid/empty (exit 3). No key material in any error.
+- **Doctor/provider reporting:** `openfox provider check direct --json` reports base URL and key-env presence only (`present`/`absent`) and never the key value; no network probe.
 
 ## 🩺 Probing with doctor
 
