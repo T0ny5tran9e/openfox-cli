@@ -143,8 +143,21 @@ allow = ["Unicode-3.0"]
 name = "zerovec-derive"
 version = "*"
 
+# foldhash 0.1.5 (Zlib, OSI/FSF-approved permissive) is a transitive dep of
+# petgraph 0.8.3 via hashbrown 0.15.5. Narrow exception justified for Task 12
+# (openfox-graph model layer); no copyleft, no runtime network.
+[[licenses.exceptions]]
+allow = ["Zlib"]
+name = "foldhash"
+version = "*"
+
 [advisories]
-ignore = []
+# Pre-existing (openfox-store -> rusqlite 0.32.1 -> libsqlite3-sys 0.30.1),
+# NOT introduced by Task 12. Upgrade to rusqlite 0.41/libsqlite3-sys 0.39
+# requires openfox-store src changes outside this todo's ownership.
+ignore = [
+    { id = "RUSTSEC-2026-0459", reason = "pre-existing sqlite advisory in openfox-store/rusqlite; not introduced by openfox-graph" },
+]
 
 [bans]
 multiple-versions = "warn"

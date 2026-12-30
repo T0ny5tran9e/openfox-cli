@@ -1,0 +1,42 @@
+{
+  "nodes": [
+    {
+      "id": "File:a.ts",
+      "label": "a.ts v2",
+      "type": "File",
+      "source_file": "a.ts",
+      "confidence_score": 0.8
+    },
+    {
+      "id": "Function:a.ts__f",
+      "label": "f",
+      "type": "Function",
+      "source_file": "a.ts",
+      "source_location": "L10",
+      "source_end_line": 20,
+      "confidence_score": 1.0
+    }
+  ],
+  "edges": [
+    {
+      "source": "File:a.ts",
+      "target": "Function:a.ts__f",
+      "relation": "CONTAINS",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0
+    },
+    {
+      "source": "File:a.ts",
+      "target": "File:b.ts",
+      "relation": "IMPORTS",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0
+    }
+  ],
+  "metadata": {
+    "source_path": ".",
+    "node_count": 2,
+    "edge_count": 2,
+    "analyzer_mode": "full"
+  }
+}

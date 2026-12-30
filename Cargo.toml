@@ -12,6 +12,7 @@ members = [
     "crates/openfox-store",
     "crates/openfox-github",
     "crates/openfox-deploy",
+    "crates/openfox-graph",
 ]
 
 [workspace.package]

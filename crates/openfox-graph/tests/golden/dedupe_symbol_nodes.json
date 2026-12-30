@@ -1,0 +1,32 @@
+{
+  "nodes": [
+    {
+      "id": "Property:a.js__id",
+      "label": "id",
+      "type": "Property",
+      "source_file": "a.js",
+      "confidence_score": 1.0
+    },
+    {
+      "id": "File:a.js",
+      "label": "a.js",
+      "type": "File",
+      "source_file": "a.js",
+      "confidence_score": 1.0
+    }
+  ],
+  "edges": [
+    {
+      "source": "File:a.js",
+      "target": "Property:a.js__id",
+      "relation": "DEFINES",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0
+    }
+  ],
+  "metadata": {
+    "source_path": ".",
+    "node_count": 2,
+    "edge_count": 1
+  }
+}

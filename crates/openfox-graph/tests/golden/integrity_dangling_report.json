@@ -1,0 +1,32 @@
+{
+  "duplicate_node_ids": [],
+  "illegal_node_ids": [],
+  "dangling_calls_references": [
+    {
+      "edge": {
+        "source": "Function:gone.ts__caller",
+        "target": "Function:a.ts__walker",
+        "relation": "REFERENCES",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0
+      },
+      "missing": [
+        "Function:gone.ts__caller"
+      ]
+    }
+  ],
+  "dangling_other": [
+    {
+      "edge": {
+        "source": "File:a.ts",
+        "target": "Function:gone.ts__x",
+        "relation": "CONTAINS",
+        "confidence": "EXTRACTED",
+        "confidence_score": 1.0
+      },
+      "missing": [
+        "Function:gone.ts__x"
+      ]
+    }
+  ]
+}

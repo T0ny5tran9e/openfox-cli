@@ -1,0 +1,32 @@
+{
+  "nodes": [
+    {
+      "id": "Const:entry.ts__foo",
+      "label": "foo",
+      "type": "Const",
+      "source_file": "entry.ts",
+      "confidence_score": 1.0
+    },
+    {
+      "id": "Const:real.ts__foo",
+      "label": "foo",
+      "type": "Const",
+      "source_file": "real.ts",
+      "confidence_score": 1.0
+    }
+  ],
+  "edges": [
+    {
+      "source": "Const:entry.ts__foo",
+      "target": "Const:real.ts__foo",
+      "relation": "REFERENCES",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0
+    }
+  ],
+  "metadata": {
+    "source_path": ".",
+    "node_count": 2,
+    "edge_count": 1
+  }
+}
