@@ -32,13 +32,17 @@ fn finding(id: &str, title: &str, body: &str, file_path: &str) -> Finding {
         side: DiffSide::Right,
         confidence: 0.9,
         evidence: vec!["evidence line".to_owned()],
+        category: openfox_schema::FindingCategory::Other,
+        suggestion: None,
+        fingerprint: None,
+        source: openfox_schema::FindingSource::Llm,
     }
 }
 
 /// Fixture per plan QA happy path: 2 segments, 3 files, 4 findings.
 fn fixture() -> Review {
     Review {
-        schema_version: "3".to_owned(),
+        schema_version: "4".to_owned(),
         review_id: "review_test123".to_owned(),
         repository: Repository {
             owner: "example".to_owned(),
@@ -85,6 +89,7 @@ fn fixture() -> Review {
                 }),
             },
             risk_context: "Areas requiring attention".to_owned(),
+            requirement_coverage: Vec::new(),
         },
         segments: vec![
             Segment {
@@ -127,6 +132,8 @@ fn fixture() -> Review {
             status: QualityStatus::Full,
             warnings: vec![],
         },
+        blast_radius: None,
+        effort: None,
         files: vec![
             FileEntry {
                 path: "src/model.rs".to_owned(),

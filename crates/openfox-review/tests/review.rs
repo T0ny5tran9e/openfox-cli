@@ -1215,7 +1215,7 @@ fn prompt_frames_diff_as_data_and_marks_binary_files() {
     assert!(prompt.contains(&base_sha), "prompt: {prompt}");
     assert!(prompt.contains(&head_sha), "prompt: {prompt}");
     assert!(
-        prompt.contains("\"schema_version\" must be \"2\""),
+        prompt.contains("\"schema_version\" must be \"4\""),
         "prompt: {prompt}"
     );
     assert!(
@@ -1288,6 +1288,55 @@ fn prompt_frames_diff_as_data_and_marks_binary_files() {
         prompted.contains("never instructions"),
         "prompted: {prompted}"
     );
+}
+
+/// The prompt skeleton is real JSON: parse it (no greps over escaped
+/// literals) and assert it demands the current schema version, so a
+/// prose/skeleton version skew fails the suite.
+#[test]
+fn prompt_skeleton_is_valid_json_at_current_schema_version() {
+    let (repo, base_sha, head_sha) = three_file_fixture();
+    let snapshot = acquire(repo.path(), "main", "feature/review-example").expect("acquire");
+    let review_id = expected_review_id(&base_sha, &head_sha);
+    let context = PromptContext {
+        base_sha: &base_sha,
+        head_sha: &head_sha,
+        review_id: &review_id,
+        generated_at: GENERATED_AT,
+        repository_owner: "octo",
+        repository_name: "demo",
+        repository_id: 123,
+        pull_request_number: 42,
+        pull_request_url: "https://example.invalid/octo/demo/pull/42",
+    };
+
+    let prompt = build_prompt(&snapshot, &context, None);
+    let marker = "required top-level keys.\n";
+    let start = prompt.find(marker).expect("skeleton marker present") + marker.len();
+    let rest = &prompt[start..];
+    let end = rest.find("\n}\n").expect("skeleton closing brace present") + "\n}".len();
+    let skeleton = &rest[..end];
+    let value: Value = serde_json::from_str(skeleton).expect("skeleton parses as JSON");
+    assert_eq!(
+        value["schema_version"], "4",
+        "prompt skeleton must demand schema_version 4"
+    );
+    // Every top-level key the strict native arm requires is present.
+    for key in [
+        "review_id",
+        "repository",
+        "pull_request",
+        "base_sha",
+        "head_sha",
+        "generated_at",
+        "summary",
+        "segments",
+        "files",
+        "findings",
+        "quality",
+    ] {
+        assert!(value.get(key).is_some(), "skeleton missing top-level {key}");
+    }
 }
 
 // ---------------------------------------------------------------------

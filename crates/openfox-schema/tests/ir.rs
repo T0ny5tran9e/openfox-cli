@@ -4,7 +4,9 @@
 use openfox_schema::{
     ComplexityLevel, Feedback, FeedbackKind, FocusAreaSeverity, FocusAreaType, LineRefSide,
     QualityStatus, Review, RiskLevel, SCHEMA_VERSION, SchemaError,
-    review::{DiffSide, Severity, stable_finding_id},
+    review::{
+        DiffSide, FindingCategory, FindingSource, Severity, finding_fingerprint, stable_finding_id,
+    },
 };
 use schemars::{JsonSchema, schema_for};
 use serde_json::Value;
@@ -93,7 +95,7 @@ fn fixture_exercises_both_severities_and_sides() {
 #[test]
 fn fixture_exercises_v2_fields() {
     let review = Review::parse(FIXTURE).expect("valid fixture parses");
-    assert_eq!(review.schema_version, "3");
+    assert_eq!(review.schema_version, "4");
     assert_eq!(
         review.summary.prologue.motivation.as_deref(),
         Some("The model layer could represent invalid states.")
@@ -190,10 +192,10 @@ const V1_MINIMAL: &str = r#"{
 }"#;
 
 #[test]
-fn v1_migrates_to_v3_preserving_prologue_and_risk() {
+fn v1_migrates_to_v4_preserving_prologue_and_risk() {
     let review = Review::parse(V1_MINIMAL).expect("v1 document migrates");
     assert_eq!(review.schema_version, SCHEMA_VERSION);
-    assert_eq!(review.schema_version, "3");
+    assert_eq!(review.schema_version, "4");
     assert_eq!(
         review.summary.prologue.outcome.as_deref(),
         Some("What changed and why")
@@ -222,9 +224,9 @@ fn v1_migrates_to_v3_preserving_prologue_and_risk() {
     );
 
     let serialized = serde_json::to_string(&review).expect("migrated review serializes");
-    let reparsed = Review::parse(&serialized).expect("migrated v2 round-trips");
+    let reparsed = Review::parse(&serialized).expect("migrated v4 round-trips");
     assert_eq!(reparsed, review);
-    assert!(serialized.contains(r#""schema_version":"3""#));
+    assert!(serialized.contains(r#""schema_version":"4""#));
 }
 
 #[test]
@@ -324,13 +326,13 @@ fn unknown_schema_version_fails_closed() {
         parse_review(&value),
         Err(SchemaError::UnsupportedVersion {
             found: "99".to_owned(),
-            expected: "3".to_owned(),
+            expected: "4".to_owned(),
         })
     );
 }
 
 #[test]
-fn v2_document_migrates_to_v3() {
+fn v2_document_migrates_to_v4() {
     fn downgrade(value: &mut Value) {
         match value {
             Value::Object(map) => {
@@ -361,12 +363,193 @@ fn v2_document_migrates_to_v3() {
     downgrade(&mut value);
     value["schema_version"] = Value::from("2");
     let review = parse_review(&value).expect("v2 document migrates");
-    assert_eq!(review.schema_version, "3");
+    assert_eq!(review.schema_version, "4");
     assert_eq!(
         review.summary.prologue.focus_areas[0].r#type,
         FocusAreaType::UnfamiliarApproach
     );
     assert!(review.segments[0].clearance_note.is_some());
+}
+
+#[test]
+fn v3_document_migrates_to_v4_with_defaults() {
+    // Simulate a genuine pre-v4 document: version "3" with every
+    // v4-only field absent (v4 is additive over v3).
+    let mut value = fixture_value();
+    value["schema_version"] = Value::from("3");
+    {
+        let root = value.as_object_mut().expect("root object");
+        root.remove("blast_radius");
+        root.remove("effort");
+    }
+    value["summary"]
+        .as_object_mut()
+        .expect("summary object")
+        .remove("requirement_coverage");
+    for finding in value["findings"].as_array_mut().expect("findings array") {
+        let finding = finding.as_object_mut().expect("finding object");
+        for key in ["category", "suggestion", "fingerprint", "source"] {
+            finding.remove(key);
+        }
+    }
+
+    let review = parse_review(&value).expect("v3 document migrates to v4");
+    assert_eq!(review.schema_version, SCHEMA_VERSION);
+    assert_eq!(review.schema_version, "4");
+    assert_eq!(review.findings[0].category, FindingCategory::Other);
+    assert_eq!(review.findings[1].category, FindingCategory::Other);
+    assert_eq!(review.findings[0].source, FindingSource::Llm);
+    assert_eq!(review.findings[0].suggestion, None);
+    assert_eq!(review.findings[0].fingerprint, None);
+    assert_eq!(review.blast_radius, None);
+    assert_eq!(review.effort, None);
+    assert!(review.summary.requirement_coverage.is_empty());
+
+    let serialized = serde_json::to_string(&review).expect("migrated v4 serializes");
+    let reparsed = Review::parse(&serialized).expect("migrated v4 round-trips");
+    assert_eq!(reparsed, review);
+}
+
+#[test]
+fn future_major_v5_fails_closed() {
+    let mut value = fixture_value();
+    value["schema_version"] = Value::from("5");
+    assert_eq!(
+        parse_review(&value),
+        Err(SchemaError::UnsupportedVersion {
+            found: "5".to_owned(),
+            expected: "4".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn native_v4_unknown_field_inside_finding_fails_closed() {
+    let mut value = fixture_value();
+    value["findings"][0]["mystery"] = Value::from(true);
+    assert_eq!(
+        parse_review(&value),
+        Err(SchemaError::UnknownField {
+            field: "mystery".to_owned()
+        })
+    );
+}
+
+#[test]
+fn golden_v4_incompatibility_finding_validates() {
+    let mut value = fixture_value();
+    value["schema_version"] = Value::from("4");
+    value["findings"][0]["category"] = Value::from("incompatibility");
+    value["findings"][0]["source"] = Value::from("graph");
+    let review = parse_review(&value).expect("v4 incompatibility finding validates");
+    assert_eq!(review.schema_version, "4");
+    assert_eq!(
+        review.findings[0].category,
+        FindingCategory::Incompatibility
+    );
+    assert_eq!(review.findings[0].source, FindingSource::Graph);
+    assert!(review.validate().is_ok());
+
+    // Unknown spellings in the closed enums fail closed.
+    value["findings"][0]["category"] = Value::from("incompatible");
+    assert!(matches!(
+        parse_review(&value),
+        Err(SchemaError::MalformedJson(_))
+    ));
+    let mut value = fixture_value();
+    value["findings"][0]["source"] = Value::from("model");
+    assert!(matches!(
+        parse_review(&value),
+        Err(SchemaError::MalformedJson(_))
+    ));
+}
+
+#[test]
+fn v4_new_fields_survive_native_round_trip() {
+    let review = Review::parse(FIXTURE).expect("v4 fixture parses");
+    assert_eq!(review.schema_version, "4");
+    assert_eq!(
+        review.blast_radius.as_ref().map(|b| b.level),
+        Some(openfox_schema::BlastRadiusLevel::Large)
+    );
+    assert!(
+        !review
+            .blast_radius
+            .as_ref()
+            .expect("blast radius")
+            .reasons
+            .is_empty()
+    );
+    let effort = review.effort.as_ref().expect("effort");
+    assert_eq!(effort.estimated_calls, 2);
+    assert_eq!(effort.estimated_tokens, 4096);
+    assert_eq!(
+        review.summary.requirement_coverage.len(),
+        1,
+        "fixture exercises requirement_coverage"
+    );
+    assert_eq!(
+        review.summary.requirement_coverage[0].criterion,
+        "Invalid states are rejected at construction"
+    );
+    let finding = &review.findings[1];
+    assert_eq!(finding.category, FindingCategory::Security);
+    assert_eq!(finding.source, FindingSource::Llm);
+    assert_eq!(
+        finding.suggestion.as_deref(),
+        Some("Validate the input at the boundary before constructing the model.")
+    );
+    let fingerprint = finding.fingerprint.as_deref().expect("fingerprint");
+    assert_eq!(
+        fingerprint,
+        finding_fingerprint(&finding.file_path, finding.start_line, &finding.body),
+        "fixture fingerprint is produced by the canonical recipe"
+    );
+}
+
+#[test]
+fn finding_fingerprint_uses_one_canonical_recipe() {
+    // sha256("file|line|normalised_body")[:12]; body whitespace-collapsed,
+    // lowercased, truncated to 80 chars (PR-Agent inline_comment_dedup).
+    let body = "  Explain   the ISSUE\nand evidence.  ";
+    let fingerprint = finding_fingerprint("src/model.rs", 20, body);
+    assert_eq!(fingerprint, "a189e2a093be");
+    assert_eq!(fingerprint.len(), 12);
+    assert!(
+        fingerprint
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
+
+    // Whitespace and case are normalised away.
+    assert_eq!(
+        fingerprint,
+        finding_fingerprint("src/model.rs", 20, "Explain the issue and evidence.")
+    );
+    // Every ingredient of the key matters.
+    assert_ne!(fingerprint, finding_fingerprint("src/main.rs", 20, body));
+    assert_ne!(fingerprint, finding_fingerprint("src/model.rs", 21, body));
+    assert_ne!(
+        fingerprint,
+        finding_fingerprint("src/model.rs", 20, "Explain the issue and evidence")
+    );
+    // The normalised body is truncated to 80 characters.
+    let eighty = "x".repeat(80);
+    assert_eq!(
+        finding_fingerprint("f.rs", 1, &eighty),
+        finding_fingerprint("f.rs", 1, &"x".repeat(200)),
+        "bodies sharing the first 80 normalised chars fingerprint alike"
+    );
+    assert_eq!(
+        finding_fingerprint("f.rs", 1, &format!("{eighty}a")),
+        finding_fingerprint("f.rs", 1, &format!("{eighty}b")),
+        "characters past the 80-char cap never affect the fingerprint"
+    );
+    assert_ne!(
+        finding_fingerprint("f.rs", 1, &format!("{}y", "x".repeat(79))),
+        finding_fingerprint("f.rs", 1, &eighty),
+        "the 80th character still matters"
+    );
 }
 
 #[test]

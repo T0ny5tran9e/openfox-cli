@@ -237,7 +237,8 @@ prologue_json TEXT, \
 findings_json TEXT NOT NULL DEFAULT '[]', \
 files_json TEXT NOT NULL DEFAULT '[]', \
 patch_sha256 TEXT NOT NULL DEFAULT '', \
-review_json TEXT NOT NULL DEFAULT '');\
+review_json TEXT NOT NULL DEFAULT '', \
+ir_v4_json TEXT);\
 CREATE TABLE IF NOT EXISTS segments(\
 run_scope_key TEXT NOT NULL REFERENCES runs(scope_key) ON DELETE CASCADE, \
 segment_index INTEGER NOT NULL, \
@@ -270,6 +271,19 @@ viewed_segment_ids_json TEXT NOT NULL DEFAULT '[]', \
 viewed_file_paths_json TEXT NOT NULL DEFAULT '[]');\
 ";
 
+/// Whether `table` already has `column` (`PRAGMA table_info` as a
+/// table-valued function). Additive migrations run only when absent.
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, StoreError> {
+    let found = conn
+        .query_row(
+            "SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2",
+            params![table, column],
+            |_| Ok(()),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
 /// SQLite-backed store. Holds only the database path.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -290,6 +304,13 @@ impl Store {
         };
         let conn = store.conn()?;
         conn.execute_batch(SCHEMA)?;
+        // `CREATE TABLE IF NOT EXISTS` never alters an existing table:
+        // databases created before v4 get the additive nullable column
+        // here. No writer targets it yet — it is reserved for the v4
+        // Review IR payload and stays NULL until then.
+        if !column_exists(&conn, "runs", "ir_v4_json")? {
+            conn.execute_batch("ALTER TABLE runs ADD COLUMN ir_v4_json TEXT;")?;
+        }
         conn.execute_batch("PRAGMA user_version = 1; PRAGMA foreign_keys = ON;")?;
         Ok(store)
     }
@@ -783,6 +804,96 @@ mod tests {
             store.list_scope_keys().expect("list"),
             vec!["ofx1:committed:aaa:bbb:mmm".to_owned()]
         );
+        cleanup(&path);
+    }
+
+    /// v4 IR storage stays additive: `user_version` must not bump, and
+    /// the new payload column exists but is nullable (NULL until a
+    /// writer targets it).
+    #[test]
+    fn open_keeps_user_version_at_one_and_ir_v4_json_nullable() {
+        let path = temp_db_path();
+        cleanup(&path);
+        let store = Store::open(&path).expect("open");
+        let conn = store.conn().expect("conn");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("pragma read");
+        assert_eq!(version, 1, "v4 storage is additive, not a schema bump");
+        assert!(
+            column_exists(&conn, "runs", "ir_v4_json").expect("column probe"),
+            "fresh databases carry ir_v4_json"
+        );
+        let not_null: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('runs') \
+                 WHERE name = 'ir_v4_json' AND \"notnull\" = 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("nullability probe");
+        assert_eq!(not_null, 0, "ir_v4_json must be nullable");
+        drop(conn);
+
+        // An insert that never mentions the column still succeeds: the
+        // payload stays NULL by default.
+        let key = store
+            .insert_run(&sample_run(committed_scope()), &[])
+            .expect("insert without ir_v4_json");
+        assert_eq!(key, "ofx1:committed:aaa:bbb:mmm");
+        cleanup(&path);
+    }
+
+    /// A database created before v4 (runs table without `ir_v4_json`,
+    /// `user_version = 1`) must reopen read-write and gain the column
+    /// through the additive migration in [`Store::open`].
+    #[test]
+    fn pre_v4_database_reopens_read_write_and_gains_ir_v4_json() {
+        let path = temp_db_path();
+        cleanup(&path);
+        {
+            let conn = Connection::open(&path).expect("legacy create");
+            conn.execute_batch(
+                "PRAGMA user_version = 1;\
+                 CREATE TABLE runs(\
+                 scope_key TEXT PRIMARY KEY, \
+                 scope_kind TEXT NOT NULL, \
+                 working_tree_ref TEXT, \
+                 base_sha TEXT NOT NULL, \
+                 head_sha TEXT NOT NULL, \
+                 merge_base_sha TEXT NOT NULL, \
+                 repo_root TEXT NOT NULL, \
+                 generated_at TEXT NOT NULL, \
+                 prologue_json TEXT, \
+                 findings_json TEXT NOT NULL DEFAULT '[]', \
+                 files_json TEXT NOT NULL DEFAULT '[]', \
+                 patch_sha256 TEXT NOT NULL DEFAULT '', \
+                 review_json TEXT NOT NULL DEFAULT '');",
+            )
+            .expect("legacy schema");
+        }
+
+        let store = Store::open(&path).expect("reopen pre-v4 database");
+        let conn = store.conn().expect("conn");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("pragma read");
+        assert_eq!(version, 1, "reopening must not bump user_version");
+        assert!(
+            column_exists(&conn, "runs", "ir_v4_json").expect("column probe"),
+            "additive migration added ir_v4_json"
+        );
+        drop(conn);
+
+        // Read-write after migration: a full insert/get round trip.
+        let key = store
+            .insert_run(
+                &sample_run(committed_scope()),
+                &[sample_segment(0, "ext-0")],
+            )
+            .expect("insert after migration");
+        let stored = store.get_run(&key).expect("get").expect("present");
+        assert_eq!(stored.segments.len(), 1);
         cleanup(&path);
     }
 

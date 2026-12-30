@@ -181,21 +181,23 @@ The two hosted-design crates were removed in the local-first refactor (ADR-0001/
 
 ## 📄 Review IR and local identity defaults
 
-The review document is the versioned Review IR. The writer emits schema version `3` only. The reader accepts version `3` natively, version `2` through the field-rename migration below, and version `1` through the v1 migration below, so existing fixtures keep working. Any other major version is rejected. The accepted direction (ADR-0035) moves the writer to schema version `4` — adding optional finding `category`/`suggestion`/`fingerprint`/`source` fields plus `blast_radius`, `effort`, and `requirement_coverage` — with migration from `3`, `2`, and `1`; unknown majors keep failing closed.
+The review document is the versioned Review IR. The writer emits schema version `4` only (ADR-0035): optional finding `category`/`suggestion`/`fingerprint`/`source` fields plus `blast_radius`, `effort`, and `requirement_coverage` (`RequirementCoverage`). The reader accepts version `4` natively, versions `3`, `2`, and `1` through the migrations below, so existing fixtures keep working. Any other major version is rejected — unknown majors fail closed.
 
 A review document carries:
 
-- `schema_version` (`"3"` when written by this build)
+- `schema_version` (`"4"` when written by this build)
 - `review_id`
 - `repository` with `owner`, `name`, and numeric `id`
 - `pull_request` with `number` and `url`
 - `base_sha` and `head_sha`
 - `generated_at`
-- `summary` with `title`, a structured `prologue` object, and `risk_context`
+- `summary` with `title`, a structured `prologue` object, `risk_context`, and `requirement_coverage` (list of `{criterion, status, evidence}` with status `satisfied`, `missing`, or `unclear`; empty when absent)
 - `segments`, each with `id`, `title`, `summary`, `file_paths`, `hunk_refs`, `key_changes`, `risk`, `risk_reasons`, `finding_ids`, and `clearance_note`
 - `files`, each with `path`, `status`, `additions`, and `deletions`
-- `findings`, each with stable `id`, `severity`, `title`, `body`, `file_path`, line range, `side`, `confidence`, and `evidence`
+- `findings`, each with stable `id`, `severity`, `title`, `body`, `file_path`, line range, `side`, `confidence`, and `evidence`, plus v4 `category` (closed set: `bug`, `security`, `performance`, `maintainability`, `test`, `style`, `documentation`, `requirement_gap`, `scope_drift`, `incompatibility`, `other`; default `other`), `suggestion` (optional remediation text), `fingerprint` (optional 12-hex canonical dedup key: `sha256(file|line|normalised_body)[:12]`, body whitespace-collapsed, lowercased, truncated to 80 characters — the same recipe for every source), and `source` (`llm`, `lint`, `sast`, or `graph`; default `llm`)
 - `quality` with `status` (`full` or `degraded`) and `warnings`. Absent `quality` defaults to a full report with no warnings.
+- `blast_radius` (optional, pipeline-stamped) with `level` (`small`, `medium`, or `large`) and `reasons`
+- `effort` (optional, pipeline-stamped) with `mode` (`auto`, `fast`, `balanced`, or `deep`), `estimated_calls`, and `estimated_tokens`
 
 ### Structured prologue and segments
 
@@ -312,7 +314,7 @@ Rules that follow from the defaults:
 
 ### Validation rules
 
-- `schema_version` `"3"` parses natively, `"2"` and `"1"` migrate as described above, and any other major version is rejected.
+- `schema_version` `"4"` parses natively, `"3"`, `"2"`, and `"1"` migrate as described above, and any other major version is rejected.
 - Unknown fields are denied. A typo fails closed instead of being silently dropped.
 - Agent-produced text is sanitized before strict IR validation: unknown keys stripped at every level, segment files rescued to file_paths; file/feedback/config inputs remain deny-unknown strict.
 - `base_sha` and `head_sha` are required.

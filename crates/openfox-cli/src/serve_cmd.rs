@@ -152,7 +152,7 @@ fn review_from_run(stored: &StoredRun) -> Review {
         })
         .collect();
     Review {
-        schema_version: "3".to_owned(),
+        schema_version: openfox_schema::SCHEMA_VERSION.to_owned(),
         review_id: stored.run.scope.scope_key(),
         repository: openfox_schema::Repository {
             owner: String::new(),
@@ -174,11 +174,14 @@ fn review_from_run(stored: &StoredRun) -> Review {
             title: format!("Review {}", stored.run.scope.scope_key()),
             prologue,
             risk_context: String::new(),
+            requirement_coverage: Vec::new(),
         },
         segments,
         files,
         findings,
         quality: openfox_schema::QualityReport::default(),
+        blast_radius: None,
+        effort: None,
     }
 }
 

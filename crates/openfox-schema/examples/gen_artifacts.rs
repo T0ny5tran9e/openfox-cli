@@ -3,12 +3,13 @@
 //! Run from the workspace root:
 //!   cargo run -p openfox-schema --example gen_artifacts
 
-use openfox_schema::review::stable_finding_id;
+use openfox_schema::review::{finding_fingerprint, stable_finding_id};
 use openfox_schema::{
-    Complexity, ComplexityLevel, DiffSide, Feedback, FileEntry, Finding, FocusArea,
-    FocusAreaSeverity, FocusAreaType, HunkRef, KeyChange, LineRef, LineRefSide, Prologue,
-    PrologueKeyChange, PullRequest, QualityReport, QualityStatus, Repository, Review, RiskLevel,
-    Segment, Severity, Summary,
+    BlastRadius, BlastRadiusLevel, Complexity, ComplexityLevel, DiffSide, EffortMode, Feedback,
+    FileEntry, Finding, FindingCategory, FindingSource, FocusArea, FocusAreaSeverity,
+    FocusAreaType, HunkRef, KeyChange, LineRef, LineRefSide, Prologue, PrologueKeyChange,
+    PullRequest, QualityReport, QualityStatus, Repository, RequirementCoverage, RequirementStatus,
+    Review, ReviewEffort, RiskLevel, Segment, Severity, Summary,
 };
 use schemars::schema_for;
 
@@ -67,6 +68,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }),
             },
             risk_context: "Areas requiring attention".to_owned(),
+            requirement_coverage: vec![RequirementCoverage {
+                criterion: "Invalid states are rejected at construction".to_owned(),
+                status: RequirementStatus::Satisfied,
+                evidence: vec![
+                    "src/model.rs:20-24 validates inputs at construction".to_owned(),
+                    "finding_001 covers the unchecked boundary".to_owned(),
+                ],
+            }],
         },
         segments: vec![Segment {
             id: "segment_001".to_owned(),
@@ -133,6 +142,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 side: DiffSide::Right,
                 confidence: 0.84,
                 evidence: vec!["Relevant code or diff evidence".to_owned()],
+                category: FindingCategory::Bug,
+                suggestion: None,
+                fingerprint: Some(finding_fingerprint(
+                    "src/model.rs",
+                    20,
+                    "Explain the issue and evidence.",
+                )),
+                source: FindingSource::Llm,
             },
             Finding {
                 id: finding_two,
@@ -145,12 +162,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 side: DiffSide::Left,
                 confidence: 0.95,
                 evidence: vec!["Removed guard in the old revision".to_owned()],
+                category: FindingCategory::Security,
+                suggestion: Some(
+                    "Validate the input at the boundary before constructing the model.".to_owned(),
+                ),
+                fingerprint: Some(finding_fingerprint(
+                    "src/main.rs",
+                    5,
+                    "The new call site skips validation.",
+                )),
+                source: FindingSource::Llm,
             },
         ],
         quality: QualityReport {
             status: QualityStatus::Full,
             warnings: Vec::new(),
         },
+        blast_radius: Some(BlastRadius {
+            level: BlastRadiusLevel::Large,
+            reasons: vec![
+                "Invalid states reached production paths.".to_owned(),
+                "Two call sites bypass the validating constructor.".to_owned(),
+            ],
+        }),
+        effort: Some(ReviewEffort {
+            mode: EffortMode::Balanced,
+            estimated_calls: 2,
+            estimated_tokens: 4096,
+        }),
     };
 
     review.validate()?;

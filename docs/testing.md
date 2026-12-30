@@ -8,7 +8,7 @@ This document lists the checks that prove OpenFox v1 behaves as specified in `do
 cargo test --workspace
 ```
 
-- `openfox-schema` tests pin the Review IR v3 and feedback shapes, deny unknown fields, reject unknown schema versions, migrate v1 and v2 documents to v3 (prologue string to `outcome`, validated segment `risk`; absent v2 fields defaulted, v2 fixture fields exercised), and accept the local identity defaults (repository owner empty, name `local`, ID `0`; pull request number `0`, URL empty); and reject `segments` nested inside `summary` with a hint naming the nesting mistake in both v1 and v2 arms (ADR-0021).
+- `openfox-schema` tests pin the Review IR v4 and feedback shapes, deny unknown fields, reject unknown schema versions, migrate v1, v2, and v3 documents to v4 (prologue string to `outcome`, validated segment `risk`; absent later-version fields defaulted, v2 fixture fields exercised), and accept the local identity defaults (repository owner empty, name `local`, ID `0`; pull request number `0`, URL empty); and reject `segments` nested inside `summary` with a hint naming the nesting mistake in both v1 and v2 arms (ADR-0021).
 - `openfox-diff` tests cover base and head resolution, the `-z` inventory format, patch parsing, empty-diff handling against temporary Git repositories created inside the test, default-ignore plus `.openfoxignore` marking (negation re-includes, anchored and parent patterns), and snapshot serde round-trip with legacy sidecars defaulting `ignored` to false.
 - `openfox-core` tests pin stable ID determinism: the same input yields the same ID across runs and machines.
 - `openfox-feedback` tests cover schema validation and stale rejection by generation and by head SHA.

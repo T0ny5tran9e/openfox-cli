@@ -20,6 +20,28 @@
     "base_sha": {
       "type": "string"
     },
+    "blast_radius": {
+      "description": "Deterministic blast radius of the change, stamped by the pipeline — never the model (v4; absent in v1–v3 documents, which default to `None` through migration).",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/BlastRadius"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "effort": {
+      "description": "Deterministic effort estimate, stamped by the pre-LLM estimator (v4; absent in v1–v3 documents).",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ReviewEffort"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "files": {
       "type": "array",
       "items": {
@@ -42,7 +64,7 @@
       "$ref": "#/definitions/PullRequest"
     },
     "quality": {
-      "description": "Quality-tier outcome. Absent in v1/v2 documents (migrations re-emit as v3); defaults to a full report with no warnings.",
+      "description": "Quality-tier outcome. Absent in v1/v2 documents (migrations re-emit as v4); defaults to a full report with no warnings.",
       "default": {
         "status": "full",
         "warnings": []
@@ -74,6 +96,36 @@
   },
   "additionalProperties": false,
   "definitions": {
+    "BlastRadius": {
+      "description": "Deterministic blast radius of the whole change: how far a defect here can travel. Stamped by the pipeline, never by the model.",
+      "type": "object",
+      "required": [
+        "level"
+      ],
+      "properties": {
+        "level": {
+          "$ref": "#/definitions/BlastRadiusLevel"
+        },
+        "reasons": {
+          "description": "Contributing factors, in the estimator's own words.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "BlastRadiusLevel": {
+      "description": "Blast-radius band: `small` (contained), `medium` (reachable), `large` (wide fan-out or sensitive paths).",
+      "type": "string",
+      "enum": [
+        "small",
+        "medium",
+        "large"
+      ]
+    },
     "Complexity": {
       "description": "Model-authored complexity assessment of the whole change.",
       "type": "object",
@@ -107,6 +159,16 @@
       "enum": [
         "LEFT",
         "RIGHT"
+      ]
+    },
+    "EffortMode": {
+      "description": "Review effort mode: `auto` picks by blast/churn, `fast` is single-shot, `balanced` is the segmented path, `deep` is research-preview rounds.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "fast",
+        "balanced",
+        "deep"
       ]
     },
     "FileEntry": {
@@ -157,6 +219,15 @@
         "body": {
           "type": "string"
         },
+        "category": {
+          "description": "What the finding is about (v4; defaults to `other` when a v1–v3 document never asserted it). `incompatibility` is the cross-repo conflict category.",
+          "default": "other",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindingCategory"
+            }
+          ]
+        },
         "confidence": {
           "type": "number",
           "format": "double"
@@ -175,6 +246,13 @@
         "file_path": {
           "type": "string"
         },
+        "fingerprint": {
+          "description": "Canonical cross-run identity of this finding (v4; pipeline-stamped, never model-authored): 12 hex chars of `sha256(file|line|normalised_body)` via [`finding_fingerprint`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -184,16 +262,59 @@
         "side": {
           "$ref": "#/definitions/DiffSide"
         },
+        "source": {
+          "description": "Which surface produced the finding (v4; defaults to `llm`).",
+          "default": "llm",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindingSource"
+            }
+          ]
+        },
         "start_line": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "suggestion": {
+          "description": "Proposed remediation text (v4; absent unless authored). Validated against the finding's hunk by the pipeline, never applied.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "title": {
           "type": "string"
         }
       },
       "additionalProperties": false
+    },
+    "FindingCategory": {
+      "description": "What a finding is about. The closed v4 category set; unknown spellings fail closed rather than being coerced.",
+      "type": "string",
+      "enum": [
+        "bug",
+        "security",
+        "performance",
+        "maintainability",
+        "test",
+        "style",
+        "documentation",
+        "requirement_gap",
+        "scope_drift",
+        "incompatibility",
+        "other"
+      ]
+    },
+    "FindingSource": {
+      "description": "Which surface produced a finding: the model (`llm`), a linter (`lint`), a SAST tool (`sast`), or the deterministic code graph (`graph`).",
+      "type": "string",
+      "enum": [
+        "llm",
+        "lint",
+        "sast",
+        "graph"
+      ]
     },
     "FocusArea": {
       "description": "A place where reviewers should concentrate attention.",
@@ -474,6 +595,66 @@
       },
       "additionalProperties": false
     },
+    "RequirementCoverage": {
+      "description": "One linked-spec criterion and whether the review found it covered.",
+      "type": "object",
+      "required": [
+        "criterion",
+        "status"
+      ],
+      "properties": {
+        "criterion": {
+          "type": "string"
+        },
+        "evidence": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "$ref": "#/definitions/RequirementStatus"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RequirementStatus": {
+      "description": "How well a review covered one linked-spec criterion.",
+      "type": "string",
+      "enum": [
+        "satisfied",
+        "missing",
+        "unclear"
+      ]
+    },
+    "ReviewEffort": {
+      "description": "Pre-LLM effort estimate for the run: which generation path will be used and what it is expected to cost. Stamped by the estimator.",
+      "type": "object",
+      "required": [
+        "estimated_calls",
+        "estimated_tokens",
+        "mode"
+      ],
+      "properties": {
+        "estimated_calls": {
+          "description": "Expected provider calls for this run.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "estimated_tokens": {
+          "description": "Expected total tokens for this run.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "mode": {
+          "$ref": "#/definitions/EffortMode"
+        }
+      },
+      "additionalProperties": false
+    },
     "RiskLevel": {
       "description": "Consequence-if-missed risk of a segment.",
       "type": "string",
@@ -577,6 +758,14 @@
       "properties": {
         "prologue": {
           "$ref": "#/definitions/Prologue"
+        },
+        "requirement_coverage": {
+          "description": "Linked-spec coverage rows the review asserted (v4; empty in v1–v3 documents, which default through migration). One row per extracted criterion — never named \"coverage\" alone downstream.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RequirementCoverage"
+          }
         },
         "risk_context": {
           "type": "string"

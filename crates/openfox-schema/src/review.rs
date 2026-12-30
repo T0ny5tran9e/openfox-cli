@@ -11,10 +11,11 @@ use crate::validate::{
 };
 
 /// The schema version this build writes and accepts natively.
-pub const SCHEMA_VERSION: &str = "3";
+pub const SCHEMA_VERSION: &str = "4";
 
 /// Previous schema versions, accepted only through migration in
 /// [`Review::parse`].
+const V3_SCHEMA_VERSION: &str = "3";
 const V2_SCHEMA_VERSION: &str = "2";
 const V1_SCHEMA_VERSION: &str = "1";
 
@@ -34,9 +35,18 @@ pub struct Review {
     pub files: Vec<FileEntry>,
     pub findings: Vec<Finding>,
     /// Quality-tier outcome. Absent in v1/v2 documents (migrations re-emit
-    /// as v3); defaults to a full report with no warnings.
+    /// as v4); defaults to a full report with no warnings.
     #[serde(default)]
     pub quality: QualityReport,
+    /// Deterministic blast radius of the change, stamped by the pipeline —
+    /// never the model (v4; absent in v1–v3 documents, which default to
+    /// `None` through migration).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blast_radius: Option<BlastRadius>,
+    /// Deterministic effort estimate, stamped by the pre-LLM estimator
+    /// (v4; absent in v1–v3 documents).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ReviewEffort>,
 }
 
 /// Quality-tier outcome of a review: `full` when every quality floor was
@@ -93,6 +103,30 @@ pub struct Summary {
     pub title: String,
     pub prologue: Prologue,
     pub risk_context: String,
+    /// Linked-spec coverage rows the review asserted (v4; empty in v1–v3
+    /// documents, which default through migration). One row per extracted
+    /// criterion — never named "coverage" alone downstream.
+    #[serde(default)]
+    pub requirement_coverage: Vec<RequirementCoverage>,
+}
+
+/// One linked-spec criterion and whether the review found it covered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RequirementCoverage {
+    pub criterion: String,
+    pub status: RequirementStatus,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+}
+
+/// How well a review covered one linked-spec criterion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RequirementStatus {
+    Satisfied,
+    Missing,
+    Unclear,
 }
 
 /// Structured prologue: why the change was made, what it does, the key
@@ -310,6 +344,98 @@ pub struct Finding {
     pub side: DiffSide,
     pub confidence: f64,
     pub evidence: Vec<String>,
+    /// What the finding is about (v4; defaults to `other` when a v1–v3
+    /// document never asserted it). `incompatibility` is the cross-repo
+    /// conflict category.
+    #[serde(default)]
+    pub category: FindingCategory,
+    /// Proposed remediation text (v4; absent unless authored). Validated
+    /// against the finding's hunk by the pipeline, never applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+    /// Canonical cross-run identity of this finding (v4; pipeline-stamped,
+    /// never model-authored): 12 hex chars of
+    /// `sha256(file|line|normalised_body)` via [`finding_fingerprint`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    /// Which surface produced the finding (v4; defaults to `llm`).
+    #[serde(default)]
+    pub source: FindingSource,
+}
+
+/// What a finding is about. The closed v4 category set; unknown spellings
+/// fail closed rather than being coerced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingCategory {
+    Bug,
+    Security,
+    Performance,
+    Maintainability,
+    Test,
+    Style,
+    Documentation,
+    RequirementGap,
+    ScopeDrift,
+    Incompatibility,
+    #[default]
+    Other,
+}
+
+/// Which surface produced a finding: the model (`llm`), a linter (`lint`),
+/// a SAST tool (`sast`), or the deterministic code graph (`graph`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FindingSource {
+    #[default]
+    Llm,
+    Lint,
+    Sast,
+    Graph,
+}
+
+/// Deterministic blast radius of the whole change: how far a defect here
+/// can travel. Stamped by the pipeline, never by the model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlastRadius {
+    pub level: BlastRadiusLevel,
+    /// Contributing factors, in the estimator's own words.
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+/// Blast-radius band: `small` (contained), `medium` (reachable), `large`
+/// (wide fan-out or sensitive paths).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BlastRadiusLevel {
+    Small,
+    Medium,
+    Large,
+}
+
+/// Pre-LLM effort estimate for the run: which generation path will be
+/// used and what it is expected to cost. Stamped by the estimator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewEffort {
+    pub mode: EffortMode,
+    /// Expected provider calls for this run.
+    pub estimated_calls: u64,
+    /// Expected total tokens for this run.
+    pub estimated_tokens: u64,
+}
+
+/// Review effort mode: `auto` picks by blast/churn, `fast` is single-shot,
+/// `balanced` is the segmented path, `deep` is research-preview rounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EffortMode {
+    Auto,
+    Fast,
+    Balanced,
+    Deep,
 }
 
 /// Derive a finding ID that is stable within a review.
@@ -330,14 +456,33 @@ pub fn stable_finding_id(
     )
 }
 
+/// The ONE canonical finding-fingerprint recipe shared by every source
+/// (`llm`, `lint`, `sast`, `graph`): 12 hex characters of
+/// `sha256(file|line|normalised_body)`, where the body is
+/// whitespace-collapsed, lowercased, and truncated to 80 characters
+/// (PR-Agent `inline_comment_dedup.py`).
+///
+/// Lint/SARIF findings synthesise `body` as `rule_id + snippet` and apply
+/// this same recipe, so a twin posted by two sources deduplicates.
+#[must_use]
+pub fn finding_fingerprint(file_path: &str, line: u64, body: &str) -> String {
+    let normalised = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let normalised: String = normalised.to_lowercase().chars().take(80).collect();
+    let key = format!("{file_path}|{line}|{normalised}");
+    let digest = openfox_core::ids::sha256_hex(key.as_bytes());
+    digest[..12].to_owned()
+}
+
 impl Review {
-    /// Parse and validate a Review IR document. Native v3 documents parse
-    /// directly; v2 documents are migrated by renaming the segment and
-    /// clearance fields and the focus-area enum values; v1 documents are
-    /// migrated (prologue string becomes `prologue.outcome`, segment `risk`
-    /// strings become [`RiskLevel`], new fields default). All migrations
-    /// re-emit as v3. Any other major version is rejected. Any failure is
-    /// exit-code-4 class.
+    /// Parse and validate a Review IR document. Native v4 documents parse
+    /// directly; v3 documents are migrated by re-stamping the version (v4
+    /// is additive, so every new field defaults); v2 documents are
+    /// migrated by renaming the segment and clearance fields and the
+    /// focus-area enum values, then chained through the v3 migration; v1
+    /// documents are migrated (prologue string becomes `prologue.outcome`,
+    /// segment `risk` strings become [`RiskLevel`], new fields default).
+    /// All migrations re-emit as v4. Any other major version is rejected.
+    /// Any failure is exit-code-4 class.
     pub fn parse(input: &str) -> Result<Self, SchemaError> {
         #[derive(Deserialize)]
         struct VersionPeek {
@@ -353,6 +498,7 @@ impl Review {
                 review.validate()?;
                 Ok(review)
             }
+            V3_SCHEMA_VERSION => Self::migrate_v3(input),
             V2_SCHEMA_VERSION => Self::migrate_v2(input),
             V1_SCHEMA_VERSION => Self::migrate_v1(input),
             found => Err(SchemaError::UnsupportedVersion {
@@ -384,9 +530,29 @@ impl Review {
             })
     }
 
-    /// Migrate a v2 document to v3 by renaming the v2 field/enum spellings
+    /// Migrate a v3 document to v4. v4 is strictly additive over v3 —
+    /// `blast_radius`, `effort`, `requirement_coverage`, and the four
+    /// finding fields all carry serde defaults — so migration re-stamps
+    /// the version and re-parses through the native arm, giving the
+    /// migrated document exactly the validation a natively authored v4
+    /// document receives.
+    fn migrate_v3(input: &str) -> Result<Self, SchemaError> {
+        let mut value: serde_json::Value =
+            serde_json::from_str(input).map_err(SchemaError::from_serde)?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "schema_version".to_owned(),
+                serde_json::Value::String(SCHEMA_VERSION.to_owned()),
+            );
+        }
+        let text = serde_json::to_string(&value).map_err(SchemaError::from_serde)?;
+        Self::parse(&text)
+    }
+
+    /// Migrate a v2 document to v4 by renaming the v2 field/enum spellings
     /// (`chapters`→`segments`, `checked_clear`→`clearance_note`, and the
-    /// three renamed focus-area types), then re-parsing as v3.
+    /// three renamed focus-area types), re-stamping as v3, then chaining
+    /// through [`Self::migrate_v3`].
     fn migrate_v2(input: &str) -> Result<Self, SchemaError> {
         fn rename(value: &mut serde_json::Value) {
             match value {
@@ -424,16 +590,18 @@ impl Review {
         if let Some(object) = value.as_object_mut() {
             object.insert(
                 "schema_version".to_owned(),
-                serde_json::Value::String(SCHEMA_VERSION.to_owned()),
+                serde_json::Value::String(V3_SCHEMA_VERSION.to_owned()),
             );
         }
         let text = serde_json::to_string(&value).map_err(SchemaError::from_serde)?;
         Self::parse(&text)
     }
 
-    /// Migrate a v1 document to v3. The v1 prologue prose is preserved as
-    /// `prologue.outcome`; motivation, root cause, and diagram stay absent
-    /// because a v1 document never asserted them.
+    /// Migrate a v1 document to the current version. The v1 prologue prose
+    /// is preserved as `prologue.outcome`; motivation, root cause, and
+    /// diagram stay absent because a v1 document never asserted them. The
+    /// migrated struct is built directly at [`SCHEMA_VERSION`] (v3→v4 is a
+    /// pure re-stamp, so there is nothing extra for the chain to transform).
     fn migrate_v1(input: &str) -> Result<Self, SchemaError> {
         if let Some(err) = Self::nested_summary_hint(input) {
             return Err(err);
@@ -474,6 +642,7 @@ impl Review {
                     ..Prologue::default()
                 },
                 risk_context: v1.summary.risk_context,
+                requirement_coverage: Vec::new(),
             },
             segments,
             files: v1.files,
@@ -482,6 +651,8 @@ impl Review {
                 status: QualityStatus::Degraded,
                 warnings: vec!["migrated from schema v1; quality not assessed".to_owned()],
             },
+            blast_radius: None,
+            effort: None,
         };
         review.validate()?;
         Ok(review)

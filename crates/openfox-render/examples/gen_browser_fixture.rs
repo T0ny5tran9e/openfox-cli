@@ -12,9 +12,10 @@ use std::path::Path;
 
 use openfox_diff::{ChangedFile, DiffLine, DiffSnapshot, FileStatus, Hunk, LineKind};
 use openfox_schema::{
-    Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FocusArea, FocusAreaSeverity,
-    FocusAreaType, KeyChange, LineRef, LineRefSide, Prologue, PrologueKeyChange, PullRequest,
-    QualityReport, Repository, Review, RiskLevel, Segment, Severity, Summary,
+    Complexity, ComplexityLevel, DiffSide, FileEntry, Finding, FindingCategory, FindingSource,
+    FocusArea, FocusAreaSeverity, FocusAreaType, KeyChange, LineRef, LineRefSide, Prologue,
+    PrologueKeyChange, PullRequest, QualityReport, Repository, Review, RiskLevel, Segment,
+    Severity, Summary,
 };
 
 struct Spec<'a> {
@@ -38,6 +39,10 @@ fn finding(id: &str, title: &str, body: &str, spec: Spec<'_>) -> Finding {
         side: DiffSide::Right,
         confidence: spec.confidence,
         evidence: spec.evidence.iter().map(|s| (*s).to_owned()).collect(),
+        category: FindingCategory::Other,
+        suggestion: None,
+        fingerprint: None,
+        source: FindingSource::Llm,
     }
 }
 
@@ -53,7 +58,7 @@ fn line(kind: LineKind, content: &str, old: Option<u32>, new: Option<u32>) -> Di
 
 fn review() -> Review {
     Review {
-        schema_version: "3".to_owned(),
+        schema_version: "4".to_owned(),
         review_id: "review_browser1".to_owned(),
         repository: Repository {
             owner: "example".to_owned(),
@@ -110,6 +115,7 @@ fn review() -> Review {
                 }),
             },
             risk_context: "Areas requiring attention".to_owned(),
+            requirement_coverage: Vec::new(),
         },
         segments: vec![
             Segment {
@@ -234,6 +240,8 @@ fn review() -> Review {
             ),
         ],
         quality: QualityReport::default(),
+        blast_radius: None,
+        effort: None,
     }
 }
 

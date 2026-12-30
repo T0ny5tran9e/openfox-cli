@@ -176,11 +176,14 @@ fn empty_review(input: &OrchestrationInput, snapshot: &DiffSnapshot, review_id: 
                 ..Prologue::default()
             },
             risk_context: EMPTY_REVIEW_RISK_CONTEXT.to_owned(),
+            requirement_coverage: Vec::new(),
         },
         segments: Vec::new(),
         files: Vec::<FileEntry>::new(),
         findings: Vec::new(),
         quality: QualityReport::default(),
+        blast_radius: None,
+        effort: None,
     }
 }
 
@@ -217,6 +220,8 @@ fn sanitize_model_review_json(text: &str) -> String {
             "files",
             "findings",
             "quality",
+            "blast_radius",
+            "effort",
         ],
     );
     if let Some(repository) = root.get_mut("repository").and_then(Value::as_object_mut) {
@@ -226,7 +231,10 @@ fn sanitize_model_review_json(text: &str) -> String {
         retain_only(pull_request, &["number", "url"]);
     }
     if let Some(summary) = root.get_mut("summary").and_then(Value::as_object_mut) {
-        retain_only(summary, &["title", "prologue", "risk_context"]);
+        retain_only(
+            summary,
+            &["title", "prologue", "risk_context", "requirement_coverage"],
+        );
         // Rescue a v1-shaped bare-string prologue as the v2 outcome.
         if let Some(prologue) = summary.get_mut("prologue")
             && let Value::String(text) = prologue
@@ -466,6 +474,10 @@ fn sanitize_model_review_json(text: &str) -> String {
                         "side",
                         "confidence",
                         "evidence",
+                        "category",
+                        "suggestion",
+                        "fingerprint",
+                        "source",
                     ],
                 );
                 let normalized =
@@ -523,6 +535,42 @@ fn chunk_snapshots(snapshot: &DiffSnapshot) -> Vec<DiffSnapshot> {
 
 fn use_segmented(snapshot: &DiffSnapshot) -> bool {
     format_prep_snapshot(snapshot).len() > SEGMENTED_DIFF_BYTES_THRESHOLD
+}
+
+/// Build the segmented candidate base document: the deterministic
+/// skeleton the merged model output is parsed against. Always stamped
+/// with the current [`openfox_schema::SCHEMA_VERSION`] so the finalize
+/// path can never see a stale major (the historical `"2"` skew).
+fn segment_candidate(
+    input: &OrchestrationInput,
+    snapshot: &DiffSnapshot,
+    review_id: &str,
+    summary: Value,
+    segments: &[Segment],
+    files_json: Vec<Value>,
+    findings: &[Finding],
+) -> Value {
+    serde_json::json!({
+        "schema_version": openfox_schema::SCHEMA_VERSION,
+        "review_id": review_id,
+        "repository": {
+            "owner": input.repository_owner,
+            "name": input.repository_name,
+            "id": input.repository_id,
+        },
+        "pull_request": {
+            "number": input.pull_request_number,
+            "url": input.pull_request_url,
+        },
+        "base_sha": snapshot.base_sha,
+        "head_sha": snapshot.head_sha,
+        "generated_at": input.generated_at,
+        "summary": summary,
+        "segments": serde_json::to_value(segments).unwrap_or(Value::Array(Vec::new())),
+        "files": files_json,
+        "findings": serde_json::to_value(findings).unwrap_or(Value::Array(Vec::new())),
+        "quality": {"status": "full", "warnings": []},
+    })
 }
 
 /// Segmented generation: bounded per-chunk calls (each chunk's
@@ -646,27 +694,9 @@ async fn run_segmented_review<P: ReviewProvider + ?Sized>(
             })
         })
         .collect();
-    let mut candidate = serde_json::json!({
-        "schema_version": "2",
-        "review_id": review_id,
-        "repository": {
-            "owner": input.repository_owner,
-            "name": input.repository_name,
-            "id": input.repository_id,
-        },
-        "pull_request": {
-            "number": input.pull_request_number,
-            "url": input.pull_request_url,
-        },
-        "base_sha": snapshot.base_sha,
-        "head_sha": snapshot.head_sha,
-        "generated_at": input.generated_at,
-        "summary": summary,
-        "segments": serde_json::to_value(&segments).unwrap_or(Value::Array(Vec::new())),
-        "files": files_json,
-        "findings": serde_json::to_value(&findings).unwrap_or(Value::Array(Vec::new())),
-        "quality": {"status": "full", "warnings": []},
-    });
+    let mut candidate = segment_candidate(
+        input, snapshot, review_id, summary, &segments, files_json, &findings,
+    );
 
     let expected = ExpectedIdentity {
         review_id,
@@ -826,4 +856,56 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
         snapshot,
         provider_response: Some(response),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate_input() -> OrchestrationInput {
+        OrchestrationInput {
+            repo: PathBuf::from("."),
+            base_ref: "main".to_owned(),
+            head_ref: "feature".to_owned(),
+            model_id: "provider/model".to_owned(),
+            generated_at: "2026-01-01T00:00:00Z".to_owned(),
+            generation: None,
+            repository_id: 123,
+            repository_owner: "octo".to_owned(),
+            repository_name: "demo".to_owned(),
+            pull_request_number: 42,
+            pull_request_url: "https://example.invalid/octo/demo/pull/42".to_owned(),
+            bounds: BoundedExecution::new(std::time::Duration::from_secs(1), 1_000),
+            feedback: None,
+        }
+    }
+
+    /// The segmented candidate must be stamped with the current schema
+    /// version: a stale literal here would migrate silently and mask a
+    /// prompt/parse skew (the historical `"2"` bug).
+    #[test]
+    fn segment_candidate_stamps_current_schema_version() {
+        let input = candidate_input();
+        let snapshot = DiffSnapshot {
+            base_sha: "1111111111111111111111111111111111111111".to_owned(),
+            head_sha: "2222222222222222222222222222222222222222".to_owned(),
+            files: Vec::new(),
+        };
+        let candidate = segment_candidate(
+            &input,
+            &snapshot,
+            "review_test",
+            serde_json::json!({"title": "x", "prologue": {}, "risk_context": "x"}),
+            &[],
+            Vec::new(),
+            &[],
+        );
+        assert_eq!(candidate["schema_version"], openfox_schema::SCHEMA_VERSION);
+        assert_eq!(candidate["schema_version"], "4");
+        // The candidate must parse through the strict native arm: a
+        // version drift would let migration paper over a shape error.
+        let text = serde_json::to_string(&candidate).expect("candidate serializes");
+        let review = Review::parse(&text).expect("candidate parses natively");
+        assert_eq!(review.schema_version, "4");
+    }
 }

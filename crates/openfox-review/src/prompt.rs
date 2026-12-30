@@ -75,7 +75,7 @@ pub fn build_prompt(
          \n\
          OUTPUT CONTRACT:\n\
          - Output JSON only: no markdown fences, no explanations, no HTML.\n\
-          - \"schema_version\" must be \"2\".\n\
+          - \"schema_version\" must be \"4\".\n\
          - \"base_sha\" must be exactly \"",
     );
     prompt.push_str(context.base_sha);
@@ -172,7 +172,7 @@ pub fn build_prompt(
          - Output ONLY this JSON object - no markdown fences, no commentary, no extra or missing \
          keys; summary and files are required top-level keys.\n\
          {\n\
-         \"schema_version\": \"2\",\n\
+         \"schema_version\": \"4\",\n\
          \"review_id\": \"",
     );
     prompt.push_str(context.review_id);

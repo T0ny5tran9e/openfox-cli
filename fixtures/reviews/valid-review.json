@@ -1,5 +1,5 @@
 {
-  "schema_version": "3",
+  "schema_version": "4",
   "review_id": "review_2873449c0ed7dde9",
   "repository": {
     "owner": "example",
@@ -42,7 +42,17 @@
         "reasoning": "Two files changed with one new invariant."
       }
     },
-    "risk_context": "Areas requiring attention"
+    "risk_context": "Areas requiring attention",
+    "requirement_coverage": [
+      {
+        "criterion": "Invalid states are rejected at construction",
+        "status": "satisfied",
+        "evidence": [
+          "src/model.rs:20-24 validates inputs at construction",
+          "finding_001 covers the unchecked boundary"
+        ]
+      }
+    ]
   },
   "segments": [
     {
@@ -120,7 +130,10 @@
       "confidence": 0.84,
       "evidence": [
         "Relevant code or diff evidence"
-      ]
+      ],
+      "category": "bug",
+      "fingerprint": "a189e2a093be",
+      "source": "llm"
     },
     {
       "id": "finding_79e1086a8dc5a719",
@@ -134,11 +147,27 @@
       "confidence": 0.95,
       "evidence": [
         "Removed guard in the old revision"
-      ]
+      ],
+      "category": "security",
+      "suggestion": "Validate the input at the boundary before constructing the model.",
+      "fingerprint": "0141ecfa76f6",
+      "source": "llm"
     }
   ],
   "quality": {
     "status": "full",
     "warnings": []
+  },
+  "blast_radius": {
+    "level": "large",
+    "reasons": [
+      "Invalid states reached production paths.",
+      "Two call sites bypass the validating constructor."
+    ]
+  },
+  "effort": {
+    "mode": "balanced",
+    "estimated_calls": 2,
+    "estimated_tokens": 4096
   }
 }
