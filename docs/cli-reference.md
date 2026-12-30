@@ -78,12 +78,14 @@ openfox review --project ./p --base main --head HEAD --feedback .openfox/feedbac
 | `--model <provider/model>` | Optional model, forwarded to OpenCode only when given |
 | `--feedback <path>` | Previously validated feedback file, folded into the prompt as data |
 | `--output <path>` | Review IR destination. Without it, `review` prints the IR to stdout and writes no file and no sidecar |
+| `--gate` | Enable CI gate (ADR-0034): exit `1` when any emitted finding meets `[ci].gate_min_severity`; writes outputs and sets `openfox_gate=failed` in `$GITHUB_OUTPUT` |
 
 - The written document carries the local identity defaults from `docs/spec.md` Section 5: repository owner `local`, repository name = the repo directory name (`local` fallback), repository ID `0`, pull request number `0`, pull request URL `local://<repo name>`.
 - Invalid agent output fails validation (exit `4`) and writes no successful review.
 - An empty diff produces a deterministic empty review and makes no agent call.
 - When the review is written to a file, the diff snapshot is also written to `diff.json` next to that file (a regenerable cache, see the `render` section). stdout-only review output writes no sidecar. A sidecar write failure is exit `5`. By contrast, `segments` and `segment` default to `.openfox/review.json` plus the sibling `diff.json`.
-- A degraded-quality review exits `6` after its outputs are written. With file output, `--json` carries the standard outcome keys plus the full `quality` report with `"error": "degraded_quality"`; stdout `review` with `--json` emits the IR itself as the single JSON object (no outcome keys) and still exits `6`.
+- A degraded-quality review exits `6` after its outputs are written. With file output, `--json` carries the standard outcome keys plus the full `quality` report with `"error": "degraded_quality"` and a `posted` object (`summary`, `inline_count`, `demoted_count`, `gate`); stdout `review` with `--json` emits the IR itself as the single JSON object (no outcome keys) and still exits `6`.
+- Posting locations come from `[review] summary_location` (`pr_comment|review_body|job_summary|none`) and `[review] findings_location` (`inline|summary_only|both`). `job_summary` appends to `$GITHUB_STEP_SUMMARY` (no-op + warning when unset). Remote forge posting is wired by the forge adapter (Todo 11); `show` never posts and gains no `posted` field.
 
 ## 🧾 `openfox diff`
 
@@ -175,6 +177,8 @@ openfox show .openfox/agent-output.json --no-export
 | `--export <path>` | HTML export path. Default: `<repo>/.openfox/review.html` |
 | `--no-export` | Store only; skip the HTML export |
 | `--host-html <domain>` | After writing the export, publish it to surge.sh at this bare domain (e.g. `my-review.surge.sh`); conflicts with `--no-export`. See the hosting bullet under `render` |
+
+- `show` never posts to forges and gains no `posted` field in its JSON outcome.
 
 - Coverage is hard: every non-ignored hunk must be referenced by exactly one segment `hunk_refs` entry. Missing, extra, or duplicate hunks fail with exit `4`, listing each offending `filePath`/`oldStart`; nothing is stored and any prior export is untouched. Malformed or mis-shaped JSON — including `segments`/`files`/`findings`/`quality` nested inside `summary` — fails the same exit-`4` schema class with the nesting mistake named in the message (ADR-0021). The segment id `segment-supporting` is reserved — `show` synthesizes that segment for ignored and zero-hunk files listed in `file_paths`. Files already listed in an authored supporting segment are listed again in the synthetic segment (its file list is snapshot-derived). Authored `files[]` counts/status are advisory: `show` overwrites the inventory from the recomputed snapshot before storing/exporting (ADR-0016; the overwrite is silent — show stdout carries no files/overwritten key).
 - Quality floor: after sanitize, a substantive authored segment (at least 20 changed lines across non-ignored files, or at least 3 non-ignored files) with neither a linked finding nor a surviving key change forces `degraded` quality and exit `6` (outputs still written); a `clearance_note` note alone does not satisfy the floor (ADR-0015); docs/config-only segments are floor-exempt (ADR-0023) and the synthetic supporting segment is exempt by construction.

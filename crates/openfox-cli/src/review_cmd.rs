@@ -2,13 +2,17 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use openfox_agent::config_file::load_project_config;
 use openfox_agent::{
     BoundedExecution, FallbackProvider, FlagValues, ReviewProvider, resolve_api_key_from_env,
     resolve_candidates,
 };
 
-use crate::config::{build_provider, resolve_required_config};
+use crate::config::{
+    build_provider, effective_project_config_path, resolve_required_config, user_config_path,
+};
 use crate::error::CliError;
+use crate::posting::{self, FindingsLocation, PostRequest, SummaryLocation};
 use crate::{CmdOutcome, ReviewArgs, degraded_json_string, is_degraded, ok_json_string};
 
 fn map_review_error(err: openfox_review::ReviewError) -> CliError {
@@ -173,9 +177,77 @@ pub(crate) async fn run_review_cmd(
             .validate()
             .map_err(|err| CliError::SchemaClass(err.to_string()))?;
     }
+
+    // Posting/gate config (ADR-0034, plan Todo 7). Missing/invalid config
+    // is exit 2 (load_project_config uses ConfigError).
+    let project_cfg = load_project_config(
+        Some(&effective_project_config_path(&repo)),
+        user_config_path().as_deref(),
+    )
+    .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let summary_location = SummaryLocation::parse(project_cfg.review.summary_location.as_deref())
+        .map_err(CliError::InvalidArgs)?;
+    let findings_location =
+        FindingsLocation::parse(project_cfg.review.findings_location.as_deref())
+            .map_err(CliError::InvalidArgs)?;
+    let policy = openfox_review::policy::ReviewPolicy::from(&project_cfg.review);
+    let routed = openfox_review::policy::route_findings(&review.findings, &policy);
+    let emitted_findings: Vec<openfox_schema::Finding> = routed
+        .inline
+        .iter()
+        .chain(routed.summary_only.iter())
+        .cloned()
+        .collect();
+    let demoted_count = routed.summary_only.len();
+    let gate = posting::evaluate_gate(
+        &emitted_findings,
+        args.gate,
+        project_cfg.ci.gate_min_severity,
+    );
+    let post_req = PostRequest {
+        summary_location,
+        findings_location,
+        gate: gate.clone(),
+        review: &review,
+        routed_findings: &emitted_findings,
+        demoted_count,
+        repo: None,
+        pr_number: None,
+        step_summary_path: None,
+        github_output_path: None,
+    };
+    // No forge wired in real CLI path (T11). Stub-forge tests exercise apply_posting directly.
+    let posted = posting::apply_posting::<openfox_forge::github::GithubForge>(&post_req, None)
+        .await
+        .map_err(|e| CliError::General(e.to_string()))?;
+
     let ir_json = serde_json::to_string(&review)
         .map_err(|err| CliError::General(format!("failed to serialize review IR: {err}")))?;
     let degraded = is_degraded(&review.quality);
+    // ADR-0034: gate failure wins over exit 6; degraded below threshold stays 6.
+    let exit_code = posting::exit_code_for(gate.failed, degraded);
+    let json = if output_path.is_some() {
+        let mut v: serde_json::Value = serde_json::from_str(&if degraded {
+            degraded_json_string(&review.quality)
+        } else {
+            ok_json_string()
+        })
+        .unwrap_or_else(
+            |_| serde_json::json!({"status":"ok","code":0,"error":"success","message":"ok"}),
+        );
+        v["posted"] = serde_json::to_value(&posted).unwrap_or(serde_json::json!({}));
+        // keep status/code/message consistent with actual exit when gate wins
+        if gate.failed {
+            v["status"] = serde_json::json!("error");
+            v["code"] = serde_json::json!(1);
+            v["error"] = serde_json::json!("gate_failed");
+            v["message"] = serde_json::json!("gate threshold met");
+        }
+        v.to_string()
+    } else {
+        // stdout review --json stays RAW IR (no outcome keys)
+        ir_json.clone()
+    };
     Ok(match output_path {
         Some(path) => {
             if path.exists() && !args.force {
@@ -209,18 +281,14 @@ pub(crate) async fn run_review_cmd(
             })?;
             CmdOutcome {
                 human: format!("wrote review {} to {}", review.review_id, path.display()),
-                json: if degraded {
-                    degraded_json_string(&review.quality)
-                } else {
-                    ok_json_string()
-                },
-                exit_code: if degraded { 6 } else { 0 },
+                json,
+                exit_code,
             }
         }
         None => CmdOutcome {
             human: ir_json.clone(),
-            json: ir_json,
-            exit_code: if degraded { 6 } else { 0 },
+            json,
+            exit_code,
         },
     })
 }

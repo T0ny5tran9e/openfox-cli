@@ -34,6 +34,7 @@ mod feedback_cmd;
 mod github_cmd;
 mod host_cmd;
 mod install_cmd;
+mod posting;
 mod probes;
 mod provider_cmd;
 mod review_cmd;
@@ -185,6 +186,9 @@ struct ReviewArgs {
     /// (Todo 22 regeneration; parsed before any provider call).
     #[arg(long)]
     feedback: Option<PathBuf>,
+    /// Gate the run: exit 1 when any emitted finding severity >= [ci].gate_min_severity.
+    #[arg(long)]
+    gate: bool,
 }
 
 #[derive(Debug, clap::Args)]
