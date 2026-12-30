@@ -1,0 +1,17 @@
+{
+  "file": "tests/fixtures/sample.py",
+  "nodes_total": 14,
+  "edges_total": 26,
+  "symbols_by_type": {
+    "Class": 2,
+    "Const": 2,
+    "File": 1,
+    "Function": 2,
+    "Import": 4,
+    "Method": 3
+  },
+  "calls": 4,
+  "imports_edges": 4,
+  "contains_edges": 18,
+  "diagnostics": 0
+}

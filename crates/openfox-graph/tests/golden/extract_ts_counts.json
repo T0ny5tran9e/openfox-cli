@@ -1,0 +1,18 @@
+{
+  "file": "tests/fixtures/sample.ts",
+  "nodes_total": 8,
+  "edges_total": 12,
+  "symbols_by_type": {
+    "Class": 1,
+    "Const": 1,
+    "File": 1,
+    "Function": 1,
+    "Import": 1,
+    "Interface": 1,
+    "Method": 2
+  },
+  "calls": 1,
+  "imports_edges": 1,
+  "contains_edges": 10,
+  "diagnostics": 0
+}

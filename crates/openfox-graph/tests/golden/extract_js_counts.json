@@ -1,0 +1,17 @@
+{
+  "file": "tests/fixtures/sample.js",
+  "nodes_total": 6,
+  "edges_total": 9,
+  "symbols_by_type": {
+    "Class": 1,
+    "Const": 1,
+    "File": 1,
+    "Function": 1,
+    "Import": 1,
+    "Method": 1
+  },
+  "calls": 2,
+  "imports_edges": 1,
+  "contains_edges": 6,
+  "diagnostics": 0
+}

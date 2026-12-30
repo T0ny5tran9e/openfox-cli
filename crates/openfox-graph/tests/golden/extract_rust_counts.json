@@ -1,0 +1,16 @@
+{
+  "file": "tests/fixtures/sample.rs",
+  "nodes_total": 7,
+  "edges_total": 15,
+  "symbols_by_type": {
+    "Class": 1,
+    "File": 1,
+    "Function": 1,
+    "Import": 2,
+    "Method": 2
+  },
+  "calls": 4,
+  "imports_edges": 2,
+  "contains_edges": 9,
+  "diagnostics": 0
+}

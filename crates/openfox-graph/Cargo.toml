@@ -11,6 +11,7 @@ publish.workspace = true
 openfox-core = { path = "../openfox-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 thiserror = "2"
 
 # Graph analysis / extraction deps (used by Todo 13 extractors; added now per plan).
@@ -32,3 +33,4 @@ tree-sitter-go = "0.23"
 
 [dev-dependencies]
 serde_json = "1"
+tempfile = "3"

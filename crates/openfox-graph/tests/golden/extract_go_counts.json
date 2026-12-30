@@ -1,0 +1,16 @@
+{
+  "file": "tests/fixtures/sample.go",
+  "nodes_total": 6,
+  "edges_total": 8,
+  "symbols_by_type": {
+    "Class": 1,
+    "File": 1,
+    "Function": 1,
+    "Import": 2,
+    "Method": 1
+  },
+  "calls": 1,
+  "imports_edges": 2,
+  "contains_edges": 5,
+  "diagnostics": 0
+}
