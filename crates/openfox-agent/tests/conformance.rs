@@ -36,7 +36,12 @@ const MODEL: &str = "fake-model";
 const BIG: usize = 512;
 
 fn ir_unknown_schema() -> String {
-    VALID_IR.replace("\"schema_version\": \"3\"", "\"schema_version\": \"99\"")
+    // Anchor on the live SCHEMA_VERSION so a schema bump (v3 -> v4)
+    // cannot silently turn this case into a no-op replacement.
+    VALID_IR.replace(
+        &format!("\"schema_version\": \"{}\"", openfox_schema::SCHEMA_VERSION),
+        "\"schema_version\": \"99\"",
+    )
 }
 
 // ---------------------------------------------------------------------

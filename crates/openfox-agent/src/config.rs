@@ -169,6 +169,29 @@ fn resolve_parsed(
     project: Option<FileLlmConfig>,
     user: Option<FileLlmConfig>,
 ) -> Result<LlmConfig, ConfigError> {
+    // base_url (ADR-0033): the ONE field whose file order inverts —
+    // flag > env > user config > committed project config. Computed
+    // (and the committed value validated) before provider resolution
+    // so a committed misconfiguration fails closed even when provider
+    // or model is absent. Only the committed project value is
+    // validated: it is the only one that can arrive via a same-repo
+    // PR, so it must be https (http only to loopback, for test
+    // servers) — anything else is exit 2 naming `base_url`.
+    let flag_base_url = non_empty(flags.base_url.clone());
+    let env_base_url = non_empty(env(ENV_BASE_URL));
+    let user_base_url = non_empty(user.as_ref().and_then(|f| non_empty(f.base_url.clone())));
+    let committed_base_url =
+        non_empty(project.as_ref().and_then(|f| non_empty(f.base_url.clone())));
+    let committed_wins =
+        flag_base_url.is_none() && env_base_url.is_none() && user_base_url.is_none();
+    let base_url = flag_base_url
+        .or(env_base_url)
+        .or(user_base_url)
+        .or(committed_base_url);
+    if committed_wins && let Some(url) = &base_url {
+        committed_base_url_allowed(url)?;
+    }
+
     let provider = non_empty(flags.provider.clone())
         .or_else(|| non_empty(env(ENV_PROVIDER)))
         .or_else(|| project.as_ref().and_then(|f| non_empty(f.provider.clone())))
@@ -186,11 +209,6 @@ fn resolve_parsed(
         None if !matches!(provider.as_str(), "direct" | "openai-compatible") => String::new(),
         None => return Err(ConfigError::MissingField { field: "model" }),
     };
-
-    let base_url = non_empty(flags.base_url.clone())
-        .or_else(|| non_empty(env(ENV_BASE_URL)))
-        .or_else(|| project.as_ref().and_then(|f| non_empty(f.base_url.clone())))
-        .or_else(|| user.as_ref().and_then(|f| non_empty(f.base_url.clone())));
 
     let api_key_env = non_empty(flags.api_key_env.clone())
         .or_else(|| non_empty(env(ENV_API_KEY_ENV)))
@@ -292,6 +310,39 @@ fn resolve_parsed(
             providers: fallback_providers,
         },
     })
+}
+
+/// A committed project `base_url` must be https; plain http is
+/// accepted only for loopback hosts (`127.0.0.1`, `localhost`) so
+/// local test servers keep working. Called only when the committed
+/// value actually wins the precedence chain — a value overridden by
+/// flag/env/user config is never honored, so never validated.
+/// Err is exit-2 class naming `base_url`; the offending URL is not
+/// echoed (ADR-0033).
+fn committed_base_url_allowed(url: &str) -> Result<(), ConfigError> {
+    let invalid = || ConfigError::InvalidValue { field: "base_url" };
+    let rest = url
+        .strip_prefix("https://")
+        .map(|rest| (true, rest))
+        .or_else(|| url.strip_prefix("http://").map(|rest| (false, rest)))
+        .ok_or_else(invalid)?;
+    let (https, rest) = rest;
+    // Strip userinfo and port before the path/query/fragment.
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .rsplit('@')
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default();
+    if https || host == "127.0.0.1" || host == "localhost" {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
 }
 
 /// Read the API key named by `config.api_key_env` from the injected

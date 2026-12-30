@@ -173,6 +173,22 @@ pub(crate) async fn run_doctor(repo: &Path) -> Result<CmdOutcome, CliError> {
             });
         }
     };
+    // ADR-0033: is the effective project config git-tracked (can it
+    // arrive via a same-repo PR)? Only a tracked file setting
+    // `[llm] base_url` earns the warning — that value redirects LLM
+    // traffic and must be https (enforced at resolve time).
+    let config_path = crate::config::effective_project_config_path(repo);
+    let tracked = crate::config::config_tracked(repo, &config_path);
+    let mut config_warnings: Vec<&str> = Vec::new();
+    if tracked && crate::config::project_sets_base_url(&config_path) {
+        config_warnings.push("base_url");
+    }
+    let tracked_label = if tracked {
+        "git-tracked"
+    } else {
+        "not git-tracked"
+    };
+    let config_file_line = format!("config file: {} ({tracked_label})", config_path.display());
     let standalone_opt_in =
         matches!(&soft, SoftResolve::Ready(c) if c.opencode_standalone == Some(true));
     let tools: [(&str, Probe); 4] = [
@@ -181,7 +197,16 @@ pub(crate) async fn run_doctor(repo: &Path) -> Result<CmdOutcome, CliError> {
         ("claude", probe_claude().await),
         ("git", probe_version_cmd("git").await),
     ];
-    let mut lines: Vec<String> = vec!["openfox doctor".to_owned(), config_line.clone()];
+    let mut lines: Vec<String> = vec![
+        "openfox doctor".to_owned(),
+        config_line.clone(),
+        config_file_line,
+    ];
+    for warning in &config_warnings {
+        lines.push(format!(
+            "warning: committed config sets [{warning}] — https only (http accepted for loopback); flag/env/user config overrides it"
+        ));
+    }
     let mut entries: Vec<serde_json::Value> = Vec::new();
     for (name, probe) in &tools {
         lines.push(format!("{name}: {}", probe.detail()));
@@ -193,6 +218,8 @@ pub(crate) async fn run_doctor(repo: &Path) -> Result<CmdOutcome, CliError> {
     }
     let json = serde_json::json!({
         "tools": entries,
+        "config_tracked": tracked,
+        "config_warnings": config_warnings,
         "config": match &soft {
             SoftResolve::Ready(config) => serde_json::json!({
                 "status": "valid",

@@ -40,6 +40,11 @@ pub use config::{
     ResolutionInputs, resolve_api_key, resolve_api_key_from_env, resolve_config,
     resolve_config_from_env,
 };
+pub use config_file::{
+    CiSection, DEFAULT_MAX_COST_USD, ForgeSection, GraphSection, IgnoreSection, ProjectConfig,
+    RelatedCompareAgainst, RelatedSection, ReviewLens, ReviewProfile, ReviewSection, ReviewTone,
+    load_project_config,
+};
 pub use direct::{
     DEFAULT_BASE_URL, OpenAiCompatibleConfig, OpenAiCompatibleProvider,
     STRUCTURED_OUTPUT_UNSUPPORTED,

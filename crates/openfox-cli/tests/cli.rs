@@ -265,6 +265,8 @@ const LLM_ENV_VARS: &[&str] = &[
     "OPENFOX_LLM_MAX_OUTPUT_BYTES",
     "OPENFOX_LLM_FALLBACK_ENABLED",
     "OPENFOX_LLM_FALLBACK_PROVIDERS",
+    "OPENFOX_LLM_OPENCODE_STANDALONE",
+    "OPENFOX_CONFIG",
     "OPENFOX_USER_CONFIG",
     "XDG_CONFIG_HOME",
 ];
@@ -409,9 +411,247 @@ fn doctor_exits_zero_with_probed_report() {
     let outcome = json_outcome(&output);
     let tools = outcome["tools"].as_array().expect("tools array");
     assert_eq!(tools.len(), 4, "opencode/pi/claude/git");
+    assert!(
+        outcome["config_tracked"].is_boolean(),
+        "config_tracked boolean present: {outcome}"
+    );
+    assert!(
+        outcome["config_warnings"].is_array(),
+        "config_warnings array present: {outcome}"
+    );
     assert_no_panic(&output);
     let _ = fs::remove_dir_all(&cwd);
     let _ = fs::remove_dir_all(&home);
+}
+
+// ---------------------------------------------------------------------
+// Todo 2: committed `.openfox/config.toml` (ADR-0033) — unknown keys
+// fail closed, doctor reports config_tracked + base_url warning.
+// ---------------------------------------------------------------------
+
+/// Create a fixture repo whose `.openfox/config.toml` is git-tracked
+/// (init + add; no commit/identity needed). Returns `None` when git
+/// is unavailable so the suite stays honest on git-less hosts.
+fn git_tracked_config_fixture(name: &str, config: &str) -> Option<PathBuf> {
+    if !Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return None;
+    }
+    let repo = temp_dir(name);
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    fs::create_dir_all(repo.join(".openfox")).expect("openfox dir");
+    fs::write(repo.join(".openfox").join("config.toml"), config).expect("config file");
+    run_git(&["add", ".openfox/config.toml"]);
+    Some(repo)
+}
+
+#[test]
+fn doctor_reports_config_tracked_boolean() {
+    // Not a git repo (and no config): config_tracked must still exist, false.
+    let cwd = temp_dir("tracked-cwd");
+    let home = temp_dir("tracked-home");
+    let output = clean_command(&["doctor", "--json"], &cwd, &home)
+        .output()
+        .expect("binary runs");
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let outcome = json_outcome(&output);
+    assert_eq!(
+        outcome["config_tracked"],
+        serde_json::json!(false),
+        "no repo -> not tracked: {outcome}"
+    );
+    assert_eq!(
+        outcome["config_warnings"],
+        serde_json::json!([]),
+        "no config -> no warnings: {outcome}"
+    );
+    assert_no_panic(&output);
+
+    // Fixture repo with a committed config: config_tracked true.
+    if let Some(repo) = git_tracked_config_fixture(
+        "tracked-repo",
+        "[llm]\nprovider = \"opencode\"\nmodel = \"m\"\n",
+    ) {
+        let repo_str = repo.to_str().expect("repo path utf8");
+        let output = clean_command(&["doctor", "--json", "--repo", repo_str], &cwd, &home)
+            .output()
+            .expect("binary runs");
+        assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+        let outcome = json_outcome(&output);
+        assert_eq!(
+            outcome["config_tracked"],
+            serde_json::json!(true),
+            "tracked config: {outcome}"
+        );
+        assert_eq!(outcome["config"]["status"], serde_json::json!("valid"));
+        assert_no_panic(&output);
+        let _ = fs::remove_dir_all(&repo);
+    }
+    let _ = fs::remove_dir_all(&cwd);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn doctor_unknown_review_key_exits_two_naming_key() {
+    let cwd = temp_dir("badkey-cwd");
+    let home = temp_dir("badkey-home");
+    fs::create_dir_all(cwd.join(".openfox")).expect("openfox dir");
+    fs::write(
+        cwd.join(".openfox").join("config.toml"),
+        "[review]\nbogus = 1\n",
+    )
+    .expect("config file");
+
+    // Human mode: exit 2, nothing on stdout, the key named on stderr.
+    let output = clean_command(&["doctor"], &cwd, &home)
+        .output()
+        .expect("binary runs");
+    assert_eq!(code(&output), 2, "stderr: {}", stderr(&output));
+    assert!(
+        stdout(&output).is_empty(),
+        "no JSON/text on stdout: {:?}",
+        stdout(&output)
+    );
+    assert!(
+        stderr(&output).contains("bogus"),
+        "stderr names the key: {}",
+        stderr(&output)
+    );
+    assert_no_panic(&output);
+
+    // --json keeps the documented single error-envelope contract.
+    let output = clean_command(&["doctor", "--json"], &cwd, &home)
+        .output()
+        .expect("binary runs");
+    assert_eq!(code(&output), 2, "stderr: {}", stderr(&output));
+    let outcome = json_outcome(&output);
+    assert_eq!(outcome["code"], 2);
+    assert_eq!(outcome["error"], "invalid_args");
+    assert!(
+        stderr(&output).contains("bogus"),
+        "stderr names the key: {}",
+        stderr(&output)
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&cwd);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn doctor_warns_base_url_only_when_tracked_config_sets_it() {
+    let home = temp_dir("bwarn-home");
+    let cwd = temp_dir("bwarn-cwd");
+    let config = "[llm]\nprovider = \"opencode\"\nmodel = \"m\"\nbase_url = \"https://api.example/v1\"\n\n[review]\nverbosity = 2\n";
+
+    // Tracked committed config with https base_url -> warning field.
+    if let Some(repo) = git_tracked_config_fixture("bwarn-repo", config) {
+        let repo_str = repo.to_str().expect("repo path utf8");
+        let output = clean_command(&["doctor", "--json", "--repo", repo_str], &cwd, &home)
+            .output()
+            .expect("binary runs");
+        assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+        let outcome = json_outcome(&output);
+        assert_eq!(outcome["config_tracked"], serde_json::json!(true));
+        let warnings = outcome["config_warnings"]
+            .as_array()
+            .expect("config_warnings array");
+        assert!(
+            warnings.iter().any(|w| w == "base_url"),
+            "base_url warning present: {outcome}"
+        );
+        // Human mode carries the hint too.
+        let output = clean_command(&["doctor", "--repo", repo_str], &cwd, &home)
+            .output()
+            .expect("binary runs");
+        assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+        assert!(
+            stdout(&output).contains("base_url"),
+            "human warning: {}",
+            stdout(&output)
+        );
+        assert_no_panic(&output);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    // Same config, never committed (plain local dir): no warning —
+    // only a tracked file can arrive via a same-repo PR.
+    let local = temp_dir("bwarn-local");
+    fs::create_dir_all(local.join(".openfox")).expect("openfox dir");
+    fs::write(local.join(".openfox").join("config.toml"), config).expect("config");
+    let local_str = local.to_str().expect("local path utf8");
+    let output = clean_command(&["doctor", "--json", "--repo", local_str], &cwd, &home)
+        .output()
+        .expect("binary runs");
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let outcome = json_outcome(&output);
+    assert_eq!(outcome["config_tracked"], serde_json::json!(false));
+    assert_eq!(
+        outcome["config_warnings"],
+        serde_json::json!([]),
+        "untracked config does not warn: {outcome}"
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&local);
+    let _ = fs::remove_dir_all(&cwd);
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn openfox_config_env_override_selects_config_file() {
+    let cwd = temp_dir("ocfg-cwd");
+    let home = temp_dir("ocfg-home");
+
+    // No project config: provider/model are missing.
+    let output = clean_command(&["doctor", "--json"], &cwd, &home)
+        .output()
+        .expect("binary runs");
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(
+        json_outcome(&output)["config"]["status"],
+        serde_json::json!("missing-field")
+    );
+
+    // OPENFOX_CONFIG points at an alternate file, which is then read
+    // as the project config (env beats the committed project path).
+    let override_dir = temp_dir("ocfg-file");
+    let override_path = override_dir.join("config.toml");
+    fs::write(
+        &override_path,
+        "[llm]\nprovider = \"opencode\"\nmodel = \"m\"\n",
+    )
+    .expect("override config");
+    let override_str = override_path.to_str().expect("override path utf8");
+    let output = clean_command(&["doctor", "--json"], &cwd, &home)
+        .env("OPENFOX_CONFIG", override_str)
+        .output()
+        .expect("binary runs");
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(
+        json_outcome(&output)["config"]["status"],
+        serde_json::json!("valid"),
+        "OPENFOX_CONFIG file is honored: {}",
+        stderr(&output)
+    );
+    assert_no_panic(&output);
+    let _ = fs::remove_dir_all(&cwd);
+    let _ = fs::remove_dir_all(&home);
+    let _ = fs::remove_dir_all(&override_dir);
 }
 
 #[test]

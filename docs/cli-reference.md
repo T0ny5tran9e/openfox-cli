@@ -10,6 +10,8 @@ The `openfox` binary is the standalone Mode B interface defined in `docs/spec.md
 - No command prompts. A missing required value is an argument error (exit `2`), never a question.
 - Provider timeout and output cap defaults are 600s and 2,000,000 bytes. There is no `--timeout` flag; set `OPENFOX_LLM_TIMEOUT_SECONDS` or the `timeout_seconds` key in `.openfox/config.toml`.
 - OpenCode `--standalone` is opt-in only (experimental OpenCode v2 CI escape hatch, not v2 support): set `OPENFOX_LLM_OPENCODE_STANDALONE=true` (only `true`/`false` accepted) or `opencode_standalone` in `.openfox/config.toml` under `[llm]`. Default off. See [docs/agent-integration.md](agent-integration.md).
+- Project config: `<repo>/.openfox/config.toml` is the only committable path under `.openfox/` (all other `.openfox/` state is git-ignored; ADR-0033). The CLI reads it, never writes it, and treats it as fail-closed: an unknown key or section anywhere in the file exits `2` naming it. Precedence per key is flag > env (`OPENFOX_LLM_*`) > committed project > user config > defaults, except `[llm] base_url`, whose file order inverts to flag > env > user > committed — and a committed `base_url` that is honored must be `https` (plain `http` only for `127.0.0.1`/`localhost`), else exit `2` naming `base_url`. A non-empty `OPENFOX_CONFIG` env var selects a different config file for every command that reads one.
+- Because a tracked `.openfox/config.toml` can change provider and `base_url` from a same-repo PR, add it to `CODEOWNERS` in repositories that run reviews in CI.
 
 ## 🗂 `openfox segments`
 
@@ -282,6 +284,7 @@ openfox doctor --json
 
 - Reports Git availability, the `opencode`/`pi`/`claude` binaries with probed presence and version (including whether `opencode` supports `--format json`; no pinned-version comparison is made), and config provider/model validity. It does not report the Rust toolchain or the effective timeout/output cap.
 - `--repo <path>` selects the project whose config is probed. Default: current directory.
+- `--json` adds `config_tracked` (boolean: whether the effective project config is git-tracked — only a tracked file can arrive via a same-repo PR) and `config_warnings` (array of warning names; currently `base_url`, present when a tracked config sets `[llm] base_url`, which the resolve-time rule restricts to `https`). Human output adds `config file: <path> (git-tracked|not git-tracked)` and one warning line per entry. A malformed config still exits `2`; warnings never change the exit code.
 
 ## 🔌 `openfox provider`
 

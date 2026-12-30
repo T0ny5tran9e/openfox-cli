@@ -34,4 +34,7 @@ _bmad/
 skills-lock.json
 
 temp/
-.openfox/
+# Only `.openfox/config.toml` is committable (ADR-0033); every other
+# `.openfox/` state file stays local (no state paths enumerated).
+.openfox/*
+!.openfox/config.toml

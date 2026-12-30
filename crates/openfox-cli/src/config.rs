@@ -32,11 +32,72 @@ pub(crate) fn project_config_path(repo: &Path) -> PathBuf {
     repo.join(".openfox").join("config.toml")
 }
 
+/// [`project_config_path`] with an injected env lookup so the
+/// `OPENFOX_CONFIG` override is unit-testable (edition 2024: no
+/// `env::set_var` in tests).
+pub(crate) fn project_config_path_with(
+    repo: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> PathBuf {
+    if let Some(path) = env("OPENFOX_CONFIG").filter(|value| !value.trim().is_empty()) {
+        return PathBuf::from(path);
+    }
+    project_config_path(repo)
+}
+
+/// [`project_config_path_with`] over the real environment: a non-empty
+/// `OPENFOX_CONFIG` selects the project config file, else
+/// `<repo>/.openfox/config.toml`.
+pub(crate) fn effective_project_config_path(repo: &Path) -> PathBuf {
+    project_config_path_with(repo, &|name: &str| std::env::var(name).ok())
+}
+
+/// Whether the project config file is git-tracked in `repo` (ADR-0033:
+/// only a tracked file can arrive via a same-repo PR, so only a
+/// tracked file earns the committed-config warnings). Not a repo,
+/// untracked, unreadable, or a path outside `repo` -> false.
+pub(crate) fn config_tracked(repo: &Path, config: &Path) -> bool {
+    let rel = config.strip_prefix(repo).unwrap_or(config);
+    let Some(rel) = rel.to_str() else {
+        return false;
+    };
+    if rel.is_empty() {
+        return false;
+    }
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["ls-files", "--", rel])
+        .output()
+        .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+}
+
+/// Local probe: does the project config set a non-empty `[llm]
+/// base_url`? Feeds doctor's `config_warnings` hint only — a read or
+/// parse problem yields `false` (config resolution already reported
+/// any real error before this runs).
+pub(crate) fn project_sets_base_url(config: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        llm: Option<LlmSection>,
+    }
+    #[derive(serde::Deserialize)]
+    struct LlmSection {
+        base_url: Option<String>,
+    }
+    std::fs::read_to_string(config)
+        .ok()
+        .and_then(|text| toml::from_str::<Probe>(&text).ok())
+        .and_then(|probe| probe.llm)
+        .and_then(|llm| llm.base_url)
+        .is_some_and(|url| !url.trim().is_empty())
+}
+
 /// HTML theme version from `<repo>/.openfox/config.toml` `[theme]`
 /// `version`. A missing file, section, or key defaults to v3;
 /// malformed TOML or an unknown version is an exit-2 error.
 pub(crate) fn theme_version(repo: &Path) -> Result<openfox_render::ThemeVersion, CliError> {
-    let path = project_config_path(repo);
+    let path = effective_project_config_path(repo);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -79,7 +140,7 @@ pub(crate) fn resolve_required_config(
     flags: FlagValues,
     repo: &Path,
 ) -> Result<LlmConfig, CliError> {
-    let project = project_config_path(repo);
+    let project = effective_project_config_path(repo);
     let user = user_config_path();
     resolve_config_from_env(flags, Some(&project), user.as_deref())
         .map_err(|err| CliError::InvalidArgs(err.to_string()))
@@ -96,7 +157,7 @@ pub(crate) enum SoftResolve {
 }
 
 pub(crate) fn resolve_soft_config(flags: FlagValues, repo: &Path) -> SoftResolve {
-    let project = project_config_path(repo);
+    let project = effective_project_config_path(repo);
     let user = user_config_path();
     match resolve_config_from_env(flags, Some(&project), user.as_deref()) {
         Ok(config) => SoftResolve::Ready(config),
@@ -222,7 +283,36 @@ pub(crate) fn build_provider(
 mod tests {
     use super::theme_version_from_toml;
     use openfox_render::ThemeVersion as TV;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    /// `OPENFOX_CONFIG` (non-empty) selects the project config file;
+    /// blank or absent falls back to `<repo>/.openfox/config.toml`.
+    #[test]
+    fn project_config_path_env_override() {
+        let repo = Path::new("/repo");
+
+        let with_override =
+            |name: &str| (name == "OPENFOX_CONFIG").then(|| "/elsewhere/config.toml".to_owned());
+        assert_eq!(
+            super::project_config_path_with(repo, &with_override),
+            PathBuf::from("/elsewhere/config.toml"),
+            "OPENFOX_CONFIG overrides the project config path"
+        );
+
+        let blank = |name: &str| (name == "OPENFOX_CONFIG").then(|| "  ".to_owned());
+        assert_eq!(
+            super::project_config_path_with(repo, &blank),
+            super::project_config_path(repo),
+            "blank override is ignored"
+        );
+
+        let none = |_name: &str| None::<String>;
+        assert_eq!(
+            super::project_config_path_with(repo, &none),
+            super::project_config_path(repo),
+            "no override -> <repo>/.openfox/config.toml"
+        );
+    }
 
     #[test]
     fn theme_version_from_toml_defaults_and_parses() {
