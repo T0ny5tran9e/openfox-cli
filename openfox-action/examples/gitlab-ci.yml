@@ -1,0 +1,49 @@
+# Copy target: .gitlab-ci.yml (or include fragment)
+# GitLab CI example (ADR-0034 / Todo 11). No server/DB. Env-only secrets.
+stages:
+  - review
+
+openfox-review:
+  stage: review
+  image: rust:1.89-bookworm
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    CARGO_TERM_COLOR: always
+    # Env-only secrets (set in GitLab CI/CD variables, masked/protected):
+    # OPENFOX_LLM_API_KEY, GITLAB_TOKEN
+    OPENFOX_LLM_MAX_COST_USD: "${OPENFOX_LLM_MAX_COST_USD:-2.00}"
+  cache:
+    key: "openfox-${CI_COMMIT_SHA}-${CI_MERGE_REQUEST_IID}"
+    paths:
+      - .cargo/
+      - target/
+      - .openfox/graph-cache/
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends git python3
+  script:
+    # Fork rule: if key absent, deterministic skip exit 0, zero provider calls.
+    - |
+      if [ -z "${OPENFOX_LLM_API_KEY:-}" ] && [ "${CI_MERGE_REQUEST_SOURCE_PROJECT_PATH:-}" != "${CI_MERGE_REQUEST_PROJECT_PATH:-}" ]; then
+        echo "## OpenFox review skipped" 
+        echo "Fork MR without OPENFOX_LLM_API_KEY: deterministic skip (exit 0, no provider calls)."
+        exit 0
+      fi
+    - cargo build --release --locked -p openfox-cli
+    - >
+      ./target/release/openfox review --forge github --json
+      --repo .
+      --repository-owner "${CI_PROJECT_NAMESPACE}"
+      --repository-name "${CI_PROJECT_NAME}"
+      --pr-number "${CI_MERGE_REQUEST_IID}"
+      --expected-head-sha "${CI_COMMIT_SHA}"
+      --base "${CI_MERGE_REQUEST_DIFF_BASE_SHA}"
+      --head "${CI_COMMIT_SHA}"
+      --output .openfox/review.json | tee .openfox/review.stdout.json
+  artifacts:
+    when: always
+    paths:
+      - .openfox/review.json
+      - .openfox/review.stdout.json
+      - .openfox/review.stderr.log
+    expire_in: 7 days

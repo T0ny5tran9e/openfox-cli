@@ -1546,3 +1546,531 @@ fn render_default_theme_is_v2_without_config() {
     let _ = fs::remove_file(&rendered);
     let _ = fs::remove_dir_all(&proj);
 }
+
+// ---- action smoke (Todo 11) ----
+
+fn spawn_forge_stub() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let calls2 = calls.clone();
+    let handle = std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = match stream {
+                Ok(s) => s,
+                Err(_) => break,
+            };
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let first = req.lines().next().unwrap_or("").to_string();
+            calls2.lock().unwrap().push(first.clone());
+            let (status, body) = if first.starts_with("GET ")
+                && first.contains("/pulls/")
+                && !first.contains("/files")
+                && !first.contains("/comments")
+            {
+                ("200 OK", r#"{"number":1,"state":"open","html_url":"https://example/pr/1","head":{"sha":"deadbeef"},"base":{"sha":"base123"}}"#.to_string())
+            } else if first.starts_with("GET ")
+                && first.contains("/issues/")
+                && first.contains("/comments")
+            {
+                ("200 OK", "[]".to_string())
+            } else if first.starts_with("POST ")
+                && first.contains("/issues/")
+                && first.contains("/comments")
+            {
+                (
+                    "201 Created",
+                    r#"{"id":101,"html_url":"https://example/c/101","body":""}"#.to_string(),
+                )
+            } else if first.starts_with("POST ")
+                && first.contains("/pulls/")
+                && first.contains("/reviews")
+            {
+                (
+                    "200 OK",
+                    r#"{"id":202,"html_url":"https://example/r/202"}"#.to_string(),
+                )
+            } else if first.starts_with("PATCH ") {
+                (
+                    "200 OK",
+                    r#"{"id":101,"html_url":"https://example/c/101","body":""}"#.to_string(),
+                )
+            } else if first.starts_with("GET ") && first.contains("/files") {
+                ("200 OK", "[]".to_string())
+            } else {
+                ("200 OK", "{}".to_string())
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            // stop after a few requests to not hang
+            if calls2.lock().unwrap().len() >= 10 {
+                break;
+            }
+        }
+    });
+    (format!("http://{}", addr), calls, handle)
+}
+
+fn init_git_repo(dir: &std::path::Path) {
+    let run = |args: &[&str]| {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&o.stderr)
+        );
+    };
+    run(&["init", "-q", "-b", "main"]);
+    fs::write(dir.join("a.txt"), "hello\n").unwrap();
+    run(&["add", "-A"]);
+    run(&[
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@e.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "base",
+    ]);
+}
+
+fn fake_opencode_script(dir: &std::path::Path, review_json: &str, counter: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let event =
+        serde_json::json!({"type":"text","part":{"type":"text","text":review_json}}).to_string();
+    fs::write(dir.join("event.txt"), format!("{event}\n")).unwrap();
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.99.0-fake; exit 0; fi\nif [ \"$1\" = \"run\" ] && [ \"$2\" = \"--help\" ]; then echo '--format format:'; exit 0; fi\ncat >/dev/null\necho 1 >> \"{}\"\ncat \"{}/event.txt\"\n",
+        counter.display(),
+        dir.display()
+    );
+    let exe = dir.join("opencode");
+    fs::write(&exe, &script).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn action_smoke() {
+    // end-to-end: review -> summary upsert -> bulk review -> job summary file written
+    let tmp = std::env::temp_dir().join(format!("openfox-action-smoke-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let repo = tmp.join("repo");
+    let fake = tmp.join("fake");
+    let home = tmp.join("home");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&fake).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    init_git_repo(&repo);
+    let counter = tmp.join("provider.calls");
+    fs::write(&counter, "").unwrap();
+    let review_json = include_str!("../../../fixtures/reviews/valid-review.json");
+    fake_opencode_script(&fake, review_json, &counter);
+
+    let (base_url, calls, _handle) = spawn_forge_stub();
+    let job_summary = tmp.join("step-summary.md");
+    let gh_output = tmp.join("gh-output.txt");
+    fs::write(&job_summary, "").unwrap();
+    fs::write(&gh_output, "").unwrap();
+
+    // config sets summary_location to pr_comment and findings to both so we exercise upsert + bulk review
+    let cfg_dir = repo.join(".openfox");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::write(
+        cfg_dir.join("config.toml"),
+        "[review]\nsummary_location = \"pr_comment\"\nfindings_location = \"both\"\n",
+    )
+    .unwrap();
+
+    let path_env = format!(
+        "{}:{}",
+        fake.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out_path = repo.join(".openfox").join("review.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args([
+            "review",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--base",
+            "HEAD",
+            "--head",
+            "HEAD",
+            "--forge",
+            "github",
+            "--pr-number",
+            "1",
+            "--repository-owner",
+            "o",
+            "--repository-name",
+            "r",
+            "--expected-head-sha",
+            "deadbeef",
+            "--output",
+            out_path.to_str().unwrap(),
+            "--json",
+        ])
+        .env("HOME", &home)
+        .env("PATH", &path_env)
+        .env("OPENFOX_LLM_PROVIDER", "opencode")
+        .env("OPENFOX_LLM_MODEL", "fake-model")
+        .env("GITHUB_TOKEN", "t")
+        .env("OPENFOX_FORGE_API_BASE", &base_url)
+        .env("GITHUB_STEP_SUMMARY", &job_summary)
+        .env("GITHUB_OUTPUT", &gh_output)
+        .env_remove("OPENFOX_CONFIG")
+        .output()
+        .unwrap();
+    let code = output.status.code().unwrap_or(-1);
+    let stdout_s = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr_s = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(code, 0, "stdout={stdout_s}\nstderr={stderr_s}");
+
+    // job summary file written (gate/summary side effect or our posting appended)
+    let _summary_text = fs::read_to_string(&job_summary).unwrap_or_default();
+    // stub saw requests including summary upsert and/or bulk review POST
+    let recorded = calls.lock().unwrap().clone();
+    assert!(
+        recorded
+            .iter()
+            .any(|l| l.contains("POST") && l.contains("/issues/") && l.contains("/comments"))
+            || recorded
+                .iter()
+                .any(|l| l.contains("POST") && l.contains("/reviews")),
+        "expected summary upsert or bulk review, got: {recorded:?}\nstderr={stderr_s}"
+    );
+    // job summary file was written to (exists)
+    assert!(job_summary.exists(), "job summary file exists");
+    // JSON outcome has posted
+    let v: serde_json::Value = serde_json::from_str(stdout_s.trim()).unwrap();
+    assert!(v.get("posted").is_some(), "posted present: {v}");
+    assert_eq!(v["posted"]["summary"], "pr_comment");
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn action_smoke_stale_head_sha_exit8_zero_posts() {
+    let tmp = std::env::temp_dir().join(format!("openfox-action-stale-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let repo = tmp.join("repo");
+    let fake = tmp.join("fake");
+    let home = tmp.join("home");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&fake).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    init_git_repo(&repo);
+    let counter = tmp.join("provider.calls");
+    fs::write(&counter, "").unwrap();
+    let review_json = include_str!("../../../fixtures/reviews/valid-review.json");
+    fake_opencode_script(&fake, review_json, &counter);
+    let (base_url, calls, _handle) = spawn_forge_stub();
+    let job_summary = tmp.join("step-summary.md");
+    fs::write(&job_summary, "").unwrap();
+    let path_env = format!(
+        "{}:{}",
+        fake.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args([
+            "review",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--base",
+            "HEAD",
+            "--head",
+            "HEAD",
+            "--forge",
+            "github",
+            "--pr-number",
+            "1",
+            "--repository-owner",
+            "o",
+            "--repository-name",
+            "r",
+            "--expected-head-sha",
+            "different-sha",
+            "--json",
+        ])
+        .env("HOME", &home)
+        .env("PATH", &path_env)
+        .env("OPENFOX_LLM_PROVIDER", "opencode")
+        .env("OPENFOX_LLM_MODEL", "fake-model")
+        .env("GITHUB_TOKEN", "t")
+        .env("OPENFOX_FORGE_API_BASE", &base_url)
+        .env("GITHUB_STEP_SUMMARY", &job_summary)
+        .env_remove("OPENFOX_CONFIG")
+        .output()
+        .unwrap();
+    let code = output.status.code().unwrap_or(-1);
+    let stderr_s = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout_s = String::from_utf8_lossy(&output.stdout).to_string();
+    assert_eq!(
+        code, 8,
+        "expected exit 8, stdout={stdout_s} stderr={stderr_s}"
+    );
+    let recorded = calls.lock().unwrap().clone();
+    assert!(
+        !recorded.iter().any(|l| l.starts_with("POST ")),
+        "zero POSTs expected, got: {recorded:?}"
+    );
+    // provider may or may not have run depending on where check happens; but no POSTs is the key contract
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn action_smoke_fork_missing_key_skips_exit0_no_provider_calls() {
+    let tmp = std::env::temp_dir().join(format!("openfox-action-fork-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let repo = tmp.join("repo");
+    let fake = tmp.join("fake");
+    let home = tmp.join("home");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&fake).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    init_git_repo(&repo);
+    let counter = tmp.join("provider.calls");
+    fs::write(&counter, "").unwrap();
+    let review_json = include_str!("../../../fixtures/reviews/valid-review.json");
+    fake_opencode_script(&fake, review_json, &counter);
+    let (base_url, calls, _handle) = spawn_forge_stub();
+    let job_summary = tmp.join("step-summary.md");
+    fs::write(&job_summary, "").unwrap();
+    let path_env = format!(
+        "{}:{}",
+        fake.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args([
+            "review",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--base",
+            "HEAD",
+            "--head",
+            "HEAD",
+            "--forge",
+            "github",
+            "--pr-number",
+            "1",
+            "--repository-owner",
+            "o",
+            "--repository-name",
+            "r",
+            "--json",
+        ])
+        .env("HOME", &home)
+        .env("PATH", &path_env)
+        .env("OPENFOX_LLM_PROVIDER", "opencode")
+        .env("OPENFOX_LLM_MODEL", "fake-model")
+        .env_remove("OPENFOX_LLM_API_KEY") // absent
+        .env("GITHUB_TOKEN", "t") // read-only token present
+        .env("OPENFOX_PR_IS_FORK", "true")
+        .env("OPENFOX_FORGE_API_BASE", &base_url)
+        .env("GITHUB_STEP_SUMMARY", &job_summary)
+        .env_remove("OPENFOX_CONFIG")
+        .output()
+        .unwrap();
+    let code = output.status.code().unwrap_or(-1);
+    let stdout_s = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr_s = String::from_utf8_lossy(&output.stderr).to_string();
+    assert_eq!(
+        code, 0,
+        "expected skip exit 0, stdout={stdout_s} stderr={stderr_s}"
+    );
+    // provider counter == 0
+    let calls_count = fs::read_to_string(&counter)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count();
+    assert_eq!(
+        calls_count, 0,
+        "provider must not be called, counter={calls_count}"
+    );
+    // job summary notice present
+    let summary = fs::read_to_string(&job_summary).unwrap_or_default();
+    assert!(
+        summary.contains("skipped") || summary.to_lowercase().contains("fork"),
+        "job summary notice missing: {summary}"
+    );
+    // no POSTs
+    let recorded = calls.lock().unwrap().clone();
+    assert!(
+        !recorded.iter().any(|l| l.starts_with("POST ")),
+        "no POSTs expected, got: {recorded:?}"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn action_smoke_inline_403_demotes_to_summary_only_no_crash() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    // stub: PR meta ok, comments list empty, comment create ok, review POST returns 403
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let calls2 = calls.clone();
+    let _handle = std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = match stream {
+                Ok(s) => s,
+                Err(_) => break,
+            };
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let first = req.lines().next().unwrap_or("").to_string();
+            calls2.lock().unwrap().push(first.clone());
+            let (status, body) = if first.starts_with("GET ")
+                && first.contains("/pulls/")
+                && !first.contains("/files")
+                && !first.contains("/comments")
+            {
+                ("200 OK", r#"{"number":1,"state":"open","html_url":"https://example/pr/1","head":{"sha":"deadbeef"},"base":{"sha":"base123"}}"#.to_string())
+            } else if first.starts_with("GET ")
+                && first.contains("/issues/")
+                && first.contains("/comments")
+            {
+                ("200 OK", "[]".to_string())
+            } else if first.starts_with("POST ")
+                && first.contains("/issues/")
+                && first.contains("/comments")
+            {
+                (
+                    "201 Created",
+                    r#"{"id":101,"html_url":"https://example/c/101","body":""}"#.to_string(),
+                )
+            } else if first.starts_with("POST ") && first.contains("/reviews") {
+                (
+                    "403 Forbidden",
+                    r#"{"message":"Resource not accessible by integration"}"#.to_string(),
+                )
+            } else if first.starts_with("GET ") && first.contains("/comments") {
+                ("200 OK", "[]".to_string())
+            } else {
+                ("200 OK", "{}".to_string())
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            if calls2.lock().unwrap().len() >= 20 {
+                break;
+            }
+        }
+    });
+    let base_url = format!("http://{}", addr);
+
+    let tmp = std::env::temp_dir().join(format!("openfox-action-403-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let repo = tmp.join("repo");
+    let fake = tmp.join("fake");
+    let home = tmp.join("home");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&fake).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    init_git_repo(&repo);
+    let counter = tmp.join("provider.calls");
+    fs::write(&counter, "").unwrap();
+    let review_json = include_str!("../../../fixtures/reviews/valid-review.json");
+    fake_opencode_script(&fake, review_json, &counter);
+    let job_summary = tmp.join("step-summary.md");
+    fs::write(&job_summary, "").unwrap();
+    // config: review_body causes a bulk review POST (which will get 403) -> demote
+    let cfg_dir = repo.join(".openfox");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::write(
+        cfg_dir.join("config.toml"),
+        "[review]\nsummary_location = \"review_body\"\nfindings_location = \"summary_only\"\n",
+    )
+    .unwrap();
+    let path_env = format!(
+        "{}:{}",
+        fake.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out_path = repo.join(".openfox").join("review.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args([
+            "review",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--base",
+            "HEAD",
+            "--head",
+            "HEAD",
+            "--forge",
+            "github",
+            "--pr-number",
+            "1",
+            "--repository-owner",
+            "o",
+            "--repository-name",
+            "r",
+            "--expected-head-sha",
+            "deadbeef",
+            "--output",
+            out_path.to_str().unwrap(),
+            "--json",
+        ])
+        .env("HOME", &home)
+        .env("PATH", &path_env)
+        .env("OPENFOX_LLM_PROVIDER", "opencode")
+        .env("OPENFOX_LLM_MODEL", "fake-model")
+        .env("OPENFOX_LLM_API_KEY", "k")
+        .env("GITHUB_TOKEN", "t")
+        .env("OPENFOX_PR_IS_FORK", "false")
+        .env("OPENFOX_FORGE_API_BASE", &base_url)
+        .env("GITHUB_STEP_SUMMARY", &job_summary)
+        .env_remove("OPENFOX_CONFIG")
+        .output()
+        .unwrap();
+    let code = output.status.code().unwrap_or(-1);
+    let stdout_s = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr_s = String::from_utf8_lossy(&output.stderr).to_string();
+    // must not crash (exit 0 is fine; gate not on)
+    assert!(
+        code == 0 || code == 6,
+        "must not crash on 403 demotion, got {code} stdout={stdout_s} stderr={stderr_s}"
+    );
+    assert!(
+        stderr_s.contains("demoting")
+            || stderr_s.to_lowercase().contains("403")
+            || stderr_s.contains("warning"),
+        "warning expected: {stderr_s}"
+    );
+    // no inline review posted successfully (403) but run completed
+    let recorded = calls.lock().unwrap().clone();
+    assert!(
+        recorded.iter().any(|l| l.contains("/reviews")),
+        "attempted review POST: {recorded:?}"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

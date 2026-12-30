@@ -1,0 +1,42 @@
+# Copy target: bitbucket-pipelines.yml
+# Bitbucket Pipelines example (ADR-0034 / Todo 11). Env-only secrets.
+image: rust:1.89-bookworm
+
+pipelines:
+  pull-requests:
+    '**':
+      - step:
+          name: OpenFox review
+          caches:
+            - cargo
+            - cargo-target
+          script:
+            - apt-get update && apt-get install -y --no-install-recommends git python3
+            # Env-only secrets (Bitbucket repository variables, secured):
+            # OPENFOX_LLM_API_KEY, BITBUCKET_TOKEN
+            - |
+              if [ -z "${OPENFOX_LLM_API_KEY:-}" ]; then
+                echo "OpenFox: no OPENFOX_LLM_API_KEY; deterministic skip (exit 0, no provider calls)."
+                exit 0
+              fi
+            - cargo build --release --locked -p openfox-cli
+            # Forge adapter wiring: use supported forge kind for your host; Bitbucket adapter follows same Forge trait.
+            # When bitbucket forge kind is wired, pass --forge bitbucket.
+            - >
+              ./target/release/openfox review --json
+              --repo .
+              --repository-owner "${BITBUCKET_WORKSPACE}"
+              --repository-name "${BITBUCKET_REPO_SLUG}"
+              --pr-number "${BITBUCKET_PR_ID}"
+              --expected-head-sha "${BITBUCKET_COMMIT}"
+              --head "${BITBUCKET_COMMIT}"
+              --output .openfox/review.json | tee .openfox/review.stdout.json
+          artifacts:
+            - .openfox/review.json
+            - .openfox/review.stdout.json
+            - .openfox/review.stderr.log
+
+definitions:
+  caches:
+    cargo: ~/.cargo
+    cargo-target: target

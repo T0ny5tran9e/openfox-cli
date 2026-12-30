@@ -1,0 +1,56 @@
+# Copy target: azure-pipelines.yml
+# Azure Pipelines example (ADR-0034 / Todo 11). Env-only secrets.
+trigger: none
+
+pr:
+  branches:
+    include:
+      - '*'
+
+pool:
+  vmImage: ubuntu-24.04
+
+variables:
+  CARGO_TERM_COLOR: always
+  # Set OPENFOX_LLM_API_KEY as a secret pipeline variable.
+  # SYSTEM_ACCESSTOKEN / AZURE_DEVOPS_TOKEN used for forge posting when wired.
+
+steps:
+  - checkout: self
+    persistCredentials: false
+    fetchDepth: 0
+
+  - script: |
+      set -euo pipefail
+      if [ -z "${OPENFOX_LLM_API_KEY:-}" ]; then
+        echo "##vso[task.logissue type=warning]OpenFox: no OPENFOX_LLM_API_KEY; deterministic skip (exit 0, no provider calls)."
+        echo "## OpenFox review skipped" >> "${BUILD_ARTIFACTSTAGINGDIRECTORY:-/tmp}/openfox-summary.md" || true
+        exit 0
+      fi
+    displayName: Fork/no-key skip guard
+    env:
+      OPENFOX_LLM_API_KEY: $(OPENFOX_LLM_API_KEY)
+
+  - script: cargo build --release --locked -p openfox-cli
+    displayName: Build openfox
+
+  - script: |
+      set -euo pipefail
+      mkdir -p .openfox
+      ./target/release/openfox review --json \
+        --repo . \
+        --repository-owner "$(System.TeamProject)" \
+        --repository-name "$(Build.Repository.Name)" \
+        --pr-number "$(System.PullRequest.PullRequestId)" \
+        --expected-head-sha "$(System.PullRequest.SourceCommitId)" \
+        --head "$(System.PullRequest.SourceCommitId)" \
+        --output .openfox/review.json | tee .openfox/review.stdout.json
+    displayName: Run OpenFox review
+    env:
+      OPENFOX_LLM_API_KEY: $(OPENFOX_LLM_API_KEY)
+      AZURE_DEVOPS_TOKEN: $(System.AccessToken)
+
+  - publish: .openfox
+    artifact: openfox-review
+    condition: always()
+    displayName: Upload OpenFox artifacts

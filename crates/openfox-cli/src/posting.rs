@@ -183,6 +183,7 @@ pub(crate) async fn apply_posting<F: Forge>(
         FindingsLocation::SummaryOnly => Vec::new(),
     };
     let inline_count = inline_findings.len();
+    let mut posted_inline_count = inline_count;
 
     // Summary posting.
     match req.summary_location {
@@ -227,9 +228,36 @@ pub(crate) async fn apply_posting<F: Forge>(
                     event: ReviewEvent::Comment,
                     comments,
                 };
-                let _ = forge.submit_review(repo, pr, &review).await?;
-                summary_posted = SummaryLocation::ReviewBody.as_str().to_owned();
-                // if review_body carried inline comments, count them as posted.
+                match forge.submit_review(repo, pr, &review).await {
+                    Ok(_) => {
+                        summary_posted = SummaryLocation::ReviewBody.as_str().to_owned();
+                    }
+                    Err(e) if is_permission_denied(&e) => {
+                        eprintln!(
+                            "warning: inline review POST denied ({e}); demoting to summary-only"
+                        );
+                        posted_inline_count = 0;
+                        // demote: try summary comment instead (best-effort)
+                        match forge
+                            .upsert_summary_comment(
+                                repo,
+                                pr,
+                                openfox_forge::REVIEW_MARKER,
+                                &summary_md,
+                            )
+                            .await
+                        {
+                            Ok(_) => {
+                                summary_posted = SummaryLocation::PrComment.as_str().to_owned();
+                            }
+                            Err(e2) => {
+                                eprintln!("warning: summary fallback also failed: {e2}");
+                                summary_posted = "summary_only_demoted".to_owned();
+                            }
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
             } else {
                 summary_posted = SummaryLocation::ReviewBody.as_str().to_owned();
             }
@@ -255,7 +283,14 @@ pub(crate) async fn apply_posting<F: Forge>(
                 event: ReviewEvent::Comment,
                 comments,
             };
-            let _ = forge.submit_review(repo, pr, &review).await?;
+            match forge.submit_review(repo, pr, &review).await {
+                Ok(_) => {}
+                Err(e) if is_permission_denied(&e) => {
+                    eprintln!("warning: inline review POST denied ({e}); demoting to summary-only");
+                    posted_inline_count = 0;
+                }
+                Err(e) => return Err(e),
+            }
         }
     }
 
@@ -283,10 +318,17 @@ pub(crate) async fn apply_posting<F: Forge>(
 
     Ok(PostedOutcome {
         summary: summary_posted,
-        inline_count,
+        inline_count: posted_inline_count,
         demoted_count: req.demoted_count,
         gate: req.gate.outcome_str().to_owned(),
     })
+}
+
+fn is_permission_denied(err: &ForgeError) -> bool {
+    matches!(
+        err,
+        ForgeError::Forbidden(_) | ForgeError::Authentication(_)
+    )
 }
 
 fn diff_side_to_comment(side: openfox_schema::DiffSide) -> openfox_forge::CommentSide {

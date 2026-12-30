@@ -189,6 +189,12 @@ struct ReviewArgs {
     /// Gate the run: exit 1 when any emitted finding severity >= [ci].gate_min_severity.
     #[arg(long)]
     gate: bool,
+    /// Forge kind for CI posting (github, gitea, forgejo). Env-only tokens.
+    #[arg(long)]
+    forge: Option<String>,
+    /// Expected PR head SHA; mismatch aborts with exit 8 before any POST.
+    #[arg(long)]
+    expected_head_sha: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]

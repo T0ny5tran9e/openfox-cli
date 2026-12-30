@@ -1,0 +1,74 @@
+# Copy target: .gitea/workflows/openfox-review.yml (Forgejo/Gitea Actions)
+# Gitea Actions are GitHub-Actions-compatible but permission scopes/tokens may be clamped.
+name: OpenFox Review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openfox-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: openfox review
+    if: github.event_name == 'pull_request' || (github.event_name == 'issue_comment' && github.event.issue.pull_request)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Detect fork
+        id: fork
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.fork }}" = "true" ]; then
+            echo "is_fork=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_fork=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Fork rule: absent OPENFOX_LLM_API_KEY on forks => deterministic skip exit 0, zero provider calls.
+      - name: OpenFox review
+        uses: ./openfox-action
+        env:
+          OPENFOX_LLM_API_KEY: ${{ secrets.OPENFOX_LLM_API_KEY }}
+          # Gitea/Forgejo typically exposes token as GITHUB_TOKEN or FORGEJO_TOKEN.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          OPENFOX_LLM_MAX_COST_USD: ${{ vars.OPENFOX_LLM_MAX_COST_USD || '2.00' }}
+          OPENFOX_PR_IS_FORK: ${{ steps.fork.outputs.is_fork }}
+          # For self-hosted Gitea, set OPENFOX_FORGE_API_BASE to https://<host>/api/v1
+          OPENFOX_FORGE_API_BASE: ${{ vars.OPENFOX_FORGE_API_BASE || '' }}
+        with:
+          forge: gitea
+          pr-number: ${{ github.event.pull_request.number || github.event.issue.number }}
+          repository-owner: ${{ github.repository_owner }}
+          repository-name: ${{ github.event.repository.name }}
+          expected-head-sha: ${{ github.event.pull_request.head.sha || '' }}
+          base: ${{ github.event.pull_request.base.sha || '' }}
+          head: ${{ github.event.pull_request.head.sha || '' }}
+
+      - name: Upload OpenFox artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: openfox-review
+          path: |
+            .openfox/review.json
+            .openfox/review.stdout.json
+            .openfox/review.stderr.log
+          if-no-files-found: ignore

@@ -1,0 +1,167 @@
+name: OpenFox Review
+description: >-
+  Serverless PR review front door (0 platform cost). Runs openfox review and posts
+  summary/inline findings. Env-only secrets; no server/DB.
+
+inputs:
+  forge:
+    description: 'Forge kind: github, gitea, forgejo'
+    required: false
+    default: 'github'
+  pr-number:
+    description: 'Pull request number'
+    required: true
+  repository-owner:
+    description: 'Repository owner/namespace'
+    required: true
+  repository-name:
+    description: 'Repository name'
+    required: true
+  expected-head-sha:
+    description: 'Expected PR head SHA (stale guard; mismatch exits 8, zero POSTs)'
+    required: false
+    default: ''
+  base:
+    description: 'Base git ref/SHA'
+    required: false
+    default: ''
+  head:
+    description: 'Head git ref/SHA'
+    required: false
+    default: ''
+  model:
+    description: 'Model override (optional)'
+    required: false
+    default: ''
+  gate:
+    description: 'Enable gate (true/false)'
+    required: false
+    default: 'false'
+  skip-unchanged-diff:
+    description: 'Skip when head SHA matches prior review marker SHA (true/false)'
+    required: false
+    default: 'true'
+
+outputs:
+  gate:
+    description: 'Gate outcome (clear/failed/off)'
+    value: ${{ steps.review.outputs.gate }}
+  skipped:
+    description: 'Whether the run was skipped (fork/no-key or unchanged diff)'
+    value: ${{ steps.review.outputs.skipped }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve cache keys
+      id: cache-keys
+      shell: bash
+      env:
+        HEAD_SHA: ${{ inputs.expected-head-sha }}
+      run: |
+        set -euo pipefail
+        LOCK_HASH="$(sha256sum Cargo.lock | cut -d' ' -f1)"
+        echo "lock_hash=${LOCK_HASH}" >> "$GITHUB_OUTPUT"
+        echo "head_sha=${HEAD_SHA:-unknown}" >> "$GITHUB_OUTPUT"
+        echo "graph_key=graph-${HEAD_SHA:-unknown}-${LOCK_HASH}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache cargo registry + target
+      uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        key: openfox-${{ runner.os }}-${{ steps.cache-keys.outputs.head_sha }}-${{ steps.cache-keys.outputs.lock_hash }}
+        restore-keys: |
+          openfox-${{ runner.os }}-${{ steps.cache-keys.outputs.lock_hash }}-
+          openfox-${{ runner.os }}-
+
+    - name: Cache graph
+      uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+      with:
+        path: .openfox/graph-cache
+        key: ${{ steps.cache-keys.outputs.graph_key }}
+
+    - name: Build openfox (pinned toolchain from rust-toolchain.toml)
+      id: build
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v openfox >/dev/null 2>&1; then
+          cargo build --release --locked -p openfox-cli
+          echo "$(pwd)/target/release" >> "$GITHUB_PATH"
+          export PATH="$(pwd)/target/release:$PATH"
+        fi
+        echo "openfox_bin=$(command -v openfox || echo $(pwd)/target/release/openfox)" >> "$GITHUB_OUTPUT"
+
+    - name: Run openfox review
+      id: review
+      shell: bash
+      env:
+        # Env-only secrets (never argv). OPENFOX_LLM_API_KEY absent on forks -> deterministic skip exit 0.
+        OPENFOX_LLM_API_KEY: ${{ env.OPENFOX_LLM_API_KEY }}
+        GITHUB_TOKEN: ${{ env.GITHUB_TOKEN }}
+        FORGEJO_TOKEN: ${{ env.FORGEJO_TOKEN }}
+        GITLAB_TOKEN: ${{ env.GITLAB_TOKEN }}
+        BITBUCKET_TOKEN: ${{ env.BITBUCKET_TOKEN }}
+        AZURE_DEVOPS_TOKEN: ${{ env.AZURE_DEVOPS_TOKEN }}
+        OPENFOX_LLM_MAX_COST_USD: ${{ env.OPENFOX_LLM_MAX_COST_USD }}
+        OPENFOX_PR_IS_FORK: ${{ env.OPENFOX_PR_IS_FORK }}
+        OPENFOX_EXPECTED_HEAD_SHA: ${{ inputs.expected-head-sha }}
+        OPENFOX_FORGE_API_BASE: ${{ env.OPENFOX_FORGE_API_BASE }}
+      run: |
+        set -euo pipefail
+        OPENFOX_BIN="${{ steps.build.outputs.openfox_bin }}"
+        if [ -z "$OPENFOX_BIN" ]; then OPENFOX_BIN="$(pwd)/target/release/openfox"; fi
+
+        # Fork rule (load-bearing): fork + absent key => deterministic skip, exit 0, zero provider calls.
+        if [ "${OPENFOX_PR_IS_FORK:-false}" = "true" ] && [ -z "${OPENFOX_LLM_API_KEY:-}" ]; then
+          echo "OpenFox: fork PR with no OPENFOX_LLM_API_KEY; deterministic skip (no provider calls)." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
+          echo "skipped=true" >> "$GITHUB_OUTPUT"
+          echo "gate=off" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        ARGS=(review --forge "${{ inputs.forge }}" --repo . --json
+          --repository-owner "${{ inputs.repository-owner }}"
+          --repository-name "${{ inputs.repository-name }}"
+          --pr-number "${{ inputs.pr-number }}")
+        if [ -n "${{ inputs.expected-head-sha }}" ]; then ARGS+=(--expected-head-sha "${{ inputs.expected-head-sha }}"); fi
+        if [ -n "${{ inputs.base }}" ]; then ARGS+=(--base "${{ inputs.base }}"); fi
+        if [ -n "${{ inputs.head }}" ]; then ARGS+=(--head "${{ inputs.head }}"); fi
+        if [ -n "${{ inputs.model }}" ]; then ARGS+=(--model "${{ inputs.model }}"); fi
+        if [ "${{ inputs.gate }}" = "true" ]; then ARGS+=(--gate); fi
+
+        mkdir -p .openfox
+        set +e
+        "$OPENFOX_BIN" "${ARGS[@]}" --output .openfox/review.json > .openfox/review.stdout.json 2> .openfox/review.stderr.log
+        RC=$?
+        set -e
+
+        echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
+        if [ -f .openfox/review.stdout.json ]; then
+          GATE=$(python3 -c "import json; d=json.load(open('.openfox/review.stdout.json')); print((d.get('posted') or {}).get('gate','off'))" 2>/dev/null || echo off)
+          SKIPPED=$(python3 -c "import json; d=json.load(open('.openfox/review.stdout.json')); print('true' if d.get('skipped') else 'false')" 2>/dev/null || echo false)
+          echo "gate=$GATE" >> "$GITHUB_OUTPUT"
+          echo "skipped=$SKIPPED" >> "$GITHUB_OUTPUT"
+          # Append compact job summary.
+          python3 - <<'PY' >> "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
+import json
+d=json.load(open('.openfox/review.stdout.json'))
+posted=d.get('posted') or {}
+print('## OpenFox review')
+print(f"- status: {d.get(\"status\")}")
+print(f"- gate: {posted.get(\"gate\",\"off\")}")
+print(f"- inline: {posted.get(\"inline_count\",0)} (demoted {posted.get(\"demoted_count\",0)})")
+if d.get('skipped'): print('- skipped: true (fork/no key)')
+PY
+        else
+          echo "gate=off" >> "$GITHUB_OUTPUT"
+          echo "skipped=false" >> "$GITHUB_OUTPUT"
+          echo "## OpenFox review" >> "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
+          echo "Review failed (exit $RC). See logs." >> "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
+        fi
+
+        # Artifact upload is handled by workflow step (upload-artifact action) to keep SHA pinning explicit.
+        exit $RC

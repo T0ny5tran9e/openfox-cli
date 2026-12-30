@@ -14,6 +14,7 @@ use crate::config::{
 use crate::error::CliError;
 use crate::posting::{self, FindingsLocation, PostRequest, SummaryLocation};
 use crate::{CmdOutcome, ReviewArgs, degraded_json_string, is_degraded, ok_json_string};
+use openfox_forge::Forge;
 
 fn map_review_error(err: openfox_review::ReviewError) -> CliError {
     match err {
@@ -55,6 +56,93 @@ fn format_rfc3339(secs_since_epoch: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
+fn is_pr_fork() -> bool {
+    std::env::var("OPENFOX_PR_IS_FORK")
+        .ok()
+        .map(|v| {
+            let v = v.trim().to_ascii_lowercase();
+            v == "1" || v == "true" || v == "yes"
+        })
+        .unwrap_or(false)
+}
+
+fn env_trimmed(name: &str) -> Option<String> {
+    std::env::var(name).ok().and_then(|v| {
+        let t = v.trim().to_owned();
+        if t.is_empty() { None } else { Some(t) }
+    })
+}
+
+fn fork_skip_outcome() -> CmdOutcome {
+    let notice = "## OpenFox review skipped\n\nFork PR detected and `OPENFOX_LLM_API_KEY` is absent. No provider calls were made (exit 0).\nTo enable fork reviews, use the documented opt-in `pull_request_target` variant with base-ref checkout only (never execute PR-head code).\n";
+    // Best-effort job summary notice.
+    if let Some(path) = env_trimmed("GITHUB_STEP_SUMMARY") {
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, notice.as_bytes()));
+    }
+    eprintln!(
+        "openfox: fork PR + absent OPENFOX_LLM_API_KEY -> deterministic skip (exit 0, no provider calls)"
+    );
+    CmdOutcome {
+        human: "skipped: fork PR without OPENFOX_LLM_API_KEY (no provider calls)".to_owned(),
+        json: serde_json::json!({
+            "status":"ok","code":0,"error":"success","message":"fork PR skipped (no provider calls)","skipped":true,"reason":"fork_missing_llm_key"
+        }).to_string(),
+        exit_code: 0,
+    }
+}
+
+fn resolve_forge_token(forge_kind: &str) -> Result<String, CliError> {
+    let candidates: &[&str] = match forge_kind {
+        "github" => &["GITHUB_TOKEN", "GH_TOKEN"],
+        "gitea" | "forgejo" => &["FORGEJO_TOKEN", "GITEA_TOKEN", "GITHUB_TOKEN"],
+        "gitlab" => &["GITLAB_TOKEN"],
+        "bitbucket" => &["BITBUCKET_TOKEN"],
+        "azure" => &["AZURE_DEVOPS_TOKEN", "SYSTEM_ACCESSTOKEN"],
+        _ => &["GITHUB_TOKEN"],
+    };
+    for name in candidates {
+        if let Some(v) = env_trimmed(name) {
+            return Ok(v);
+        }
+    }
+    Err(CliError::InvalidArgs(format!(
+        "forge '{}' requires an env token (tried: {})",
+        forge_kind,
+        candidates.join(", ")
+    )))
+}
+
+fn resolve_forge_base_url(forge_kind: &str) -> String {
+    if let Some(v) = env_trimmed("OPENFOX_FORGE_API_BASE") {
+        return v;
+    }
+    match forge_kind {
+        "github" => "https://api.github.com".to_owned(),
+        "gitea" | "forgejo" => {
+            env_trimmed("GITHUB_API_URL").unwrap_or_else(|| "https://api.github.com".to_owned())
+        }
+        _ => "https://api.github.com".to_owned(),
+    }
+}
+
+fn build_forge(kind: &str) -> Result<openfox_forge::github::GithubForge, CliError> {
+    match kind {
+        "github" | "gitea" | "forgejo" => {
+            let token = resolve_forge_token(kind)?;
+            let base = resolve_forge_base_url(kind);
+            openfox_forge::github::GithubForge::new(token, base)
+                .map_err(|e| CliError::InvalidArgs(format!("forge client: {e}")))
+        }
+        other => Err(CliError::InvalidArgs(format!(
+            "unsupported --forge kind '{other}': expected github, gitea, or forgejo"
+        ))),
+    }
+}
+
 /// `openfox review` (§14): resolve config (exit 2 naming the field),
 /// build the ordered candidate list, run Todo 8 orchestration
 /// through the fallback provider, emit validated IR JSON to stdout
@@ -71,6 +159,12 @@ pub(crate) async fn run_review_cmd(
         return Err(CliError::InvalidArgs(
             "positional PROJECT conflicts with --repo/--project: pass only one".to_owned(),
         ));
+    }
+    // FORK RULE (ADR-0034 / Todo 11): fork PRs get no repo secrets, so
+    // OPENFOX_LLM_API_KEY is absent. Skip deterministically: exit 0,
+    // zero provider calls, job-summary notice.
+    if is_pr_fork() && env_trimmed("OPENFOX_LLM_API_KEY").is_none() {
+        return Ok(fork_skip_outcome());
     }
     // Feedback is parsed before config/provider work: a malformed
     // feedback file is exit 4 (Todo 22 regeneration seam).
@@ -155,11 +249,49 @@ pub(crate) async fn run_review_cmd(
             path.display()
         )));
     }
+    // Forge wiring (Todo 11): build client early so we can stale-check before posting.
+    let forge_client = match args.forge.as_deref() {
+        Some(kind) => Some(build_forge(kind)?),
+        None => None,
+    };
+    let forge_repo = openfox_forge::RepoRef {
+        owner: args.repository_owner.clone(),
+        name: repo_name.clone(),
+    };
+    let expected_head_sha = args
+        .expected_head_sha
+        .clone()
+        .or_else(|| env_trimmed("OPENFOX_EXPECTED_HEAD_SHA"));
+
+    // Stale-head guard (ADR-0034 / Todo 11): compare before any POST. Exit 8, zero POSTs.
+    let forge_meta = if let Some(forge) = forge_client.as_ref() {
+        let meta = forge
+            .get_pr_meta(&forge_repo, args.pr_number)
+            .await
+            .map_err(|e| CliError::GitHub(e.to_string()))?;
+        if let Some(expected) = expected_head_sha.as_deref()
+            && meta.head_sha != expected
+        {
+            return Err(CliError::StaleSha(format!(
+                "expected head SHA {expected} but PR head is {} (stale; zero POSTs)",
+                meta.head_sha
+            )));
+        }
+        Some(meta)
+    } else {
+        None
+    };
+
     let outcome = openfox_review::run_review(&provider, &input)
         .await
         .map_err(map_review_error)?;
     let snapshot = outcome.snapshot.clone();
     let mut review = outcome.review;
+    // ADR-0032: when forge is used, stamp identity/head from forge API response.
+    if let Some(meta) = forge_meta.as_ref() {
+        review.head_sha = meta.head_sha.clone();
+        review.base_sha = meta.base_sha.clone();
+    }
     if let Some(id) = only_segment {
         let Some(segment) = review.segments.iter().find(|c| c.id == id).cloned() else {
             return Err(CliError::InvalidArgs(format!(
@@ -211,15 +343,22 @@ pub(crate) async fn run_review_cmd(
         review: &review,
         routed_findings: &emitted_findings,
         demoted_count,
-        repo: None,
-        pr_number: None,
+        repo: if forge_client.is_some() {
+            Some(forge_repo.clone())
+        } else {
+            None
+        },
+        pr_number: if forge_client.is_some() {
+            Some(args.pr_number)
+        } else {
+            None
+        },
         step_summary_path: None,
         github_output_path: None,
     };
-    // No forge wired in real CLI path (T11). Stub-forge tests exercise apply_posting directly.
-    let posted = posting::apply_posting::<openfox_forge::github::GithubForge>(&post_req, None)
+    let posted = posting::apply_posting(&post_req, forge_client.as_ref())
         .await
-        .map_err(|e| CliError::General(e.to_string()))?;
+        .map_err(|e| CliError::GitHub(e.to_string()))?;
 
     let ir_json = serde_json::to_string(&review)
         .map_err(|err| CliError::General(format!("failed to serialize review IR: {err}")))?;

@@ -1,0 +1,114 @@
+# Copy target: .github/workflows/openfox-review.yml
+# Serverless front door (ADR-0034 / Todo 11). No workflow in this repo besides gate ci.yml.
+name: OpenFox Review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  issue_comment:
+    types: [created] # bot commands handled by Todo 22; ignored otherwise
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openfox-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: openfox review
+    # For issue_comment, only run on PR comments (bot command surface; Todo 22).
+    if: github.event_name == 'pull_request' || (github.event_name == 'issue_comment' && github.event.issue.pull_request)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          # IMPORTANT (fork safety): default pull_request checkout is merge commit; never execute PR-head code in a privileged context.
+          fetch-depth: 0
+
+      - name: Detect fork
+        id: fork
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.event.pull_request.head.repo.fork }}" = "true" ]; then
+            echo "is_fork=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_fork=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Fork rule (load-bearing): forks receive no repo secrets, so OPENFOX_LLM_API_KEY is absent.
+      # The action/binary produces a deterministic skip: exit 0, zero provider calls, job-summary notice.
+      # Opt-in fork reviews: use pull_request_target variant BELOW (base-ref checkout ONLY, never execute PR-head code).
+      - name: OpenFox review
+        uses: ./openfox-action
+        env:
+          OPENFOX_LLM_API_KEY: ${{ secrets.OPENFOX_LLM_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENFOX_LLM_MAX_COST_USD: ${{ vars.OPENFOX_LLM_MAX_COST_USD || '2.00' }}
+          OPENFOX_PR_IS_FORK: ${{ steps.fork.outputs.is_fork }}
+        with:
+          forge: github
+          pr-number: ${{ github.event.pull_request.number || github.event.issue.number }}
+          repository-owner: ${{ github.repository_owner }}
+          repository-name: ${{ github.event.repository.name }}
+          expected-head-sha: ${{ github.event.pull_request.head.sha || '' }}
+          base: ${{ github.event.pull_request.base.sha || '' }}
+          head: ${{ github.event.pull_request.head.sha || '' }}
+
+      - name: Upload OpenFox artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: openfox-review
+          path: |
+            .openfox/review.json
+            .openfox/review.stdout.json
+            .openfox/review.stderr.log
+          if-no-files-found: ignore
+
+# --- Opt-in fork PR reviews (DANGEROUS if misused) ---------------------------------
+# Fork PRs do not receive repository secrets under pull_request.
+# To review fork PRs you may opt in to pull_request_target, BUT:
+#   - CHECK OUT BASE REF ONLY (never checkout PR head ref / merge ref code)
+#   - NEVER execute PR-head code (no npm install / cargo build of PR code, no scripts from PR)
+#   - openfox reads the diff via forge API / git refs; it must not run untrusted PR code.
+#   - Prefer a manual maintainer trigger or label gate.
+#
+# on:
+#   pull_request_target:
+#     types: [opened, reopened, synchronize]
+# jobs:
+#   review-forks:
+#     if: github.event.pull_request.head.repo.fork == true
+#     runs-on: ubuntu-24.04
+#     permissions:
+#       contents: read
+#       pull-requests: write
+#       issues: write
+#     steps:
+#       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+#         with:
+#           persist-credentials: false
+#           ref: ${{ github.event.pull_request.base.sha }} # BASE ONLY - never PR head
+#           fetch-depth: 0
+#       - uses: ./openfox-action
+#         env:
+#           OPENFOX_LLM_API_KEY: ${{ secrets.OPENFOX_LLM_API_KEY }}
+#           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+#           OPENFOX_PR_IS_FORK: "true"
+#         with:
+#           forge: github
+#           pr-number: ${{ github.event.pull_request.number }}
+#           repository-owner: ${{ github.repository_owner }}
+#           repository-name: ${{ github.event.repository.name }}
+#           expected-head-sha: ${{ github.event.pull_request.head.sha }}
+#           base: ${{ github.event.pull_request.base.sha }}
+#           head: ${{ github.event.pull_request.head.sha }}
