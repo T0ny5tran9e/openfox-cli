@@ -23,7 +23,7 @@
 pub mod claude;
 pub(crate) mod claude_payload;
 pub mod config;
-pub(crate) mod config_file;
+pub mod config_file;
 pub mod direct;
 pub mod direct_schema;
 pub mod fallback;

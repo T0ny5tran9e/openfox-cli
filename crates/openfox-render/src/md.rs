@@ -67,14 +67,18 @@ const EXT_LANG: &[(&str, &str)] = &[
     (".patch", "diff"),
 ];
 
-pub(crate) fn render_markdown(run_data: &Value, skeleton: &str) -> Result<String, RenderError> {
+pub(crate) fn render_markdown(
+    run_data: &Value,
+    skeleton: &str,
+    policy: crate::RenderPolicy,
+) -> Result<String, RenderError> {
     let skeleton = strip_skeleton_comment(skeleton);
     for token in TOKENS {
         if !skeleton.contains(token) {
             return Err(RenderError::TemplateMissing(token));
         }
     }
-    let b = Builder::new(run_data);
+    let b = Builder::new(run_data, policy);
     let replacements: Vec<(&str, String)> = vec![
         ("@@TITLE@@", b.title().to_owned()),
         ("@@REVIEW_ID@@", b.review_id()),
@@ -318,10 +322,11 @@ struct Anchors {
 struct Builder<'a> {
     d: &'a Value,
     anchors: Anchors,
+    policy: crate::RenderPolicy,
 }
 
 impl<'a> Builder<'a> {
-    fn new(d: &'a Value) -> Self {
+    fn new(d: &'a Value, policy: crate::RenderPolicy) -> Self {
         let mut slugger = Slugger::new();
         let mut anchors = Anchors::default();
         let title = d
@@ -373,7 +378,7 @@ impl<'a> Builder<'a> {
             anchors.file_by_path.insert(path, a.clone());
             anchors.file.push(a);
         }
-        Self { d, anchors }
+        Self { d, anchors, policy }
     }
 
     fn arr<'v>(v: &'v Value, key: &str) -> &'v [Value] {
@@ -725,12 +730,12 @@ impl<'a> Builder<'a> {
             }
             out.push(alert_block(severity_alert(severity), &meta.join(" · ")));
             out.push(String::new());
-            if !get_str(f, "body").is_empty() {
+            if self.policy.shows_finding_body() && !get_str(f, "body").is_empty() {
                 out.push(get_str(f, "body").trim_end().to_owned());
                 out.push(String::new());
             }
             let evidence = get_arr(f, "evidence");
-            if !evidence.is_empty() {
+            if self.policy.shows_evidence() && !evidence.is_empty() {
                 let body: Vec<&str> = evidence.iter().filter_map(Value::as_str).collect();
                 out.push("<details>".to_owned());
                 out.push("<summary>Evidence</summary>".to_owned());

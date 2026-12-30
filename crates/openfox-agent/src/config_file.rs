@@ -28,7 +28,7 @@ pub const DEFAULT_MAX_COST_USD: f64 = 2.00;
 /// ADR-0033 fail-closed rule for the committed file.
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct FileConfig {
+pub struct FileConfig {
     pub(crate) llm: Option<FileLlmConfig>,
     pub(crate) review: Option<FileReviewConfig>,
     pub(crate) ci: Option<FileCiConfig>,
@@ -476,7 +476,7 @@ pub fn load_project_config(
 /// Read and parse one whole config file. A missing file is not an
 /// error (that source simply contributes nothing); an unreadable or
 /// malformed file is. This never writes to the file.
-pub(crate) fn load_file_config(path: Option<&Path>) -> Result<Option<FileConfig>, ConfigError> {
+pub fn load_file_config(path: Option<&Path>) -> Result<Option<FileConfig>, ConfigError> {
     let Some(path) = path else {
         return Ok(None);
     };

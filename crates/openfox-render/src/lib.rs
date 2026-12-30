@@ -64,6 +64,30 @@ mod run_data;
 
 pub use html_check::validate_html_document;
 
+/// Post-validation render policy. Does not mutate the IR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderPolicy {
+    /// 0 = minimal (no evidence lines), 1 = normal, 2 = full detail.
+    pub verbosity: u8,
+}
+
+impl Default for RenderPolicy {
+    fn default() -> Self {
+        Self { verbosity: 2 }
+    }
+}
+
+impl RenderPolicy {
+    #[must_use]
+    pub fn shows_evidence(self) -> bool {
+        self.verbosity >= 2
+    }
+    #[must_use]
+    pub fn shows_finding_body(self) -> bool {
+        self.verbosity >= 1
+    }
+}
+
 use credentials::credential_pattern;
 use escaping::{escape_html, neutralize_json, sha256_base64};
 
@@ -227,9 +251,31 @@ pub fn render_md_with_diff_and_contents(
     contents: Option<&BTreeMap<String, FileContents>>,
     viewer_state: Option<&RenderViewerState>,
 ) -> Result<String, RenderError> {
+    render_md_with_diff_and_contents_policy(
+        review,
+        diff,
+        contents,
+        viewer_state,
+        RenderPolicy::default(),
+    )
+}
+
+/// Render as markdown with a post-validation [`RenderPolicy`].
+pub fn render_md_with_policy(review: &Review, policy: RenderPolicy) -> Result<String, RenderError> {
+    render_md_with_diff_and_contents_policy(review, None, None, None, policy)
+}
+
+/// Render as markdown with diff/contents/viewer state and a post-validation [`RenderPolicy`].
+pub fn render_md_with_diff_and_contents_policy(
+    review: &Review,
+    diff: Option<&DiffSnapshot>,
+    contents: Option<&BTreeMap<String, FileContents>>,
+    viewer_state: Option<&RenderViewerState>,
+    policy: RenderPolicy,
+) -> Result<String, RenderError> {
     let run_data = run_data::build(review, diff, contents, viewer_state)?;
     check_credentials(&run_data)?;
-    md::render_markdown(&run_data, MD_TEMPLATE)
+    md::render_markdown(&run_data, MD_TEMPLATE, policy)
 }
 
 fn check_credentials(run_data: &serde_json::Value) -> Result<(), RenderError> {
@@ -278,8 +324,51 @@ pub fn render_with_diff_and_contents(
     viewer_state: Option<&RenderViewerState>,
     theme: ThemeVersion,
 ) -> Result<String, RenderError> {
+    render_with_diff_and_contents_policy(
+        review,
+        diff,
+        contents,
+        viewer_state,
+        theme,
+        RenderPolicy::default(),
+    )
+}
+
+/// Like [`render_with_diff_and_contents`] with an explicit post-validation [`RenderPolicy`].
+pub fn render_with_diff_and_contents_policy(
+    review: &Review,
+    diff: Option<&DiffSnapshot>,
+    contents: Option<&BTreeMap<String, FileContents>>,
+    viewer_state: Option<&RenderViewerState>,
+    theme: ThemeVersion,
+    policy: RenderPolicy,
+) -> Result<String, RenderError> {
     let template = theme.template()?;
-    let run_data = run_data::build(review, diff, contents, viewer_state)?;
+    let mut run_data = run_data::build(review, diff, contents, viewer_state)?;
+    if !policy.shows_evidence()
+        && let Some(findings) = run_data
+            .get_mut("ir")
+            .and_then(|ir| ir.get_mut("findings"))
+            .and_then(|v| v.as_array_mut())
+    {
+        for f in findings {
+            if let Some(obj) = f.as_object_mut() {
+                obj.insert("evidence".to_owned(), serde_json::Value::Array(Vec::new()));
+            }
+        }
+    }
+    if !policy.shows_finding_body()
+        && let Some(findings) = run_data
+            .get_mut("ir")
+            .and_then(|ir| ir.get_mut("findings"))
+            .and_then(|v| v.as_array_mut())
+    {
+        for f in findings {
+            if let Some(obj) = f.as_object_mut() {
+                obj.insert("body".to_owned(), serde_json::Value::String(String::new()));
+            }
+        }
+    }
     check_credentials(&run_data)?;
     let json = serde_json::to_string(&run_data)?;
     let include_mermaid = review.summary.prologue.diagram.is_some()

@@ -13,6 +13,7 @@
 pub mod error;
 pub mod normalize;
 pub mod orchestration;
+pub mod policy;
 pub mod prompt;
 pub mod state;
 
@@ -22,5 +23,5 @@ pub use orchestration::{
     EMPTY_REVIEW_PROLOGUE, EMPTY_REVIEW_RISK_CONTEXT, EMPTY_REVIEW_TITLE, OrchestrationInput,
     ReviewOutcome, compute_review_id, run_review,
 };
-pub use prompt::{PromptContext, build_prompt};
+pub use prompt::{PromptContext, build_prompt, build_prompt_with_options};
 pub use state::{ReviewStatus, ReviewerState};
