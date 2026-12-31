@@ -134,6 +134,7 @@ fn fixture() -> Review {
         },
         blast_radius: None,
         effort: None,
+        cross_repo: None,
         files: vec![
             FileEntry {
                 path: "src/model.rs".to_owned(),
