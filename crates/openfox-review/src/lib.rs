@@ -10,6 +10,7 @@
 //! with no IR emitted. An empty diff short-circuits the provider
 //! with a deterministic empty review.
 
+pub mod compare;
 pub mod error;
 pub mod normalize;
 pub mod orchestration;
