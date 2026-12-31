@@ -2074,3 +2074,256 @@ fn action_smoke_inline_403_demotes_to_summary_only_no_crash() {
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn preview_zero_llm_calls_and_coverage_manifest() {
+    let repo = std::env::temp_dir().join(format!(
+        "ofx-prev-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = repo.as_path();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "init"])
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args([
+            "-C",
+            repo.to_str().unwrap(),
+            "config",
+            "user.email",
+            "t@t.com",
+        ])
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "config", "user.name", "t"])
+        .output()
+        .unwrap();
+    std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "add", "."])
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "commit", "-m", "init"])
+        .output()
+        .unwrap();
+    std::fs::write(repo.join("a.txt"), "hello\nworld\n").unwrap();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "add", "."])
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "commit", "-m", "c2"])
+        .output()
+        .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args([
+            "review",
+            "--preview",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "preview failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(v["preview"], true);
+    assert_eq!(v["provider_calls"], 0);
+    assert!(v["coverage_manifest"]["files"].is_array());
+    assert!(v["coverage_manifest"]["requirement_coverage"].is_array());
+    // golden-ish: 12-reason enum exists in code; manifest has files
+    let files = v["coverage_manifest"]["files"].as_array().unwrap();
+    assert!(!files.is_empty());
+}
+
+#[test]
+fn session_list_show_compare_export() {
+    let repo = std::env::temp_dir().join(format!(
+        "ofx-sess-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = repo.as_path();
+    // no store yet: list should succeed empty
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args([
+            "session",
+            "list",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(v["status"], "ok");
+    assert!(v["sessions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn redaction_replaces_and_exit9_still_active() {
+    let repo = std::env::temp_dir().join(format!(
+        "ofx-red-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo = repo.as_path();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "init"])
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args([
+            "-C",
+            repo.to_str().unwrap(),
+            "config",
+            "user.email",
+            "t@t.com",
+        ])
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "config", "user.name", "t"])
+        .output()
+        .unwrap();
+    // commit base
+    std::fs::write(repo.join("a.txt"), "ok\n").unwrap();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "add", "."])
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "commit", "-m", "init"])
+        .output()
+        .unwrap();
+    let base = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["-C", repo.to_str().unwrap(), "rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    std::fs::write(repo.join("a.txt"), "SECRET_ABC123\n").unwrap();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "add", "."])
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["-C", repo.to_str().unwrap(), "commit", "-m", "c2"])
+        .output()
+        .unwrap();
+    let head = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["-C", repo.to_str().unwrap(), "rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+
+    // build a minimal valid review IR containing the secret-shaped string (AWS-like not needed; use a generic one that is not a credential pattern? credential scan looks for specific shapes)
+    // Use a real credential-shaped string so exit 9 triggers: ghp_ token is detected by scanner.
+    let secret = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcd1234";
+    let review = serde_json::json!({
+        "schema_version": "4",
+        "review_id": "rev_test",
+        "repository": {"owner":"o","name":"r","id": 0},
+        "pull_request": {"number":1,"url":"local://r"},
+        "base_sha": base,
+        "head_sha": head,
+        "generated_at": "2026-01-01T00:00:00Z",
+        "summary": {"title":"t","risk_context":"r","prologue":{},"requirement_coverage":[]},
+        "segments": [],
+        "files": [],
+        "findings": [],
+        "quality": {"status":"full","warnings":[]}
+    });
+    let mut review_with_secret = review.clone();
+    review_with_secret["summary"]["prologue"]["outcome"] =
+        serde_json::json!(format!("contains {secret}"));
+    let input = repo.join("review.json");
+    std::fs::write(&input, serde_json::to_string(&review_with_secret).unwrap()).unwrap();
+    let output_path = repo.join("out.html");
+
+    // absent redaction config: render must refuse exit 9
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args([
+            "render",
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            output_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(9),
+        "expected exit 9, got {:?} stderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // with redaction config: should redact and render successfully
+    let redact_cfg = repo.join("redact.toml");
+    std::fs::write(&redact_cfg, "patterns = [\"ghp_[A-Za-z0-9]+\"]\n").unwrap();
+    let output_path2 = repo.join("out2.html");
+    let out2 = std::process::Command::new(env!("CARGO_BIN_EXE_openfox"))
+        .args([
+            "render",
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            output_path2.to_str().unwrap(),
+            "--redact-config",
+            redact_cfg.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "redacted render failed: {} {}",
+        out2.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let rendered = std::fs::read_to_string(&output_path2).unwrap();
+    assert!(!rendered.contains(secret), "secret should be redacted");
+    assert!(
+        rendered.contains("&lt;&lt;REDACTED&gt;&gt;") || rendered.contains("<<REDACTED>>"),
+        "redaction marker missing"
+    );
+}

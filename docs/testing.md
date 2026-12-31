@@ -110,3 +110,7 @@ openfox feedback validate --input .openfox/feedback.json --json
 ```
 
 A green run means: the diff inventory is correct, the segment plan covers the change, the review validates with local identity defaults, the HTML renders offline, and feedback validation accepts current input and rejects stale input.
+
+## Eval harness (Task 25, nightly only)
+
+- `cargo test -p openfox-cli --test eval_benchmark -- --ignored` — replays deterministic fixture PR findings (fake LLM / stub forge stand-in), computes F1-style precision/recall + token totals, and writes `.omo/evidence/openfox-ci-pr-review-expansion/eval.json`. **Never gates PR CI** (ADR-0029).

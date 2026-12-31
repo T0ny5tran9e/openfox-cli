@@ -1217,6 +1217,7 @@ dependencies = [
  "openfox-review",
  "openfox-schema",
  "openfox-store",
+ "regex",
  "rmcp",
  "schemars 1.2.3",
  "serde",

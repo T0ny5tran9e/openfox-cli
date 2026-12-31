@@ -39,8 +39,10 @@ mod mcp_cmd;
 mod posting;
 mod probes;
 mod provider_cmd;
+mod redact;
 mod review_cmd;
 mod serve_cmd;
+mod session_cmd;
 mod show_cmd;
 
 /// Top-level CLI. `--json` is global so `openfox --json review` and
@@ -76,6 +78,8 @@ enum Command {
     Show(ShowArgs),
     /// Serve a stored run over loopback HTTP (diffs recomputed per request).
     Serve(ServeArgs),
+    /// List/show/compare/export stored review sessions.
+    Session(SessionArgs),
     /// Validate or inspect captured feedback.
     Feedback(FeedbackArgs),
     /// Manage LLM providers.
@@ -201,6 +205,12 @@ struct ReviewArgs {
     /// Expected PR head SHA; mismatch aborts with exit 8 before any POST.
     #[arg(long)]
     expected_head_sha: Option<String>,
+    /// Preview mode: list files + exclude reasons, zero LLM calls, no SARIF. Emits coverage_manifest in --json.
+    #[arg(long)]
+    preview: bool,
+    /// Redaction config TOML/JSON path (regex rules) applied pre-render/prompt as <<REDACTED>>; never disables exit-9 credential scan.
+    #[arg(long)]
+    redact_config: Option<PathBuf>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -228,6 +238,9 @@ struct RenderArgs {
     /// HTML format only.
     #[arg(long, value_name = "DOMAIN")]
     host_html: Option<String>,
+    /// Redaction config path (regex rules) applied pre-render as <<REDACTED>>; never disables exit-9 credential scan.
+    #[arg(long)]
+    redact_config: Option<PathBuf>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -352,6 +365,33 @@ pub(crate) struct InstallArgs {
     pub(crate) dry_run: bool,
 }
 
+#[derive(Debug, clap::Args)]
+pub(crate) struct SessionArgs {
+    /// Repository worktree path. Default: current directory.
+    #[arg(long, alias = "project", default_value = ".", global = true)]
+    pub(crate) repo: PathBuf,
+    /// Write output to this path (export only; default for export: <repo>/.openfox/review.html).
+    #[arg(long)]
+    pub(crate) output: Option<PathBuf>,
+    /// Allow overwriting an existing output file.
+    #[arg(long)]
+    pub(crate) force: bool,
+    #[command(subcommand)]
+    pub(crate) command: SessionCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum SessionCommand {
+    /// List stored review sessions (runs).
+    List,
+    /// Show one stored session by scope key.
+    Show { scope_key: String },
+    /// Compare two stored sessions (before/after) using compare buckets.
+    Compare { before: String, after: String },
+    /// Export one stored session as review HTML.
+    Export { scope_key: String },
+}
+
 #[derive(Debug, Subcommand)]
 enum ProviderCommand {
     /// List known providers with configured role + probed status.
@@ -444,6 +484,7 @@ fn run_render(
     diff: Option<&Path>,
     project: Option<&Path>,
     host_html: Option<&str>,
+    redact_config: Option<&Path>,
 ) -> Result<(openfox_schema::QualityReport, Option<String>), CliError> {
     if let Some(domain) = host_html {
         if format == "md" {
@@ -460,8 +501,36 @@ fn run_render(
         path: input.to_path_buf(),
         reason: err.to_string(),
     })?;
-    let review = openfox_schema::Review::parse(&text)?;
+    let redactor = match redact_config {
+        Some(path) => Some(crate::redact::Redactor::from_path(path)?),
+        None => None,
+    };
+    let review = if let Some(redactor) = &redactor {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| CliError::InputUnreadable {
+                path: input.to_path_buf(),
+                reason: e.to_string(),
+            })?;
+        redactor.redact_json_value(&mut v);
+        openfox_schema::Review::parse(
+            &serde_json::to_string(&v).map_err(|e| CliError::General(e.to_string()))?,
+        )?
+    } else {
+        openfox_schema::Review::parse(&text)?
+    };
     let snapshot = resolve_render_diff(&review, input, diff, project)?;
+    let snapshot = if let Some(redactor) = &redactor {
+        if let Some(snap) = snapshot {
+            let mut v =
+                serde_json::to_value(&snap).map_err(|e| CliError::General(e.to_string()))?;
+            redactor.redact_json_value(&mut v);
+            Some(serde_json::from_value(v).map_err(|e| CliError::General(e.to_string()))?)
+        } else {
+            None
+        }
+    } else {
+        snapshot
+    };
     let theme = if format == "md" {
         openfox_render::ThemeVersion::default()
     } else {
@@ -478,7 +547,7 @@ fn run_render(
         );
         crate::config::theme_version(&theme_repo)?
     };
-    let rendered = if format == "md" {
+    let mut rendered = if format == "md" {
         openfox_render::render_md_with_diff(&review, snapshot.as_ref()).map_err(
             |err| match err {
                 openfox_render::RenderError::CredentialLike { .. } => {
@@ -496,6 +565,47 @@ fn run_render(
                 other => CliError::General(other.to_string()),
             })?
     };
+    // Cost transparency footer (Todo 25d): toggle [review] show_run_cost, default false.
+    let show_run_cost = openfox_agent::config_file::load_project_config(
+        Some(&crate::config::effective_project_config_path(
+            &project.map_or_else(
+                || {
+                    let parent = input.parent().unwrap_or_else(|| Path::new("."));
+                    if parent.file_name().is_some_and(|name| name == ".openfox") {
+                        parent.parent().unwrap_or(parent).to_path_buf()
+                    } else {
+                        parent.to_path_buf()
+                    }
+                },
+                Path::to_path_buf,
+            ),
+        )),
+        crate::config::user_config_path().as_deref(),
+    )
+    .map(|c| c.review.show_run_cost)
+    .unwrap_or(false);
+    if show_run_cost {
+        let model = std::env::var("OPENFOX_LLM_MODEL").unwrap_or_else(|_| "(unknown)".to_owned());
+        let footer = format!(
+            "\n\n---\n[review] show_run_cost: model={model} calls=n/a tokens=n/a est_usd=n/a\n"
+        );
+        if format == "md" {
+            rendered.push_str(&footer);
+        } else {
+            // inject before </body> if present
+            if let Some(pos) = rendered.rfind("</body>") {
+                rendered.insert_str(
+                    pos,
+                    &format!(
+                        "<footer style=\"margin:16px;font-size:12px;opacity:.7\">{}</footer>",
+                        footer.replace('\n', "<br>")
+                    ),
+                );
+            } else {
+                rendered.push_str(&footer);
+            }
+        }
+    }
     fs::write(output, rendered).map_err(|err| {
         CliError::General(format!(
             "failed to write rendered output '{}': {err}",
@@ -619,6 +729,7 @@ async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
         Command::Prep(args) => crate::show_cmd::run_prep(args),
         Command::Show(args) => crate::show_cmd::run_show(args),
         Command::Serve(args) => crate::serve_cmd::run_serve(args, cli.json),
+        Command::Session(args) => crate::session_cmd::run_session(args),
         Command::Render(args) => {
             let (quality, host_url) = run_render(
                 &args.input,
@@ -627,6 +738,7 @@ async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
                 args.diff.as_deref(),
                 args.project.as_deref(),
                 args.host_html.as_deref(),
+                args.redact_config.as_deref(),
             )?;
             let human = host_url
                 .as_ref()

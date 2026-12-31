@@ -17,6 +17,7 @@ pub mod lens;
 pub mod normalize;
 pub mod orchestration;
 pub mod policy;
+pub mod preview;
 pub mod prompt;
 pub mod sarif;
 pub mod state;

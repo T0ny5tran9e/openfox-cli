@@ -160,6 +160,32 @@ pub(crate) async fn run_review_cmd(
             "positional PROJECT conflicts with --repo/--project: pass only one".to_owned(),
         ));
     }
+    // Preview: zero LLM calls, no provider config required. (Todo 25 / GAP-11)
+    if args.preview {
+        let repo = args
+            .project_positional
+            .clone()
+            .unwrap_or_else(|| args.repo.clone());
+        let base_ref = args.base.clone().unwrap_or_else(|| "HEAD~1".to_owned());
+        let head_ref = args.head.clone().unwrap_or_else(|| "HEAD".to_owned());
+        let snapshot = openfox_diff::acquire(&repo, &base_ref, &head_ref)
+            .map_err(|e| CliError::GitDiff(e.to_string()))?;
+        let manifest = openfox_review::preview::build_preview_manifest(&snapshot);
+        let json = serde_json::json!({
+            "status":"ok","code":0,"error":"success","message":"ok",
+            "preview": true,
+            "provider_calls": 0,
+            "base_sha": snapshot.base_sha,
+            "head_sha": snapshot.head_sha,
+            "coverage_manifest": manifest,
+        });
+        let human = format!("preview: {} files (provider_calls=0)", manifest.files.len());
+        return Ok(CmdOutcome {
+            human,
+            json: json.to_string(),
+            exit_code: 0,
+        });
+    }
     // FORK RULE (ADR-0034 / Todo 11): fork PRs get no repo secrets, so
     // OPENFOX_LLM_API_KEY is absent. Skip deterministically: exit 0,
     // zero provider calls, job-summary notice.
@@ -411,11 +437,53 @@ pub(crate) async fn run_review_cmd(
         .await
         .map_err(|e| CliError::GitHub(e.to_string()))?;
 
-    let ir_json = serde_json::to_string(&review)
+    let redactor = match &args.redact_config {
+        Some(path) => Some(crate::redact::Redactor::from_path(path)?),
+        None => None,
+    };
+    let mut review_value = serde_json::to_value(&review)
+        .map_err(|err| CliError::General(format!("failed to serialize review IR: {err}")))?;
+    if let Some(redactor) = &redactor {
+        redactor.redact_json_value(&mut review_value);
+    }
+    let ir_json = serde_json::to_string(&review_value)
         .map_err(|err| CliError::General(format!("failed to serialize review IR: {err}")))?;
     let degraded = is_degraded(&review.quality);
     // ADR-0034: gate failure wins over exit 6; degraded below threshold stays 6.
     let exit_code = posting::exit_code_for(gate.failed, degraded);
+    // Cost transparency (Todo 25d): toggle [review] show_run_cost default false.
+    let cost = if project_cfg.review.show_run_cost {
+        let calls: u32 = if outcome.provider_response.is_some() {
+            1
+        } else {
+            0
+        };
+        let (model, prompt_toks, completion_toks, total_toks) = outcome
+            .provider_response
+            .as_ref()
+            .map(|r| {
+                let usage = r.token_usage;
+                let pt = usage.map(|u| u.prompt_tokens).unwrap_or(0);
+                let ct = usage.map(|u| u.completion_tokens).unwrap_or(0);
+                let tt = usage.map(|u| u.total_tokens).unwrap_or(pt + ct);
+                (
+                    r.model_id.clone().unwrap_or_else(|| r.provider_id.clone()),
+                    pt,
+                    ct,
+                    tt,
+                )
+            })
+            .unwrap_or_else(|| (config.model.clone(), 0, 0, 0));
+        let est_usd = openfox_agent::estimate_cost_usd(&model, prompt_toks, completion_toks);
+        Some(serde_json::json!({
+            "model": model,
+            "calls": calls,
+            "tokens": {"prompt": prompt_toks, "completion": completion_toks, "total": total_toks},
+            "est_usd": est_usd,
+        }))
+    } else {
+        None
+    };
     let json = if output_path.is_some() {
         let mut v: serde_json::Value = serde_json::from_str(&if degraded {
             degraded_json_string(&review.quality)
@@ -426,6 +494,9 @@ pub(crate) async fn run_review_cmd(
             |_| serde_json::json!({"status":"ok","code":0,"error":"success","message":"ok"}),
         );
         v["posted"] = serde_json::to_value(&posted).unwrap_or(serde_json::json!({}));
+        if let Some(cost) = &cost {
+            v["cost"] = cost.clone();
+        }
         // keep status/code/message consistent with actual exit when gate wins
         if gate.failed {
             v["status"] = serde_json::json!("error");
@@ -454,7 +525,13 @@ pub(crate) async fn run_review_cmd(
             // diff embedded in the HTML is the source of truth. A write
             // failure is a diff-class error (exit 5), not best-effort.
             let sidecar = path.with_file_name("diff.json");
-            let sidecar_json = serde_json::to_string_pretty(&snapshot).map_err(|err| {
+            let mut sidecar_value = serde_json::to_value(&snapshot).map_err(|err| {
+                CliError::GitDiff(format!("failed to serialize diff snapshot: {err}"))
+            })?;
+            if let Some(redactor) = &redactor {
+                redactor.redact_json_value(&mut sidecar_value);
+            }
+            let sidecar_json = serde_json::to_string_pretty(&sidecar_value).map_err(|err| {
                 CliError::GitDiff(format!("failed to serialize diff snapshot: {err}"))
             })?;
             fs::write(&sidecar, sidecar_json).map_err(|err| {

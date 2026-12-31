@@ -11,6 +11,7 @@ name = "openfox"
 path = "src/main.rs"
 
 [dependencies]
+regex = "1"
 clap = { version = "4", features = ["derive"] }
 openfox-core = { path = "../openfox-core" }
 openfox-diff = { path = "../openfox-diff" }

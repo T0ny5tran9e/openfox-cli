@@ -123,3 +123,10 @@ Forgejo (Gitea-compatible) differences (documented, no special casing in code be
 - The agent trait in `openfox-agent` is the seam for other agent CLIs. Other agents follow the **same trait, later**. v1 ships and tests the OpenCode adapter only.
 - `--agent` also accepts `claude-code`, `pi`, and `direct` from the earlier design; they are unsupported and unclaimed in v1 (may break); the only supported contract is opencode. Any future adapter must pin its own CLI version, invocation shape, output format, and exit codes in `docs/agent-integration.md` before it ships.
 - A direct LLM API is not required in v1: no direct provider API key is needed, and no provider/model is silently substituted. The `direct`/`openai-compatible` provider exists but is unclaimed as above.
+
+## Task 25 ops surfaces (preview/session/redaction/cost)
+
+- `review --preview` acquires diff and returns a `coverage_manifest` (per-file exclude reasons, 12-reason enum with `unsupported_ext`/`provider_directory` RESERVED) plus `requirement_coverage` rows; zero LLM calls, no provider config, no SARIF.
+- `session list|show|compare|export` operates over `openfox-store` (`.openfox/openfox.sqlite`); compare uses `openfox-review::compare` buckets.
+- `--redact-config <path>` applies regex redaction (`<<REDACTED>>`) pre-render/pre-output; `openfox-render` credential scan (exit 9) remains the final gate and is never disabled.
+- `[review] show_run_cost=true` (default false) surfaces model/calls/tokens/est USD (Todo 3 pricing/accounting) as a summary footer / run-cost metadata.

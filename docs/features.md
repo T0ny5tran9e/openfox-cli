@@ -93,6 +93,7 @@ Recorded features the refinement deliberately does not ship this pass, per plan 
 |---|---|---|---|---|
 | `F-EDITOR-001` | VS Code extension (thin client over `openfox review --json` / `openfox serve`, MCP-capable) | done (scaffold + `pnpm compile`/tsc exit 0 evidence; no review logic in TS) | post-v1 | Task 23 evidence `.omo/evidence/openfox-ci-pr-review-expansion/task-23.md`; `extensions/vscode/` |
 | `F-EDITOR-002` | JetBrains/IntelliJ plugin (thin Kotlin/JCEF client over `openfox mcp` + loopback `openfox serve`) | blocked (SDK/Gradle unavailable in execution env; scaffold created, build/tests not runnable) | post-v1 | Task 24 evidence `.omo/evidence/openfox-ci-pr-review-expansion/task-24.md`; `extensions/idea/` (no SDK binaries committed); plan T24 checkbox remains uncompleted by rule |
+| `F-OPS-001` | Preview/coverage manifest, session ops, redaction, cost footer, eval harness (nightly ignored) | partial (CLI wired; eval is fixture/fake-LLM only, never CI gate) | v1 dev | Task 25: `review --preview` (provider_calls=0) + coverage_manifest, `session list|show|compare|export`, `--redact-config` (exit 9 still active), `[review].show_run_cost` footer, ignored `eval_benchmark` writes eval.json. |
 
 ## 🔄 How to update
 

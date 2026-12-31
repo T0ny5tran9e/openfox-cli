@@ -149,6 +149,14 @@ If you drive the CLI from a script or another agent, read this section and [AGEN
 - `--agent` accepts `opencode`, `claude-code`, `pi`, and `direct`, and adapters for all four exist in code. Only `opencode` is the claimed and verified v1 path; the other three are present but unclaimed and may break. Already inside an OpenCode session? The agent-native path (`prep`/`show`, with shipped commands under `integrations/opencode/commands/`) avoids a nested process entirely.
 - The rendered report is a static file. It captures and exports feedback locally, but it cannot post to GitHub: submission is CLI-mediated only (`feedback submit`).
 
+## Ops utilities (Task 25)
+
+- `openfox review --preview` — zero-LLM preview (files + exclude reasons, `coverage_manifest`, `provider_calls: 0`).
+- `openfox session list|show|compare|export` — stored-run ops over `.openfox/openfox.sqlite`.
+- `--redact-config <path>` — regex redaction (`<<REDACTED>>`) pre-render/pre-output; exit 9 credential scan remains active.
+- `[review] show_run_cost=true` — cost footer (model/calls/tokens/est USD), default off.
+- Eval harness (nightly, never CI gate): `cargo test -p openfox-cli --test eval_benchmark -- --ignored`.
+
 ## Commands
 
 Global `--json` is available on every command, with the shapes described under [Agent integration](#agent-integration). Full flag list: [CLI reference](docs/cli-reference.md).
