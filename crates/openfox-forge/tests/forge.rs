@@ -539,3 +539,175 @@ async fn github_fetch_issue() {
     assert_eq!(issue.title, "Bug");
     assert_eq!(issue.body, "Steps");
 }
+
+use openfox_forge::gitlab::GitlabForge;
+
+fn gitlab_repo() -> RepoRef {
+    RepoRef {
+        owner: "group".to_owned(),
+        name: "proj".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn gitlab_submit_review_posts_draft_notes_then_bulk_publish() {
+    // 1) GET MR (diff_refs) 2) POST draft note 3) POST bulk_publish
+    let mr_json = r#"{"iid":7,"state":"opened","web_url":"https://gl.example/g/p/-/merge_requests/7","sha":"headsha","diff_refs":{"base_sha":"base111","head_sha":"head222","start_sha":"start333"}}"#;
+    let draft1 = r#"{"id":101}"#;
+    let publish = r#"[]"#;
+    let (base, cap) = spawn_stub(vec![
+        json_response(200, mr_json),
+        json_response(201, draft1),
+        json_response(200, publish),
+    ])
+    .await;
+    let forge = GitlabForge::new("tok", base, false).unwrap();
+    let review = ForgeReview {
+        commit_id: "head222".to_owned(),
+        body: "## Summary\nok".to_owned(),
+        event: ReviewEvent::Comment,
+        comments: vec![ReviewComment {
+            path: "src/lib.rs".to_owned(),
+            body: "fix this".to_owned(),
+            line: 10,
+            side: CommentSide::Right,
+            start_line: None,
+            start_side: None,
+        }],
+    };
+    let out = forge
+        .submit_review(&gitlab_repo(), 7, &review)
+        .await
+        .unwrap();
+    assert_eq!(out.html_url, "https://gl.example/g/p/-/merge_requests/7");
+
+    let reqs = cap.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 3, "MR fetch + 1 draft + 1 bulk_publish");
+    assert_eq!(reqs[0].method, "GET");
+    assert!(
+        reqs[0]
+            .path
+            .contains("/projects/group%2Fproj/merge_requests/7")
+    );
+
+    // Draft note carries exact diff_refs SHAs from MR response.
+    assert_eq!(reqs[1].method, "POST");
+    assert!(
+        reqs[1]
+            .path
+            .ends_with("/projects/group%2Fproj/merge_requests/7/draft_notes")
+    );
+    let draft_payload: serde_json::Value = serde_json::from_str(&reqs[1].body).unwrap();
+    assert_eq!(draft_payload["note"], "fix this");
+    assert_eq!(draft_payload["position"]["base_sha"], "base111");
+    assert_eq!(draft_payload["position"]["head_sha"], "head222");
+    assert_eq!(draft_payload["position"]["start_sha"], "start333");
+    assert_eq!(draft_payload["position"]["position_type"], "text");
+    assert_eq!(draft_payload["position"]["new_path"], "src/lib.rs");
+    assert_eq!(draft_payload["position"]["old_path"], "src/lib.rs");
+    assert_eq!(draft_payload["position"]["new_line"], 10);
+    assert!(draft_payload["position"]["old_line"].is_null());
+
+    // Exact publish path, NO action param.
+    assert_eq!(reqs[2].method, "POST");
+    assert_eq!(
+        reqs[2].path,
+        "/api/v4/projects/group%2Fproj/merge_requests/7/draft_notes/bulk_publish"
+    );
+    let publish_payload: serde_json::Value = serde_json::from_str(&reqs[2].body).unwrap();
+    assert!(publish_payload.get("action").is_none(), "no action param");
+    assert_eq!(publish_payload["ids"][0], 101);
+    assert_eq!(publish_payload["note"], "## Summary\nok");
+}
+
+#[tokio::test]
+async fn gitlab_submit_review_missing_diff_refs_errors_with_zero_notes_posted() {
+    // MR response has no diff_refs.
+    let mr_json = r#"{"iid":7,"state":"opened","web_url":"https://gl.example/x","sha":"head222"}"#;
+    let (base, cap) = spawn_stub(vec![json_response(200, mr_json)]).await;
+    let forge = GitlabForge::new("tok", base, false).unwrap();
+    let review = ForgeReview {
+        commit_id: "head222".to_owned(),
+        body: "body".to_owned(),
+        event: ReviewEvent::Comment,
+        comments: vec![ReviewComment {
+            path: "src/lib.rs".to_owned(),
+            body: "fix".to_owned(),
+            line: 1,
+            side: CommentSide::Right,
+            start_line: None,
+            start_side: None,
+        }],
+    };
+    let err = forge
+        .submit_review(&gitlab_repo(), 7, &review)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("diff_refs"), "error mentions diff_refs: {msg}");
+    assert_eq!(err.exit_code(), 7);
+    let reqs = cap.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1, "only MR GET; zero draft notes posted");
+    assert_eq!(reqs[0].method, "GET");
+}
+
+#[tokio::test]
+async fn gitlab_submit_review_stale_head_no_posts() {
+    let mr_json = r#"{"iid":7,"state":"opened","web_url":"https://gl.example/x","diff_refs":{"base_sha":"b","head_sha":"actual","start_sha":"s"}}"#;
+    let (base, cap) = spawn_stub(vec![json_response(200, mr_json)]).await;
+    let forge = GitlabForge::new("tok", base, false).unwrap();
+    let review = ForgeReview {
+        commit_id: "expected".to_owned(),
+        body: "body".to_owned(),
+        event: ReviewEvent::Comment,
+        comments: vec![],
+    };
+    let err = forge
+        .submit_review(&gitlab_repo(), 7, &review)
+        .await
+        .unwrap_err();
+    match err {
+        ForgeError::StaleHead { expected, actual } => {
+            assert_eq!(expected, "expected");
+            assert_eq!(actual, "actual");
+        }
+        other => panic!("expected StaleHead, got {other:?}"),
+    }
+    let reqs = cap.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1);
+}
+
+#[tokio::test]
+async fn gitlab_resolve_outdated_bot_threads_content_based() {
+    // compare old..new shows src/lib.rs line 10 changed
+    let compare_json = r#"{"diffs":[{"old_path":"src/lib.rs","new_path":"src/lib.rs","diff":"@@ -8,3 +8,3 @@\n ctx\n-old\n+new\n ctx2\n"}]}"#;
+    // discussions: one bot-owned resolvable inline thread anchored at src/lib.rs line 9 (touched) and one at line 99 (not touched)
+    let discussions_json = r#"[
+      {"id":"disc-1","notes":[{"id":1,"body":"bot comment","system":false,"resolvable":true,"resolved":false,"author":{"bot":true,"username":"openfox"},"position":{"new_path":"src/lib.rs","old_path":"src/lib.rs","new_line":9,"old_line":null}}]},
+      {"id":"disc-2","notes":[{"id":2,"body":"bot comment2","system":false,"resolvable":true,"resolved":false,"author":{"bot":true,"username":"openfox"},"position":{"new_path":"src/lib.rs","old_path":"src/lib.rs","new_line":99,"old_line":null}}]}
+    ]"#;
+    let resolve_ok = r#"{"id":"disc-1","notes":[]}"#;
+    let (base, cap) = spawn_stub(vec![
+        json_response(200, discussions_json),
+        json_response(200, compare_json),
+        json_response(200, resolve_ok),
+    ])
+    .await;
+    let forge = GitlabForge::new("tok", base, false).unwrap();
+    let resolved = forge
+        .resolve_outdated_bot_threads(&gitlab_repo(), 7, "oldhead", "newhead")
+        .await
+        .unwrap();
+    assert_eq!(resolved, 1, "only the touched-line thread resolved");
+    let reqs = cap.lock().unwrap().clone();
+    // GET discussions, GET compare, PUT resolve disc-1
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs[0].path.contains("/discussions"));
+    assert!(reqs[1].path.contains("/repository/compare"));
+    assert!(reqs[1].path.contains("from=oldhead"));
+    assert!(reqs[1].path.contains("to=newhead"));
+    assert_eq!(reqs[2].method, "PUT");
+    assert!(reqs[2].path.contains("/discussions/disc-1"));
+    let payload: serde_json::Value = serde_json::from_str(&reqs[2].body).unwrap();
+    assert_eq!(payload["resolved"], true);
+}
