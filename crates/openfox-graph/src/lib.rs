@@ -9,6 +9,7 @@
 //! caller-supplied so outputs are testable without wall-clock coupling.
 
 pub mod call_resolve;
+pub mod context_pack;
 pub mod dedupe;
 pub mod export_tiers;
 pub mod extract;
@@ -18,6 +19,7 @@ pub mod language;
 pub mod merge;
 pub mod node_id;
 pub mod parse_cache;
+pub mod rrf;
 pub mod types;
 
 pub use dedupe::{collapse_reexport_chains, deduplicate_graph, deduplicate_symbol_nodes};

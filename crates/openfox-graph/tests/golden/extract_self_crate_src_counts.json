@@ -1,17 +1,17 @@
 {
   "file": "src",
-  "nodes_total": 290,
-  "edges_total": 1768,
+  "nodes_total": 353,
+  "edges_total": 2144,
   "symbols_by_type": {
-    "Class": 41,
-    "Const": 8,
-    "File": 12,
-    "Function": 101,
-    "Import": 107,
+    "Class": 49,
+    "Const": 21,
+    "File": 14,
+    "Function": 128,
+    "Import": 120,
     "Method": 21
   },
-  "calls": 1336,
-  "imports_edges": 109,
-  "contains_edges": 323,
+  "calls": 1635,
+  "imports_edges": 123,
+  "contains_edges": 386,
   "diagnostics": 0
 }

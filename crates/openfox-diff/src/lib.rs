@@ -20,6 +20,7 @@ mod ignore_filter;
 pub mod model;
 pub mod parse;
 pub mod patch;
+pub mod patch_extend;
 pub mod prep;
 pub mod scope;
 pub mod text_diff;
@@ -31,7 +32,14 @@ pub use model::{
     segment_floor_exempt,
 };
 pub use patch::{DiffFileSection, parse_unified_diff};
-pub use prep::{format_prep, format_prep_snapshot};
+pub use patch_extend::{
+    MAX_EXTRA_LINES_BEFORE_DYNAMIC_CONTEXT, PATCH_EXTRA_LINES_AFTER, PATCH_EXTRA_LINES_BEFORE,
+    SymbolSpan, extend_snapshot_context,
+};
+pub use prep::{
+    format_prep, format_prep_snapshot, format_prep_snapshot_with_graph_context,
+    format_prep_with_graph_context,
+};
 pub use scope::{ContentRef, ResolvedScope, ScopeKind, ScopeKindArg, content_refs, resolve_scope};
 pub use text_diff::diff_texts;
 
