@@ -7,6 +7,7 @@
 
 pub mod anchor;
 pub mod error;
+pub mod gitea;
 pub mod github;
 pub mod gitlab;
 pub mod ticket;

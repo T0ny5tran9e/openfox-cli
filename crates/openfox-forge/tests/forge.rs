@@ -540,6 +540,7 @@ async fn github_fetch_issue() {
     assert_eq!(issue.body, "Steps");
 }
 
+use openfox_forge::gitea::GiteaForge;
 use openfox_forge::gitlab::GitlabForge;
 
 fn gitlab_repo() -> RepoRef {
@@ -710,4 +711,221 @@ async fn gitlab_resolve_outdated_bot_threads_content_based() {
     assert!(reqs[2].path.contains("/discussions/disc-1"));
     let payload: serde_json::Value = serde_json::from_str(&reqs[2].body).unwrap();
     assert_eq!(payload["resolved"], true);
+}
+
+fn gitea_repo() -> RepoRef {
+    RepoRef {
+        owner: "o".to_owned(),
+        name: "r".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn gitea_submit_review_uses_position_mode_golden_positions() {
+    // Fixture patch: added line at new-file line 2 is diff position 2.
+    // @@ -1,3 +1,4 @@
+    //  fn a() {}      (pos 1, new 1)
+    // +fn b() {}      (pos 2, new 2)  <-- target
+    //  fn c() {}      (pos 3, new 3)
+    //  fn d() {}      (pos 4, new 4)
+    let pr_json = r#"{"number":7,"state":"open","html_url":"https://gitea.example/o/r/pulls/7","head":{"sha":"head222"},"base":{"sha":"base111"}}"#;
+    let files_json = r#"[{"filename":"src/lib.rs","patch":"@@ -1,3 +1,4 @@\n fn a() {}\n+fn b() {}\n fn c() {}\n fn d() {}\n"}]"#;
+    let review_resp = r#"{"id":99,"html_url":"https://gitea.example/o/r/pulls/7#review-99"}"#;
+    let (base, cap) = spawn_stub(vec![
+        json_response(200, pr_json),
+        json_response(200, files_json),
+        json_response(200, review_resp),
+    ])
+    .await;
+    let forge = GiteaForge::new("tok", base).unwrap();
+    let review = ForgeReview {
+        commit_id: "head222".to_owned(),
+        body: "## Summary\nok".to_owned(),
+        event: ReviewEvent::Comment,
+        comments: vec![ReviewComment {
+            path: "src/lib.rs".to_owned(),
+            body: "fix this".to_owned(),
+            line: 2,
+            side: CommentSide::Right,
+            start_line: None,
+            start_side: None,
+        }],
+    };
+    let out = forge
+        .submit_review(&gitea_repo(), 7, &review)
+        .await
+        .unwrap();
+    assert_eq!(out.id, 99);
+
+    let reqs = cap.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 3, "meta + files + create review");
+    assert_eq!(reqs[0].method, "GET");
+    assert!(reqs[0].path.contains("/api/v1/repos/o/r/pulls/7"));
+    assert_eq!(reqs[1].method, "GET");
+    assert!(reqs[1].path.contains("/api/v1/repos/o/r/pulls/7/files"));
+    assert_eq!(reqs[2].method, "POST");
+    assert_eq!(reqs[2].path, "/api/v1/repos/o/r/pulls/7/reviews");
+
+    let payload: serde_json::Value = serde_json::from_str(&reqs[2].body).unwrap();
+    assert_eq!(payload["commit_id"], "head222");
+    assert_eq!(payload["event"], "COMMENT");
+    assert_eq!(payload["body"], "## Summary\nok");
+    let c = &payload["comments"][0];
+    assert_eq!(c["path"], "src/lib.rs");
+    assert_eq!(c["body"], "fix this");
+    // Golden position: RIGHT-side line 2 in this patch is diff position 2.
+    assert_eq!(c["new_position"], 2);
+    assert_eq!(c["old_position"], 0);
+    // Separate wire struct: never GitHub line/side fields.
+    assert!(c.get("line").is_none(), "must not send GitHub line");
+    assert!(c.get("side").is_none(), "must not send GitHub side");
+    assert!(c.get("start_line").is_none());
+    assert!(c.get("start_side").is_none());
+    assert!(c.get("position").is_none());
+}
+
+#[tokio::test]
+async fn gitea_submit_review_position_beyond_patch_end_demotes_to_summary() {
+    let pr_json = r#"{"number":7,"state":"open","html_url":"https://gitea.example/o/r/pulls/7","head":{"sha":"head222"},"base":{"sha":"base111"}}"#;
+    let files_json =
+        r#"[{"filename":"src/lib.rs","patch":"@@ -1,1 +1,2 @@\n fn a() {}\n+fn b() {}\n"}]"#;
+    let review_resp = r#"{"id":100,"html_url":"https://gitea.example/o/r/pulls/7#review-100"}"#;
+    let (base, cap) = spawn_stub(vec![
+        json_response(200, pr_json),
+        json_response(200, files_json),
+        json_response(200, review_resp),
+    ])
+    .await;
+    let forge = GiteaForge::new("tok", base).unwrap();
+    let review = ForgeReview {
+        commit_id: "head222".to_owned(),
+        body: "## Summary".to_owned(),
+        event: ReviewEvent::Comment,
+        comments: vec![ReviewComment {
+            path: "src/lib.rs".to_owned(),
+            body: "out of range".to_owned(),
+            line: 999,
+            side: CommentSide::Right,
+            start_line: None,
+            start_side: None,
+        }],
+    };
+    let _out = forge
+        .submit_review(&gitea_repo(), 7, &review)
+        .await
+        .unwrap();
+    let reqs = cap.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 3);
+    let payload: serde_json::Value = serde_json::from_str(&reqs[2].body).unwrap();
+    // Demoted: no inline comments posted.
+    let comments = payload["comments"].as_array().unwrap();
+    assert!(comments.is_empty(), "no inline calls for demoted finding");
+    // Demoted to summary body.
+    let body = payload["body"].as_str().unwrap();
+    assert!(body.contains("could not be placed directly"), "{body}");
+    assert!(body.contains("src/lib.rs#L999"));
+    assert!(body.contains("line_not_commentable"));
+}
+
+#[tokio::test]
+async fn gitea_upsert_summary_comment_patches_only_trusted_marker() {
+    // Planted-marker test (mirrors openfox-github precedent): an untrusted
+    // marker comment must NOT be patched; the trusted bot/admin marker is.
+    let list = r#"[
+      {"id":50,"body":"<!-- openfox:review -->\nplanted","html_url":"https://g/50","user":{"login":"random-user","is_admin":false}},
+      {"id":51,"body":"<!-- openfox:review -->\nold","html_url":"https://g/51","user":{"login":"openfox-bot","is_admin":false}}
+    ]"#;
+    let updated = r#"{"id":51,"body":"new","html_url":"https://g/51"}"#;
+    let (base, cap) = spawn_stub(vec![json_response(200, list), json_response(200, updated)]).await;
+    let forge = GiteaForge::new("tok", base).unwrap();
+    let out = forge
+        .upsert_summary_comment(
+            &gitea_repo(),
+            7,
+            "<!-- openfox:review -->",
+            "<!-- openfox:review -->\nnew",
+        )
+        .await
+        .unwrap();
+    assert!(!out.created);
+    assert_eq!(out.id, 51);
+    let reqs = cap.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].method, "GET");
+    assert!(reqs[0].path.contains("/api/v1/repos/o/r/issues/7/comments"));
+    assert_eq!(reqs[1].method, "PATCH");
+    assert!(
+        reqs[1]
+            .path
+            .contains("/api/v1/repos/o/r/issues/comments/51"),
+        "must patch trusted marker comment, not planted one: {}",
+        reqs[1].path
+    );
+}
+
+#[tokio::test]
+async fn gitea_upsert_summary_comment_creates_when_only_planted_marker() {
+    // Only an untrusted planted marker exists -> create new comment (no patch).
+    let list = r#"[
+      {"id":50,"body":"<!-- openfox:review -->\nplanted","html_url":"https://g/50","user":{"login":"random-user","is_admin":false}}
+    ]"#;
+    let created = r#"{"id":60,"body":"<!-- openfox:review -->\nnew","html_url":"https://g/60"}"#;
+    let (base, cap) = spawn_stub(vec![json_response(200, list), json_response(201, created)]).await;
+    let forge = GiteaForge::new("tok", base).unwrap();
+    let out = forge
+        .upsert_summary_comment(
+            &gitea_repo(),
+            7,
+            "<!-- openfox:review -->",
+            "<!-- openfox:review -->\nnew",
+        )
+        .await
+        .unwrap();
+    assert!(out.created);
+    assert_eq!(out.id, 60);
+    let reqs = cap.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[1].method, "POST");
+    assert!(reqs[1].path.contains("/api/v1/repos/o/r/issues/7/comments"));
+}
+
+#[tokio::test]
+async fn gitea_submit_review_left_side_golden_position() {
+    // @@ -1,3 +1,2 @@
+    //  keep1      (pos 1)
+    // -removed    (pos 2, old line 2)  <-- LEFT target
+    //  keep2      (pos 3)
+    let pr_json = r#"{"number":7,"state":"open","html_url":"https://gitea.example/o/r/pulls/7","head":{"sha":"h"},"base":{"sha":"b"}}"#;
+    let files_json =
+        r#"[{"filename":"a.txt","patch":"@@ -1,3 +1,2 @@\n keep1\n-removed\n keep2\n"}]"#;
+    let review_resp = r#"{"id":5}"#;
+    let (base, cap) = spawn_stub(vec![
+        json_response(200, pr_json),
+        json_response(200, files_json),
+        json_response(200, review_resp),
+    ])
+    .await;
+    let forge = GiteaForge::new("tok", base).unwrap();
+    let review = ForgeReview {
+        commit_id: "h".to_owned(),
+        body: "b".to_owned(),
+        event: ReviewEvent::Comment,
+        comments: vec![ReviewComment {
+            path: "a.txt".to_owned(),
+            body: "gone".to_owned(),
+            line: 2,
+            side: CommentSide::Left,
+            start_line: None,
+            start_side: None,
+        }],
+    };
+    forge
+        .submit_review(&gitea_repo(), 7, &review)
+        .await
+        .unwrap();
+    let reqs = cap.lock().unwrap().clone();
+    let payload: serde_json::Value = serde_json::from_str(&reqs[2].body).unwrap();
+    let c = &payload["comments"][0];
+    assert_eq!(c["old_position"], 2);
+    assert_eq!(c["new_position"], 0);
 }
