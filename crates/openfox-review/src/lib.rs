@@ -17,6 +17,7 @@ pub mod orchestration;
 pub mod policy;
 pub mod prompt;
 pub mod state;
+pub mod suggestion;
 
 pub use error::ReviewError;
 pub use normalize::{ExpectedIdentity, validate_against_snapshot};
@@ -26,6 +27,6 @@ pub use orchestration::{
 };
 pub use prompt::{
     LinkedSpec, PromptContext, build_prompt, build_prompt_with_linked_specs,
-    build_prompt_with_options, parse_acceptance_criteria,
+    build_prompt_with_options, build_prompt_with_remediation, parse_acceptance_criteria,
 };
 pub use state::{ReviewStatus, ReviewerState};

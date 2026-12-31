@@ -114,8 +114,15 @@ pub fn validate_against_snapshot(
     let by_path = snapshot_files_by_path(snapshot);
     validate_segments(review, snapshot, &by_path)?;
     validate_findings(review, &by_path)?;
+    let dropped_suggestions = sanitize_suggestions(review, snapshot);
     validate_coverage(review, snapshot)?;
     review.quality = compute_quality(review, snapshot, &by_path);
+    if dropped_suggestions > 0 {
+        review.quality.warnings.push(format!(
+            "dropped {dropped_suggestions} invalid suggestion(s) (outside hunk or irrelevant)"
+        ));
+        review.quality.status = openfox_schema::QualityStatus::Degraded;
+    }
     Ok(())
 }
 
@@ -411,6 +418,50 @@ fn validate_coverage(review: &Review, snapshot: &DiffSnapshot) -> Result<(), Rev
         &mut msg,
     );
     Err(reject(msg))
+}
+
+/// Drop invalid/irrelevant suggestions from findings (sanitize-by-drop).
+///
+/// A suggestion is dropped when:
+/// - it is blank
+/// - it is a unified-diff but its `@@` ranges fall outside the finding's file hunks
+/// - it is irrelevant to the changed file content (token relevance gate)
+///
+/// Returns the number of suggestions dropped. The finding itself is kept.
+pub fn sanitize_suggestions(review: &mut Review, snapshot: &DiffSnapshot) -> usize {
+    let by_path = snapshot_files_by_path(snapshot);
+    let mut dropped = 0usize;
+    for finding in &mut review.findings {
+        let Some(suggestion) = finding.suggestion.as_deref() else {
+            continue;
+        };
+        let Some(file) = by_path.get(finding.file_path.as_str()) else {
+            // file validity is enforced elsewhere; drop suggestion defensively.
+            finding.suggestion = None;
+            dropped += 1;
+            continue;
+        };
+        let inside =
+            crate::suggestion::suggestion_inside_hunk(suggestion, &file.hunks, finding.side);
+        let haystack = file_hunk_haystack(file);
+        let relevant = crate::suggestion::suggestion_looks_relevant(suggestion, &haystack);
+        if !inside || !relevant {
+            finding.suggestion = None;
+            dropped += 1;
+        }
+    }
+    dropped
+}
+
+fn file_hunk_haystack(file: &openfox_diff::ChangedFile) -> String {
+    let mut out = String::new();
+    for hunk in &file.hunks {
+        for line in &hunk.lines {
+            out.push_str(&line.content);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 fn validate_findings(

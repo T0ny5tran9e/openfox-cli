@@ -81,6 +81,29 @@ pub fn build_prompt_with_linked_specs(
         feedback,
         extra_instructions,
         linked_specs,
+        true,
+    )
+}
+
+/// Like [`build_prompt_with_linked_specs`] but controls remediation suggestion
+/// generation. When `remediate` is false, the model is told not to emit
+/// `suggestion` fields (cost-saver); default is true.
+#[must_use]
+pub fn build_prompt_with_remediation(
+    snapshot: &DiffSnapshot,
+    context: &PromptContext<'_>,
+    feedback: Option<&Feedback>,
+    extra_instructions: Option<&str>,
+    linked_specs: &[LinkedSpec],
+    remediate: bool,
+) -> String {
+    build_prompt_full(
+        snapshot,
+        context,
+        feedback,
+        extra_instructions,
+        linked_specs,
+        remediate,
     )
 }
 
@@ -233,6 +256,7 @@ fn build_prompt_full(
     feedback: Option<&Feedback>,
     extra_instructions: Option<&str>,
     linked_specs: &[LinkedSpec],
+    remediate: bool,
 ) -> String {
     // ponytail: skeleton finding lines copy the first real RIGHT-side
     // (new-file) hunk line so the example passes validate_line_range;
@@ -428,6 +452,13 @@ fn build_prompt_full(
     // parses these `field: value` lines to build its canned review,
     // and that fixture is outside this change's allowed files. Values
     // are identical to the skeleton above, so there is no contradiction.
+    if remediate {
+        prompt.push_str(
+            "\nREMEDIATION: For a finding with a clear, safe, mechanical fix fully inside the finding's hunk, include an optional \"suggestion\" field with replacement code only (no diff markers, no backticks). Omit \"suggestion\" when not confident or when the fix spans outside the finding hunk.\n",
+        );
+    } else {
+        prompt.push_str("\nREMEDIATION: Do not include \"suggestion\" fields.\n");
+    }
     prompt.push_str("\nIDENTITY (copy exactly):\n");
     prompt.push_str(&format!(
         "base_sha: {}\nhead_sha: {}\nreview_id: {}\ngenerated_at: {}\nrepository: {}/{}\nrepository_id: {}\npull_request_number: {}\npull_request_url: {}\n",
@@ -646,5 +677,21 @@ mod tests {
     fn no_specs_means_no_linked_spec_section() {
         let prompt = build_prompt_with_linked_specs(&empty_snapshot(), &ctx(), None, None, &[]);
         assert!(!prompt.contains("LINKED SPECS"));
+    }
+
+    #[test]
+    fn remediate_true_includes_suggestion_instruction() {
+        let prompt =
+            build_prompt_with_remediation(&empty_snapshot(), &ctx(), None, None, &[], true);
+        assert!(prompt.contains("REMEDIATION: For a finding"));
+        assert!(prompt.contains("\"suggestion\" field"));
+    }
+
+    #[test]
+    fn remediate_false_omits_suggestion_generation() {
+        let prompt =
+            build_prompt_with_remediation(&empty_snapshot(), &ctx(), None, None, &[], false);
+        assert!(prompt.contains("Do not include \"suggestion\" fields"));
+        assert!(!prompt.contains("For a finding with a clear, safe, mechanical fix"));
     }
 }

@@ -588,6 +588,29 @@ fn rate_limit_reset_delay(_body: &str) -> Option<u64> {
     None
 }
 
+/// Render a GitHub inline suggestion block (committable suggestion).
+///
+/// The `replacement` is the exact replacement text for the comment's anchored
+/// line range. The caller must only attach this to routed-inline findings and
+/// must anchor the comment to the exact lines to replace; never auto-apply/push.
+#[must_use]
+pub fn format_suggestion_github(body: &str, replacement: &str) -> String {
+    let body = body.trim_end();
+    let replacement = replacement.trim_matches('\n');
+    format!("{body}\n\n```suggestion\n{replacement}\n```\n")
+}
+
+/// Render a non-GitHub fenced diff suggestion (no apply semantics claimed).
+///
+/// Used for forges that do not support GitHub `suggestion` blocks. The caller
+/// must only attach this to routed-inline findings; never auto-apply/push.
+#[must_use]
+pub fn format_suggestion_fenced_diff(body: &str, replacement: &str) -> String {
+    let body = body.trim_end();
+    let replacement = replacement.trim_matches('\n');
+    format!("{body}\n\n```diff\n{replacement}\n```\n")
+}
+
 fn validate_segment(name: &str, value: &str) -> Result<(), ForgeError> {
     if value.is_empty() {
         return Err(ForgeError::InvalidInput(format!(
@@ -684,4 +707,41 @@ struct ReviewResponseWire {
 #[derive(Debug, Deserialize)]
 struct ApiErrorWire {
     message: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_suggestion_github_exact_block() {
+        let body = "Use the helper instead.";
+        let replacement = "let total = compute_total(items);";
+        let rendered = format_suggestion_github(body, replacement);
+        assert_eq!(
+            rendered,
+            "Use the helper instead.\n\n```suggestion\nlet total = compute_total(items);\n```\n"
+        );
+    }
+
+    #[test]
+    fn format_suggestion_github_multiline() {
+        let body = "Fix both lines.";
+        let replacement = "let a = 1;\nlet b = 2;";
+        let rendered = format_suggestion_github(body, replacement);
+        assert!(rendered.contains("```suggestion\nlet a = 1;\nlet b = 2;\n```"));
+        assert!(rendered.starts_with("Fix both lines.\n\n"));
+    }
+
+    #[test]
+    fn format_suggestion_fenced_diff_no_apply() {
+        let body = "Consider this change.";
+        let replacement = "-old\n+new";
+        let rendered = format_suggestion_fenced_diff(body, replacement);
+        assert_eq!(
+            rendered,
+            "Consider this change.\n\n```diff\n-old\n+new\n```\n"
+        );
+        assert!(!rendered.contains("```suggestion"));
+    }
 }
