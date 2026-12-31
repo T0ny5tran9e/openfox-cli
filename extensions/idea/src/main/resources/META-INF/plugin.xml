@@ -1,0 +1,36 @@
+<idea-plugin>
+    <!-- Thin OpenFox JetBrains client. NO review logic here: presentation + process management only. -->
+    <id>com.openfox.idea</id>
+    <name>OpenFox Review</name>
+    <vendor>openfox</vendor>
+    <description><![CDATA[
+        Thin JetBrains client for OpenFox. Invokes the local <code>openfox mcp</code> process
+        and renders findings as IDE annotations/intentions. Opens walkthrough via JCEF loading
+        loopback <code>openfox serve</code> URL. No review logic in Kotlin; no phone-home; no hosted service.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <!--
+      Permissions/scope (minimal):
+      - loopback only: walkthrough loads http://127.0.0.1 loopback serve URL via JCEF (no external network).
+      - process management only: spawns local `openfox mcp` external process (argv array, no shell, env-only secrets).
+      No other network/services declared.
+    -->
+
+    <extensions defaultExtensionNs="com.intellij">
+        <externalAnnotator language="" implementationClass="com.openfox.idea.OpenFoxAnnotator"/>
+        <notificationGroup id="OpenFox" displayType="BALLOON" isLogByDefault="true"/>
+    </extensions>
+
+    <actions>
+        <action id="OpenFox.OpenWalkthrough"
+                class="com.openfox.idea.OpenFoxWalkthroughAction"
+                text="OpenFox: Open Walkthrough"
+                description="Open OpenFox walkthrough via loopback serve URL in JCEF"/>
+        <action id="OpenFox.RefreshAnnotations"
+                class="com.openfox.idea.OpenFoxRefreshAction"
+                text="OpenFox: Refresh Findings"
+                description="Refresh findings from local openfox mcp process"/>
+    </actions>
+</idea-plugin>

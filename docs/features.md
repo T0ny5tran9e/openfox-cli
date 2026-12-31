@@ -1,6 +1,6 @@
 ---
 title: "OpenFox feature catalog"
-date: 2026-12-22
+date: 2026-12-31
 branch: main
 source_of_truth: docs/spec.md
 ---
@@ -86,6 +86,13 @@ Recorded features the refinement deliberately does not ship this pass, per plan 
 |---|---|---|---|---|
 | `F-DIST-001` | Apache-2.0 only license with full `LICENSE` and third-party notices for vendored assets | done | v1 | ADR-0006; checklist row Apache-2.0 workspace license with a full LICENSE file PASS |
 | `F-DIST-002` | Eleven `openfox-*` crates (incl. `openfox-store`, ADR-0014, and restored `openfox-github`/`openfox-deploy`, ADR-0028), gate-only CI (ADR-0029) | in-progress (advisories/gitleaks evidence still missing) | v1 | ADR-0029; checklist rows on crate names and the opt-in hosted surface; completion report supersession notes (the CI audit pin fix describes the removed hosted-design CI; `cargo deny check advisories` NOT RUN locally; `gitleaks` secret scan NO RESULT RECORDED) |
+
+## 🧩 Editor integrations (IDE thin clients)
+
+| ID | Feature | Status | Phase | Acceptance pointer |
+|---|---|---|---|---|
+| `F-EDITOR-001` | VS Code extension (thin client over `openfox review --json` / `openfox serve`, MCP-capable) | done (scaffold + `pnpm compile`/tsc exit 0 evidence; no review logic in TS) | post-v1 | Task 23 evidence `.omo/evidence/openfox-ci-pr-review-expansion/task-23.md`; `extensions/vscode/` |
+| `F-EDITOR-002` | JetBrains/IntelliJ plugin (thin Kotlin/JCEF client over `openfox mcp` + loopback `openfox serve`) | blocked (SDK/Gradle unavailable in execution env; scaffold created, build/tests not runnable) | post-v1 | Task 24 evidence `.omo/evidence/openfox-ci-pr-review-expansion/task-24.md`; `extensions/idea/` (no SDK binaries committed); plan T24 checkbox remains uncompleted by rule |
 
 ## 🔄 How to update
 
