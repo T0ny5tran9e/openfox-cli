@@ -1,22 +1,24 @@
 # OpenFox architecture
 
-OpenFox v1 is an eleven-crate local Rust workspace. Every review flows through one versioned intermediate representation. The renderer depends on the validated document only, never on a raw agent response. The default pipeline talks to no network service and no hosted API; only the opt-in `github`/`deploy` commands (and `render`/`show --host-html`) reach GitHub or Surge, through `openfox-github`/`openfox-deploy` alone (ADR-0028). The only database is the local SQLite store under `.openfox/` (ADR-0014) and the only server is the operator-started loopback `openfox serve`. The governing specification is [`docs/spec.md`](spec.md).
+OpenFox v1 is a 13-crate local Rust workspace. Every review flows through one versioned intermediate representation. The renderer depends on the validated document only, never on a raw agent response. The default pipeline talks to no network service and no hosted API; only the opt-in `github`/`deploy` commands (and `render`/`show --host-html`) reach GitHub or Surge, through `openfox-github`/`openfox-deploy` alone (ADR-0028). The only database is the local SQLite store under `.openfox/` (ADR-0014) and the only server is the operator-started loopback `openfox serve`. The governing specification is [`docs/spec.md`](spec.md).
 
 ## 🧱 Crate boundaries
 
 | Crate | Responsibility |
 |---|---|
 | `openfox-core` | Shared helpers and deterministic stable IDs |
-| `openfox-schema` | Review IR v3 and feedback types, JSON Schemas, fail-closed validation, v2+v1 migration, local identity defaults; IR v4 with v3 migration accepted in ADR-0035 |
-| `openfox-diff` | Git base and head resolution, `-z` changed file inventory, hand-rolled patch parsing, `.openfoxignore` plus default-ignore marking, sidecar serialization |
-| `openfox-agent` | Agent trait and the OpenCode child-process adapter defined in [`docs/agent-integration.md`](agent-integration.md); the `direct` provider is claimed for CI under the same trait contract (ADR-0034) |
-| `openfox-review` | Orchestration: segment planning, prompt construction with diff and feedback as data, normalization, two-tier post-validation (hard failures plus pipeline-owned quality) |
+| `openfox-schema` | Review IR and feedback types, JSON Schemas, fail-closed validation, v1-v4 migrations (writer v4), local identity defaults (ADR-0035) |
+| `openfox-diff` | Git base and head resolution, `-z` changed file inventory, hand-rolled patch parsing, `.openfoxignore` plus default-ignore marking, sidecar serialization, prep/patch extension helpers |
+| `openfox-agent` | Agent trait and provider adapters (OpenCode local contract + claimed CI `direct` provider per ADR-0034/agent-integration contract) |
+| `openfox-review` | Orchestration: segment planning, prompt construction (diff/feedback as data), normalization, two-tier post-validation (hard failures plus pipeline-owned quality), policy/routing/gate helpers, compare/preview primitives |
 | `openfox-feedback` | Feedback validation, stale checks, and the grouped re-import display model |
 | `openfox-store` | SQLite run store at `<repo>/.openfox/openfox.sqlite`: scope triple, prologue, segments, key changes, findings, files inventory, and reviewer view state (never the diff), with canonical hashed external ids |
-| `openfox-render` | Single-file offline HTML template (`render`/`render_with_diff` inject tokens into `assets/review-template.html` with one embedded `#run-data` JSON block), shell escaping and JSON neutralization, credential refusal over run-data, template inline JS renderer with escape-first Markdown subset for prose fields, feedback.js retained via an IR shim |
-| `openfox-cli` | The `openfox` binary: `segments`, `segment`, `review`, `diff`, `render`, `prep`, `show`, `serve`, `feedback`, `doctor`, `install`, `provider list|check`, `github repo|pr|comment|feedback`, and `deploy publish|teardown|reconcile` commands, global `--json`, `diff.json` sidecar writing, render diff resolution, SQLite store wiring, loopback serving, exit codes including degraded `6` and GitHub `7` |
+| `openfox-render` | Single-file offline HTML template (`render`/`render_with_diff` inject tokens into `assets/review-template.html` with one embedded `#run-data` JSON block), shell escaping and JSON neutralization, credential refusal over run-data |
+| `openfox-graph` | Knowledge-graph model/merge/dedupe/integrity/export tiers and graph helpers (impact/RRF/context-pack) ported as native Rust with golden fixtures |
+| `openfox-forge` | Forge trait + adapters (GitHub/GitLab/Gitea-Forgejo/Bitbucket Cloud/Azure DevOps) for review posting/comment/thread primitives; env-only tokens, API-identity only |
 | `openfox-github` | GitHub REST client (opt-in commands only): repository/PR resolution from API responses, PR diff as data, bot/collaborator marker-comment upsert, feedback-comment parsing + staleness guards; `GITHUB_TOKEN` env-only, wrapped redacted |
-| `openfox-deploy` | Surge provider + deployment registry (opt-in commands and `--host-html` only): 128-bit random deployment IDs in the configurable Surge namespace (`pr-{pr_number}-{deployment_id}-{repo_slug}.{OPENFOX_SURGE_BASE_DOMAIN}`; the slug is deterministically normalized and shortened with `-r{repository_id}` only past the 63-character first label), publish/teardown/reconcile over a `RegistryStore` (contents API on the default branch in production, `FileStore` seam for tests), explicit-domain HTML staging/publishing; `SURGE_TOKEN` reaches the child env only |
+| `openfox-deploy` | Surge provider + deployment registry (opt-in commands and `--host-html` only): publish/teardown/reconcile over registry store; `SURGE_TOKEN` env-only |
+| `openfox-cli` | The `openfox` binary: review/segments/diff/render/prep/show/serve/session/feedback/provider/doctor/install/github/deploy/bot/mcp commands, global `--json`, gate/preview/redact options, loopback serving, exit codes 0-9 |
 
 Hosted surface (restored by ADR-0028; removed in the local-first refactor, commit `afe0bc6`):
 

@@ -53,7 +53,7 @@ CLI tests run the built `openfox` binary against temporary projects and assert s
 
 ## 🧭 Guided-review refinement coverage
 
-Test files for the guided-review refinement exist in the tree. The gate is `cargo test --workspace` and `pnpm exec playwright test` (see Running everything below); this document records no pass counts or dates, so it cannot go stale when the suites grow. No live-model run is claimed here beyond the recorded live run in `docs/acceptance-checklist.md`.
+Test files for the guided-review refinement exist in the tree. The gate is `cargo test --workspace` and `pnpm exec playwright test  # pnpm-only (never npm)` (see Running everything below); this document records no pass counts or dates, so it cannot go stale when the suites grow. No live-model run is claimed here beyond the recorded live run in `docs/acceptance-checklist.md`.
 
 | Area | Test file | Coverage |
 |---|---|---|

@@ -16,9 +16,9 @@ Deterministic graph model ported (concept-accurate, native Rust) from KnowGraphe
 
 ## CONVENTIONS (traps)
 
-- This crate is the **model layer only** (Todo 12). Tree-sitter extractors + call/import resolution land in Todo 13; impact/blast in Todo 14; context-pack/RRF in Todo 15. Do not add speculative APIs for those here.
+- Model + deterministic graph helpers live here (types/merge/dedupe/integrity/export, extract/call-resolve, impact, RRF/context-pack). Keep APIs small and factual; do not claim CLI/orchestration wiring unless present.
 - `created_at` is caller-supplied on merge/metadata-stamp functions so goldens stay deterministic; strip `created_at` when comparing golden JSON.
 - Edge dedup key is exactly `source::target::relation` (first occurrence kept). Node merge is last-wins by id with first-seen insertion order.
 - Integrity hard-fails on duplicate node ids / `::` inside ids; dangling CALLS/REFERENCES targets are tolerated (stub backfill case) but missing CALLS/REFERENCES source is reported.
-- Parse cache / mtime+size freshness is deliberately NOT ported (Todo 13 uses content SHA-256).
-- Deps: `petgraph` and tree-sitter grammars are declared for Todo 13 use; keep license justifications in `Cargo.toml` and `cargo deny check` green.
+- Parse freshness is content-hash based (no mtime/size trust).
+- Keep license justifications in `Cargo.toml` and `cargo deny check` green when adding/changing deps.

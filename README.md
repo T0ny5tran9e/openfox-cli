@@ -175,6 +175,8 @@ Global `--json` is available on every command, with the shapes described under [
 | `openfox install <AGENT>` | Copy shipped agent artifacts into project or global scope |
 | `openfox github repo\|pr\|comment\|feedback` | Resolve repo/PR identity, fetch the PR diff, upsert the artifact comment, fetch matching feedback (opt-in; needs `GITHUB_TOKEN`) |
 | `openfox deploy publish\|teardown\|reconcile` | Publish to Surge with registry and PR comment; tear down by registry identity; reconcile closed-PR deployments (opt-in; see [Deploy publishing](#deploy-publishing-opt-in)) |
+| `openfox bot` | Read-only `/openfox` bot command handler (event JSON stdin/file; no auto-apply/merge) |
+| `openfox mcp` | Read-only MCP stdio server exposing graph/review-local tools |
 
 ## Configuration
 

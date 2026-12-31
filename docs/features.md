@@ -99,3 +99,30 @@ Recorded features the refinement deliberately does not ship this pass, per plan 
 
 - Edit the feature row status in this file when evidence changes, then update the `date` in the frontmatter to the day you made the change.
 - Point the acceptance pointer at the line or section that proves the new status, never ahead of the evidence.
+
+## 🚀 CI/PR review expansion (plan `openfox-ci-pr-review-expansion`, status 2026-12-31)
+
+Source: `.omo/plans/openfox-ci-pr-review-expansion.md` (25 todos + F1-F4). Status is honest: primitives/tests may exist while end-to-end wiring is partial. T24 is **BLOCKED** (Gradle/IntelliJ SDK unavailable).
+
+| Requested feature | Status | Evidence (code) | Honest note |
+|---|---|---|---|
+| 1. Requirement gaps (linked spec) | partial | `crates/openfox-review/src/prompt.rs`, `orchestration.rs` (`linked_specs`/gap postprocess), `crates/openfox-forge/src/ticket.rs` | CLI review path does not fetch/populate linked specs (`review_cmd.rs` passes empty/false) |
+| 2. PR summary structured walkthrough | done (scoped) | `crates/openfox-cli/src/posting.rs`, `review_cmd.rs`, `openfox-action/action.yml` | Hermetic code path; no live network claim |
+| 3. Reduce review noise (priority routing) | partial | `crates/openfox-review/src/policy.rs` + `review_cmd.rs` routing | Deterministic routing wired; full product proof beyond tests not claimed |
+| 4. Control review verbosity | partial | `crates/openfox-render/src/lib.rs` `RenderPolicy`, config key in `config_file.rs` | Render/config support exists; CLI pass-through not fully wired |
+| 5. Comment location (summary) | done (scoped) | `review_cmd.rs`, `posting.rs`, config `summary_location` | Code-backed |
+| 6. Ignore files/branches/PRs | partial | `.openfoxignore`/diff ignore + `policy.rs` `should_ignore_pr` | File ignore wired; PR-level ignore function not wired into CLI flow |
+| 7. Feedback location | done (scoped) | `review_cmd.rs`, `posting.rs`, config `findings_location` | Code-backed |
+| 8. Findings visibility (resolved cap) | partial | `crates/openfox-review/src/compare.rs` (35 tests), `posting.rs` prior_block | Compare primitives landed; two-run repost-prevention not fully wired (`review_cmd.rs` passes `prior_block: None`) |
+| 9. Severity thresholds | done (scoped) | `policy.rs`, `posting.rs` gate evaluation, `review_cmd.rs` | Gate/threshold wired; ADR-0034 semantics preserved |
+| 10. Extra instructions | partial | config `extra_instructions`, prompt supports arg | Not wired into orchestration/CLI review input |
+| 11. Remediate findings (suggest fix) | partial | schema `suggestion`, `normalize.rs` sanitize, `suggestion.rs`, prompt remediate arg | Generation/validation present; config toggle not fully wired end-to-end |
+| 12. Blast radius Small/Medium/Large | done (deterministic) | `openfox-review/src/orchestration.rs` + `openfox-graph/src/impact.rs`, schema `blast_radius` | Pipeline-stamped (graph-unavailable fallback explicit) |
+| 13. Cross-repo conflict review | partial | `crates/openfox-review/src/cross_repo.rs` | Module/tests exist; not wired into `run_review`/CLI |
+| 14. Review effort mode (auto/fast/balanced/deep) | partial | config/CLI deep gate, `orchestration.rs` effort stamping | Deep research-preview gate enforced; full mode behavior partially proven |
+| 15. VS Code/Cursor/JetBrains + CLI + PR trigger | partial | `openfox-action/*`, `crates/openfox-cli/src/mcp_cmd.rs`, `extensions/vscode/`, `extensions/idea/` | VS Code/MCP/CLI/Action present; JetBrains blocked |
+| 16. Senior/Socratic conversational bot | done (scoped) | `crates/openfox-cli/src/bot_cmd.rs`, `crates/openfox-review/src/lens.rs` | Read-only command handler |
+| 17. GitHub/GitLab/Bitbucket/Azure/Gitea/Forgejo adapters | done (adapters) | `crates/openfox-forge/src/{github,gitlab,gitea,bitbucket,azure}.rs` | Trait + adapter impls/tests present |
+| 18. Serverless GitHub Actions (0 platform cost) | done (artifacts) | `openfox-action/action.yml`, examples, `Dockerfile` | Opt-in; repo itself keeps gate-only CI |
+
+**Council note (accountability):** Architect = contract/ADR/exit-code truth; Dev = commands/gates/test truth; Analyst = feature-to-code traceability; PM (Atlas) = final synthesis and honest status (no fake-complete).

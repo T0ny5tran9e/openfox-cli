@@ -79,6 +79,10 @@ openfox review --project ./p --base main --head HEAD --feedback .openfox/feedbac
 | `--feedback <path>` | Previously validated feedback file, folded into the prompt as data |
 | `--output <path>` | Review IR destination. Without it, `review` prints the IR to stdout and writes no file and no sidecar |
 | `--gate` | Enable CI gate (ADR-0034): exit `1` when any emitted finding meets `[ci].gate_min_severity`; writes outputs and sets `openfox_gate=failed` in `$GITHUB_OUTPUT` |
+| `--preview` | Zero-LLM preview: diff/coverage manifest only (`provider_calls: 0`), no provider call |
+| `--redact-config <path>` | Apply regex redaction rules before output/render (credential scan/exit 9 still active) |
+| `--forge <kind>` | Forge adapter for posting/stale-head checks (opt-in) |
+| `--expected-head-sha <sha>` | Expected PR head SHA for stale-head guard (exit 8 on mismatch) |
 
 - The written document carries the local identity defaults from `docs/spec.md` Section 5: repository owner `local`, repository name = the repo directory name (`local` fallback), repository ID `0`, pull request number `0`, pull request URL `local://<repo name>`.
 - Invalid agent output fails validation (exit `4`) and writes no successful review.
@@ -365,3 +369,39 @@ Hosting failures reuse the existing codes: a malformed `--host-html` domain (or 
 `--gate` (ADR-0034 in [`docs/decisions.md`](decisions.md)) is a severity threshold, not an additional exit code: when any emitted finding meets the configured gate threshold, the command writes its outputs, appends the job-summary annotation, sets `openfox_gate=failed` in `$GITHUB_OUTPUT`, and exits `1`. The gate is evaluated over emitted findings even on degraded runs — exit `1` wins when the threshold is met, while a degraded run below the threshold still exits `6` as above. Exit codes `0`–`9` are unchanged and exit `6` never means approval. No Checks-API conclusion is produced (check runs require a GitHub App; a deferred additive opt-in).
 
 [^opencode-cli]: [OpenCode CLI documentation](https://opencode.ai/docs/cli/)
+
+## `openfox session`
+
+Stored-run operations over `<repo>/.openfox/openfox.sqlite` (no network).
+
+| Command | What it does |
+|---|---|
+| `openfox session list [--repo <path>]` | List stored runs/scopes. |
+| `openfox session show --scope <scope_key> [--repo <path>]` | Show one stored run. |
+| `openfox session compare --from <scope_key> --to <scope_key> [--repo <path>]` | Compare findings between runs (compare buckets). |
+| `openfox session export --scope <scope_key> [--output <file>] [--repo <path>]` | Export a stored run to HTML (default `.openfox/review.html`). |
+
+## `openfox bot`
+
+Read-only bot command handler. Reads normalized event JSON from stdin or `--event <path>`; handles `/openfox review|describe|ask <q>|fix|help`.
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--repo <owner/name>` | String | - | Repository (or event `repo`). |
+| `--event <path>` | Path | stdin | Normalized event JSON input. |
+| `--api-base <url>` | String | forge default | API base for forge client. |
+| `--lens <id>` | String | `senior` | Lens (`senior/socratic/security/performance/scope-guard`). |
+| `--tone <id>` | String | `balanced` | Tone (`balanced/direct/supportive`). |
+| `--debias` | Flag | `false` | Debias mode (redacts title/body in prompt framing). |
+
+Safety: stale head => exit 8 with zero posts; non-collaborator/fork write attempts return guidance only (no write). No auto-apply, no approve/merge.
+
+## `openfox mcp`
+
+Runs a read-only MCP server over stdio.
+
+```text
+openfox mcp
+```
+
+Tools: `openfox_graph_query`, `openfox_graph_impact`, `openfox_graph_context`, `openfox_review_local`, `openfox_explore_symbol`. No source mutation; no posting.

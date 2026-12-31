@@ -6,34 +6,38 @@ This file is the short contract for agents working in this repo or driving the C
 
 OpenFox is a local-first CLI that turns a local Git diff into a schema-validated code review and renders it as one self-contained offline HTML file (or GitHub-flavored markdown). It runs on your machine and delegates review writing to your configured agent provider. The default pipeline makes no network calls and needs no GitHub or hosting token. Hosted surfaces (`github`, `deploy`, `--host-html`) are opt-in only.
 
-It is an 11-crate Rust workspace. The only binary is `openfox`, from the `openfox-cli` crate.
+It is a 13-crate Rust workspace. The only binary is `openfox`, from the `openfox-cli` crate.
 
 ## 🗺️ Repository map
 
 | Crate | Responsibility |
 |---|---|
 | `openfox-core` | Domain types, stable identifiers, configuration, typed errors |
-| `openfox-schema` | Review IR and Feedback IR types, validation, JSON schemas in `schemas/` |
-| `openfox-diff` | Git diff acquisition by subprocess (`-z` output), changed-file inventory, patch parsing |
-| `openfox-agent` | Provider contract, pinned OpenCode adapter, config resolution, fallback policy |
-| `openfox-review` | Orchestration: diff, prompt, bounded provider call, validated Review IR |
+| `openfox-schema` | Review IR and Feedback IR types, validation, JSON schemas in `schemas/` (v1-v4 migrations) |
+| `openfox-diff` | Git diff acquisition by subprocess (`-z` output), changed-file inventory, patch parsing, prep/patch helpers |
+| `openfox-agent` | Provider contract, OpenCode local adapter, claimed CI `direct` provider, config resolution, fallback/cost-cap policy |
+| `openfox-review` | Orchestration: diff, prompt, bounded provider call, validated Review IR, policy/compare/preview helpers |
 | `openfox-render` | Single-file offline HTML and markdown rendering |
 | `openfox-feedback` | Feedback capture model, export, validation, re-import |
 | `openfox-store` | SQLite persistence for runs, segments, view state |
+| `openfox-graph` | Knowledge-graph model/merge/dedupe/integrity/export tiers + graph helpers (impact/RRF/context-pack) |
+| `openfox-forge` | Forge trait + adapters (GitHub/GitLab/Gitea-Forgejo/Bitbucket/Azure) for posting/thread primitives |
 | `openfox-github` | GitHub REST client for the opt-in `github` commands |
 | `openfox-deploy` | Surge publishing and deployment registry for opt-in `deploy` and `--host-html` |
-| `openfox-cli` | The `openfox` binary: clap parsing, `--json` mode, exit-code contract |
+| `openfox-cli` | The `openfox` binary: clap parsing, `--json` mode, exit-code contract, session/bot/mcp surfaces |
 
 Key directories:
 
 - `integrations/`: shipped agent artifacts copied in by `openfox install` and used by Mode A (`integrations/opencode/commands/`).
 - `fixtures/`: test inputs (`dummy-project`, `fake-agent`, `reviews`).
 - `tests/browser/`: Playwright browser suite (`review.spec.ts`) over the rendered report.
+- `openfox-action/`: opt-in serverless Action + examples (this repo stays gate-only in `.github/workflows/`).
+- `extensions/`: thin editor clients (`vscode` source; `idea` is a BLOCKED scaffold — no Gradle/SDK in env, no runnable build/test committed).
 - `rust/`, `scripts/`: empty — not source; never wire code or docs to them. `temp/`: scratch (screenshots, notes, generated stage/template prototypes) — likewise not source.
 - `openfox-opencode-v2-spike/`: isolated OpenCode v2 compatibility spike (pinned 2.4.4 Docker harness plus host v2.6.7 check; fixtures/results in its README) — not a workspace member and not shipped; v2 remains unsupported, see [docs/agent-integration.md](docs/agent-integration.md).
 - `.opencode/`: local agent tooling and vendored skills/plugins — not shipped product code. Do not edit vendored copies as if they were project source.
 
-Per-crate `AGENTS.md` files exist for six crates (`openfox-agent`, `openfox-cli`, `openfox-deploy`, `openfox-diff`, `openfox-render`, `openfox-schema`); the other five (`openfox-core`, `openfox-feedback`, `openfox-github`, `openfox-review`, `openfox-store`) intentionally rely on this root contract only.
+Per-crate `AGENTS.md` files exist for `openfox-agent`, `openfox-cli`, `openfox-deploy`, `openfox-diff`, `openfox-forge`, `openfox-graph`, `openfox-render`, `openfox-review`, and `openfox-schema`. Other crates rely on this root contract only.
 
 Architecture and crate boundaries: [docs/architecture.md](docs/architecture.md). Agent invocation pin: [docs/agent-integration.md](docs/agent-integration.md).
 
@@ -51,7 +55,7 @@ pnpm exec playwright test
 
 CI is gate-only per ADR-0029: fmt check, Clippy, and workspace tests (all with `--locked`), with no secrets and no deploy steps. See [docs/decisions.md](docs/decisions.md). Local-only extras such as `cargo audit` and `cargo deny check` are listed in [docs/testing.md](docs/testing.md) — they are not CI gates.
 
-Focused checks (verified harness names): `cargo test -p openfox-cli --test feedback`, `cargo test -p openfox-render`, `cargo test -p openfox-schema`, `cargo test -p openfox-deploy --test lifecycle`. JS tooling is pnpm only — never npm (`package.json`).
+Focused checks (verified harness names): `cargo test -p openfox-cli --test feedback`, `cargo test -p openfox-cli --test bot`, `cargo test -p openfox-cli --test mcp`, `cargo test -p openfox-render`, `cargo test -p openfox-schema`, `cargo test -p openfox-forge`, `cargo test -p openfox-graph`, `cargo test -p openfox-deploy --test lifecycle`. JS tooling is pnpm only — never npm (`package.json`).
 
 Tests are hermetic: fake agent/Surge executables and loopback stubs only. Never require a real token, network, or live model/GITHUB/Surge account to make tests pass.
 
