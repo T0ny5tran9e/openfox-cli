@@ -27,6 +27,7 @@ use crate::error::CliError;
 use crate::provider_cmd::{run_doctor, run_provider_check, run_provider_list};
 use crate::review_cmd::run_review_cmd;
 
+mod bot_cmd;
 mod config;
 mod deploy_cmd;
 mod error;
@@ -86,6 +87,8 @@ enum Command {
     Deploy(DeployArgs),
     /// Query GitHub repositories and pull requests; post/fetch PR feedback.
     Github(crate::github_cmd::GithubArgs),
+    /// Handle /openfox bot comment commands (read-only; reads event JSON from stdin).
+    Bot(crate::bot_cmd::BotArgs),
 }
 
 #[derive(Debug, clap::Args)]
@@ -677,6 +680,7 @@ async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
                 crate::github_cmd::run_feedback_fetch(feedback).await
             }
         },
+        Command::Bot(args) => crate::bot_cmd::run_bot(args).await,
     }
 }
 fn print_json(outcome: &JsonOutcome<'_>) {

@@ -462,6 +462,19 @@ mod tests {
             self.record("resolve_thread");
             Err(ForgeError::Unsupported("stub".into()))
         }
+        async fn get_default_branch(&self, _repo: &RepoRef) -> Result<String, ForgeError> {
+            self.record("get_default_branch");
+            Err(ForgeError::Unsupported("stub".into()))
+        }
+        async fn get_file_content(
+            &self,
+            _repo: &RepoRef,
+            _path: &str,
+            _git_ref: &str,
+        ) -> Result<String, ForgeError> {
+            self.record("get_file_content");
+            Err(ForgeError::Unsupported("stub".into()))
+        }
     }
 
     fn minimal_review() -> Review {

@@ -13,6 +13,7 @@
 pub mod compare;
 pub mod cross_repo;
 pub mod error;
+pub mod lens;
 pub mod normalize;
 pub mod orchestration;
 pub mod policy;
