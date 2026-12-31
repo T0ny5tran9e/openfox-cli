@@ -431,6 +431,19 @@ pub fn dedupe_findings_by_canonical(mut findings: Vec<Finding>) -> (Vec<Finding>
     (out, demoted)
 }
 
+/// Merge SARIF/lint evidence findings into an existing finding list.
+/// Dedupes by canonical fingerprint (lint/SAST wins over LLM). Returns demoted count.
+#[must_use]
+pub fn merge_evidence_into_findings(existing: &mut Vec<Finding>, evidence: Vec<Finding>) -> usize {
+    if evidence.is_empty() {
+        return 0;
+    }
+    existing.extend(evidence);
+    let (deduped, demoted) = dedupe_findings_by_canonical(std::mem::take(existing));
+    *existing = deduped;
+    demoted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -528,17 +541,4 @@ mod tests {
         assert_eq!(report.ingested, 1);
         assert_eq!(report.findings[0].source, FindingSource::Lint);
     }
-}
-
-/// Merge SARIF/lint evidence findings into an existing finding list.
-/// Dedupes by canonical fingerprint (lint/SAST wins over LLM). Returns demoted count.
-#[must_use]
-pub fn merge_evidence_into_findings(existing: &mut Vec<Finding>, evidence: Vec<Finding>) -> usize {
-    if evidence.is_empty() {
-        return 0;
-    }
-    existing.extend(evidence);
-    let (deduped, demoted) = dedupe_findings_by_canonical(std::mem::take(existing));
-    *existing = deduped;
-    demoted
 }

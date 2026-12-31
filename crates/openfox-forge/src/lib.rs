@@ -276,4 +276,18 @@ pub trait Forge {
         repo: &RepoRef,
         thread_id: &str,
     ) -> impl std::future::Future<Output = Result<(), ForgeError>>;
+
+    /// Resolve the repository default branch name (e.g. `main`).
+    fn get_default_branch(
+        &self,
+        repo: &RepoRef,
+    ) -> impl std::future::Future<Output = Result<String, ForgeError>>;
+
+    /// Fetch UTF-8 file content at a git ref (branch/SHA). Read-only.
+    fn get_file_content(
+        &self,
+        repo: &RepoRef,
+        path: &str,
+        git_ref: &str,
+    ) -> impl std::future::Future<Output = Result<String, ForgeError>>;
 }

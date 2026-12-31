@@ -190,6 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             estimated_calls: 2,
             estimated_tokens: 4096,
         }),
+        cross_repo: None,
     };
 
     review.validate()?;

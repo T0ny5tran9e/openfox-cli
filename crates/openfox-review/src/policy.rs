@@ -409,6 +409,7 @@ pub fn ignored_review_outcome(
         quality: openfox_schema::QualityReport::default(),
         blast_radius: None,
         effort: None,
+        cross_repo: None,
     };
     let state = crate::ReviewerState {
         review_id,

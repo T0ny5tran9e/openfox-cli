@@ -55,6 +55,7 @@ fn sample_review() -> Review {
         quality: QualityReport::default(),
         blast_radius: None,
         effort: None,
+        cross_repo: None,
     }
 }
 

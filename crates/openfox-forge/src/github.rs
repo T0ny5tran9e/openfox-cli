@@ -242,10 +242,21 @@ impl Forge for GithubForge {
         })
     }
 
-    async fn search_code(&self, _repo: &RepoRef, _query: &str) -> Result<Vec<String>, ForgeError> {
-        Err(ForgeError::Unsupported(
-            "github code search not implemented in openfox-forge v1".to_owned(),
-        ))
+    async fn search_code(&self, repo: &RepoRef, query: &str) -> Result<Vec<String>, ForgeError> {
+        validate_segment("owner", &repo.owner)?;
+        validate_segment("repo", &repo.name)?;
+        let q = format!("{query} repo:{}/{}", repo.owner, repo.name);
+        let url = format!(
+            "{}/search/code?q={}&per_page=20",
+            self.base_url,
+            urlencoded(&q)
+        );
+        let request = self.get(&url).header(
+            reqwest::header::ACCEPT,
+            "application/vnd.github.text-match+json",
+        );
+        let wire: CodeSearchWire = self.execute_json(request).await?;
+        Ok(wire.items.into_iter().map(|i| i.path).collect())
     }
 
     async fn upsert_summary_comment(
@@ -407,6 +418,51 @@ impl Forge for GithubForge {
         Err(ForgeError::Unsupported(
             "github review thread resolve requires GraphQL (not supported)".to_owned(),
         ))
+    }
+
+    async fn get_default_branch(&self, repo: &RepoRef) -> Result<String, ForgeError> {
+        validate_segment("owner", &repo.owner)?;
+        validate_segment("repo", &repo.name)?;
+        let url = format!("{}/repos/{}/{}", self.base_url, repo.owner, repo.name);
+        let wire: RepoWire = self.get_json(&url).await?;
+        if wire.default_branch.trim().is_empty() {
+            return Err(ForgeError::InvalidInput(
+                "repository default_branch missing".to_owned(),
+            ));
+        }
+        Ok(wire.default_branch)
+    }
+
+    async fn get_file_content(
+        &self,
+        repo: &RepoRef,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<String, ForgeError> {
+        validate_segment("owner", &repo.owner)?;
+        validate_segment("repo", &repo.name)?;
+        if path.trim().is_empty() || path.starts_with('/') || path.contains("..") {
+            return Err(ForgeError::InvalidInput("invalid file path".to_owned()));
+        }
+        let url = format!(
+            "{}/repos/{}/{}/contents/{}?ref={}",
+            self.base_url,
+            repo.owner,
+            repo.name,
+            path.trim_start_matches('/'),
+            urlencoded(git_ref)
+        );
+        let request = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.token.0)
+            .header(reqwest::header::ACCEPT, "application/vnd.github.raw+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        let response = self.execute(request).await?;
+        response
+            .text()
+            .await
+            .map_err(|e| ForgeError::Transport(redact(&e.to_string(), &self.token.0)))
     }
 }
 
@@ -707,6 +763,39 @@ struct ReviewResponseWire {
 #[derive(Debug, Deserialize)]
 struct ApiErrorWire {
     message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RepoWire {
+    default_branch: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodeSearchWire {
+    #[serde(default)]
+    items: Vec<CodeSearchItemWire>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodeSearchItemWire {
+    path: String,
+}
+
+fn urlencoded(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(b));
+            }
+            b' ' => out.push_str("%20"),
+            _ => {
+                out.push('%');
+                out.push_str(&format!("{b:02X}"));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

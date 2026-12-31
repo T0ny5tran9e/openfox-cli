@@ -182,6 +182,7 @@ fn review_from_run(stored: &StoredRun) -> Review {
         quality: openfox_schema::QualityReport::default(),
         blast_radius: None,
         effort: None,
+        cross_repo: None,
     }
 }
 

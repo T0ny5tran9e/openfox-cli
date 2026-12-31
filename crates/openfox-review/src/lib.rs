@@ -11,6 +11,7 @@
 //! with a deterministic empty review.
 
 pub mod compare;
+pub mod cross_repo;
 pub mod error;
 pub mod normalize;
 pub mod orchestration;

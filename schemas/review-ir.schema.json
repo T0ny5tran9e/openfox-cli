@@ -31,6 +31,17 @@
         }
       ]
     },
+    "cross_repo": {
+      "description": "Cross-repository conflict report (foreign evidence). Lives outside `validate_against_snapshot` — foreign paths must never enter IR `files[]` (ADR-0032 trust boundary). v4 additive.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/CrossRepoReport"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "effort": {
       "description": "Deterministic effort estimate, stamped by the pre-LLM estimator (v4; absent in v1–v3 documents).",
       "anyOf": [
@@ -152,6 +163,66 @@
         "high",
         "very-high"
       ]
+    },
+    "CrossRepoConflict": {
+      "description": "One cross-repo incompatibility evidenced against a sibling default branch.",
+      "type": "object",
+      "required": [
+        "evidence",
+        "primary_path",
+        "repo",
+        "symbol"
+      ],
+      "properties": {
+        "evidence": {
+          "description": "Human-readable foreign evidence (sibling path/reference). Data only.",
+          "type": "string"
+        },
+        "primary_path": {
+          "description": "Primary PR file path where the symbol is defined/changed.",
+          "type": "string"
+        },
+        "repo": {
+          "description": "Sibling repository (owner/name).",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "Exported symbol name that changed incompatibly.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CrossRepoReport": {
+      "description": "Cross-repository conflict evidence for the primary PR. Foreign evidence only: never validated against the primary snapshot and never posted to sibling repos (ADR-0032).",
+      "type": "object",
+      "properties": {
+        "conflicts": {
+          "description": "Confirmed conflicts (primary-anchored findings/evidence).",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CrossRepoConflict"
+          }
+        },
+        "repos_checked": {
+          "description": "Repositories checked (owner/name).",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "warnings": {
+          "description": "Non-fatal warnings (403/timeout/parse). Failures warn-and-continue.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "DiffSide": {
       "description": "The diff side a finding attaches to.",

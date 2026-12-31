@@ -146,6 +146,7 @@ fn review(f: Finding) -> Review {
             reasons: vec![],
         }),
         effort: None,
+        cross_repo: None,
     }
 }
 

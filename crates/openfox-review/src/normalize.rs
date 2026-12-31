@@ -56,6 +56,11 @@ fn require_non_empty(field: &str, value: &str) -> Result<(), ReviewError> {
 /// closed with `SchemaClass` and no IR is emitted. The quality tier
 /// never fails: it overwrites the model-supplied `review.quality`
 /// with the computed outcome (`full`, or `degraded` + warnings).
+///
+/// Trust boundary (ADR-0032, plan Todo 16): this validator binds the IR to the
+/// primary PR snapshot only. Cross-repo / foreign-sibling evidence MUST live in
+/// `Review.cross_repo` + `Review.blast_radius.reasons` and MUST NOT add foreign
+/// paths to IR `files[]` or findings anchored outside the primary snapshot.
 pub fn validate_against_snapshot(
     review: &mut Review,
     snapshot: &DiffSnapshot,

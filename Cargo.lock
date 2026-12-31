@@ -1164,6 +1164,7 @@ dependencies = [
  "openfox-agent",
  "openfox-core",
  "openfox-diff",
+ "openfox-forge",
  "openfox-graph",
  "openfox-schema",
  "regex",

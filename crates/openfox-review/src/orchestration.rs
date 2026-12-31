@@ -199,6 +199,7 @@ fn empty_review(input: &OrchestrationInput, snapshot: &DiffSnapshot, review_id: 
         quality: QualityReport::default(),
         blast_radius: input.blast_radius.clone(),
         effort: input.effort.clone(),
+        cross_repo: None,
     }
 }
 

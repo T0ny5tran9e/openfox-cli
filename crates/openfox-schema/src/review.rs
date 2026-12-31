@@ -47,6 +47,11 @@ pub struct Review {
     /// (v4; absent in v1–v3 documents).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReviewEffort>,
+    /// Cross-repository conflict report (foreign evidence). Lives outside
+    /// `validate_against_snapshot` — foreign paths must never enter IR
+    /// `files[]` (ADR-0032 trust boundary). v4 additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_repo: Option<CrossRepoReport>,
 }
 
 /// Quality-tier outcome of a review: `full` when every quality floor was
@@ -438,6 +443,37 @@ pub enum EffortMode {
     Deep,
 }
 
+/// Cross-repository conflict evidence for the primary PR. Foreign evidence
+/// only: never validated against the primary snapshot and never posted to
+/// sibling repos (ADR-0032).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CrossRepoReport {
+    /// Repositories checked (owner/name).
+    #[serde(default)]
+    pub repos_checked: Vec<String>,
+    /// Confirmed conflicts (primary-anchored findings/evidence).
+    #[serde(default)]
+    pub conflicts: Vec<CrossRepoConflict>,
+    /// Non-fatal warnings (403/timeout/parse). Failures warn-and-continue.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// One cross-repo incompatibility evidenced against a sibling default branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CrossRepoConflict {
+    /// Sibling repository (owner/name).
+    pub repo: String,
+    /// Exported symbol name that changed incompatibly.
+    pub symbol: String,
+    /// Primary PR file path where the symbol is defined/changed.
+    pub primary_path: String,
+    /// Human-readable foreign evidence (sibling path/reference). Data only.
+    pub evidence: String,
+}
+
 /// Derive a finding ID that is stable within a review.
 pub fn stable_finding_id(
     review_id: &str,
@@ -653,6 +689,7 @@ impl Review {
             },
             blast_radius: None,
             effort: None,
+            cross_repo: None,
         };
         review.validate()?;
         Ok(review)

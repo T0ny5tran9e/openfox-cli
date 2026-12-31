@@ -163,6 +163,17 @@ fn trait_completeness_mock_compile() {
         async fn resolve_thread(&self, _repo: &RepoRef, _id: &str) -> Result<(), ForgeError> {
             Err(ForgeError::Unsupported("mock".into()))
         }
+        async fn get_default_branch(&self, _repo: &RepoRef) -> Result<String, ForgeError> {
+            Err(ForgeError::Unsupported("mock".into()))
+        }
+        async fn get_file_content(
+            &self,
+            _repo: &RepoRef,
+            _path: &str,
+            _git_ref: &str,
+        ) -> Result<String, ForgeError> {
+            Err(ForgeError::Unsupported("mock".into()))
+        }
     }
 
     fn assert_forge<T: Forge>() {}
