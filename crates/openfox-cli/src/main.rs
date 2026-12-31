@@ -35,6 +35,7 @@ mod feedback_cmd;
 mod github_cmd;
 mod host_cmd;
 mod install_cmd;
+mod mcp_cmd;
 mod posting;
 mod probes;
 mod provider_cmd;
@@ -89,6 +90,8 @@ enum Command {
     Github(crate::github_cmd::GithubArgs),
     /// Handle /openfox bot comment commands (read-only; reads event JSON from stdin).
     Bot(crate::bot_cmd::BotArgs),
+    /// Run the OpenFox MCP server over stdio (read-only graph/review tools).
+    Mcp,
 }
 
 #[derive(Debug, clap::Args)]
@@ -681,6 +684,14 @@ async fn run_async(cli: &Cli) -> Result<CmdOutcome, CliError> {
             }
         },
         Command::Bot(args) => crate::bot_cmd::run_bot(args).await,
+        Command::Mcp => {
+            crate::mcp_cmd::run_mcp().await?;
+            Ok(CmdOutcome {
+                human: String::new(),
+                json: String::new(),
+                exit_code: 0,
+            })
+        }
     }
 }
 fn print_json(outcome: &JsonOutcome<'_>) {
@@ -702,6 +713,16 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // MCP uses stdout as the JSON-RPC transport; never print normal CLI outcomes.
+    if matches!(cli.command, Command::Mcp) {
+        return match runtime.block_on(crate::mcp_cmd::run_mcp()) {
+            Ok(()) => ExitCode::from(0),
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(err.code())
+            }
+        };
+    }
     match runtime.block_on(run_async(&cli)) {
         Ok(outcome) => {
             if cli.json {

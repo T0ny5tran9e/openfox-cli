@@ -84,7 +84,16 @@ fn cursor_rule(skill: &str) -> String {
         body.pop();
     }
     body.push('\n');
-    format!("---\ndescription: \"{escaped}\"\nglobs:\nalwaysApply: false\n---\n{body}")
+    // MCP tool references (Todo 23): Cursor can use the OpenFox MCP server.
+    let mcp = "\
+\n## OpenFox MCP tools\n\
+When the `openfox` MCP server is available (`openfox mcp` stdio), prefer these read-only tools:\n\
+- `openfox_graph_query` — query graph nodes by name/pattern (repo, pattern, limit)\n\
+- `openfox_graph_impact` — call-graph blast radius for a symbol (repo, symbol, max_depth)\n\
+- `openfox_graph_context` — budgeted graph context pack for a query (repo, query, budget)\n\
+- `openfox_review_local` — local prep/diff pipeline (read-only) (repo, scope/base/head)\n\
+- `openfox_explore_symbol` — find symbols and caller/callee counts (repo, name, limit)\n";
+    format!("---\ndescription: \"{escaped}\"\nglobs:\nalwaysApply: false\n---\n{body}{mcp}")
 }
 
 pub(crate) fn run_install(args: &InstallArgs) -> Result<CmdOutcome, CliError> {

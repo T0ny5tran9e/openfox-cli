@@ -1,0 +1,58 @@
+{
+  "name": "openfox-vscode",
+  "displayName": "OpenFox Review",
+  "description": "Thin OpenFox client: spawns `openfox mcp` / `openfox review --json` and renders findings. No review logic in TS.",
+  "version": "0.0.1",
+  "publisher": "openfox",
+  "license": "Apache-2.0",
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Linters"
+  ],
+  "activationEvents": [
+    "onCommand:openfox.runReview",
+    "onCommand:openfox.openWalkthrough"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "openfox.runReview",
+        "title": "OpenFox: Run Local Review (Problems panel)"
+      },
+      {
+        "command": "openfox.openWalkthrough",
+        "title": "OpenFox: Open Walkthrough (loopback serve)"
+      }
+    ],
+    "configuration": {
+      "title": "OpenFox",
+      "properties": {
+        "openfox.binaryPath": {
+          "type": "string",
+          "default": "openfox",
+          "description": "Path to the openfox binary."
+        },
+        "openfox.repoPath": {
+          "type": "string",
+          "default": "",
+          "description": "Repository path (defaults to workspace folder)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "pnpm run compile",
+    "compile": "tsc -p ./",
+    "check": "tsc -p ./ --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.5.4"
+  },
+  "packageManager": "pnpm@10.32.1"
+}

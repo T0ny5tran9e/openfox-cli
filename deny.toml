@@ -157,6 +157,10 @@ version = "*"
 # requires openfox-store src changes outside this todo's ownership.
 ignore = [
     { id = "RUSTSEC-2026-0459", reason = "pre-existing sqlite advisory in openfox-store/rusqlite; not introduced by openfox-graph" },
+    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained (transitive via rmcp-macros); no maintained drop-in required for our stdio-only MCP server usage. Track when rmcp upgrades." },
+    { id = "RUSTSEC-2026-0189", reason = "rmcp 0.8.3 DNS rebinding in Streamable HTTP server transport; OpenFox uses stdio transport only (no HTTP server). Upgrade to >=3.9.0 tracked." },
+    { id = "RUSTSEC-2026-0462", reason = "rmcp 0.8.3 unbounded response body buffering in Streamable HTTP client; OpenFox uses stdio transport only (no HTTP client). Upgrade to >=3.9.0 tracked." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained (transitive via rmcp 0.8.3); not introduced for our own use. Track when rmcp upgrades." },
 ]
 
 [bans]
