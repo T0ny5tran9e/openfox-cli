@@ -284,6 +284,7 @@ pub(crate) async fn run_review_cmd(
         research_preview,
         auto_churn_lines,
         sensitive_boost,
+        graph_context: None,
     };
     let output_path = match &args.output {
         Some(path) => Some(path.clone()),

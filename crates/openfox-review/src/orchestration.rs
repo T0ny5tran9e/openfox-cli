@@ -17,13 +17,13 @@ use std::path::PathBuf;
 use openfox_agent::{BoundedExecution, ProviderResponse, ReviewProvider, ReviewRequest};
 use openfox_diff::{ChangedFile, DiffSnapshot, format_prep_snapshot};
 use openfox_schema::{
-    Feedback, FileEntry, Finding, Prologue, PullRequest, QualityReport, Repository, Review,
-    RiskLevel, Segment, Summary,
+    EffortMode, Feedback, FileEntry, Finding, Prologue, PullRequest, QualityReport, QualityStatus,
+    Repository, Review, RiskLevel, Segment, Summary,
 };
 use serde_json::{Map, Value};
 
 use crate::error::ReviewError;
-use crate::normalize::{ExpectedIdentity, validate_against_snapshot};
+use crate::normalize::{ExpectedIdentity, sanitize_suggestions, validate_against_snapshot};
 use crate::prompt::{PromptContext, build_consolidation_prompt, build_repair_prompt};
 use crate::state::ReviewerState;
 
@@ -97,6 +97,8 @@ pub struct OrchestrationInput {
     pub auto_churn_lines: usize,
     /// `[graph] blast_sensitive_boost` (levels).
     pub sensitive_boost: u32,
+    /// Optional prebuilt graph context section (T15). DATA ONLY, framed by prompt builder.
+    pub graph_context: Option<String>,
 }
 
 /// Successful pipeline output: the validated IR, its §8.2 state,
@@ -932,6 +934,134 @@ async fn run_segmented_review<P: ReviewProvider + ?Sized>(
 /// An empty diff is terminal and deterministic: no provider call is
 /// made, and a valid IR with zero segments/findings and `Complete`
 /// state is returned.
+fn resolved_effort_mode(input: &OrchestrationInput) -> EffortMode {
+    input
+        .effort
+        .as_ref()
+        .map(|e| e.mode)
+        .unwrap_or(match input.effort_requested {
+            EffortMode::Auto => EffortMode::Balanced,
+            other => other,
+        })
+}
+
+fn scaled_bounds(bounds: &BoundedExecution, rounds: u32) -> BoundedExecution {
+    let mut out = bounds.clone();
+    out.timeout = bounds.timeout.saturating_mul(rounds.max(1));
+    out
+}
+
+fn deep_target_files(review: &Review, snapshot: &DiffSnapshot) -> Vec<ChangedFile> {
+    let mut paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for finding in &review.findings {
+        paths.insert(finding.file_path.clone());
+    }
+    let blast_high = matches!(
+        review.blast_radius.as_ref().map(|b| b.level),
+        Some(openfox_schema::BlastRadiusLevel::Large)
+    );
+    if blast_high {
+        for file in &snapshot.files {
+            if !file.ignored {
+                paths.insert(file.path.clone());
+            }
+        }
+    }
+    if paths.is_empty() {
+        for file in &snapshot.files {
+            if !file.ignored {
+                paths.insert(file.path.clone());
+            }
+        }
+    }
+    snapshot
+        .files
+        .iter()
+        .filter(|f| paths.contains(&f.path))
+        .cloned()
+        .collect()
+}
+
+fn finding_anchor_valid(
+    finding: &Finding,
+    by_path: &std::collections::BTreeMap<&str, &openfox_diff::ChangedFile>,
+) -> bool {
+    let Some(file) = by_path.get(finding.file_path.as_str()) else {
+        return false;
+    };
+    let Ok(start) = u32::try_from(finding.start_line) else {
+        return false;
+    };
+    let Ok(end) = u32::try_from(finding.end_line) else {
+        return false;
+    };
+    if start == 0 || end < start {
+        return false;
+    }
+    match finding.side {
+        openfox_schema::DiffSide::Right => file
+            .hunks
+            .iter()
+            .any(|h| h.contains_new(start) && h.contains_new(end)),
+        openfox_schema::DiffSide::Left => file
+            .hunks
+            .iter()
+            .any(|h| h.contains_old(start) && h.contains_old(end)),
+    }
+}
+
+/// Deep round 3 (reflection): deterministic anchor/evidence/suggestion verification.
+/// Drops invalid-anchor findings and demotes invalid suggestions. Reuses T9 sanitizer.
+fn reflection_verify_findings(review: &mut Review, snapshot: &DiffSnapshot) -> usize {
+    let by_path: std::collections::BTreeMap<&str, &openfox_diff::ChangedFile> = snapshot
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f))
+        .collect();
+    let before = review.findings.len();
+    review
+        .findings
+        .retain(|f| finding_anchor_valid(f, &by_path));
+    let mut dropped = before.saturating_sub(review.findings.len());
+    // Reuse T9 suggestion validation.
+    dropped += sanitize_suggestions(review, snapshot);
+    let before2 = review.findings.len();
+    review.findings.retain(|f| {
+        !f.title.trim().is_empty() && !f.body.trim().is_empty() && !f.evidence.is_empty()
+    });
+    dropped += before2.saturating_sub(review.findings.len());
+    dropped
+}
+
+fn merge_targeted_findings(base: &mut Review, mut extra: Review) {
+    let mut seen: std::collections::BTreeSet<String> =
+        base.findings.iter().map(|f| f.id.clone()).collect();
+    for mut finding in extra.findings.drain(..) {
+        if seen.contains(&finding.id) {
+            let mut i = 2usize;
+            loop {
+                let cand = format!("{}-r2-{i}", finding.id);
+                if !seen.contains(&cand) {
+                    finding.id = cand;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        let dup = base.findings.iter().any(|b| {
+            b.file_path == finding.file_path
+                && b.start_line == finding.start_line
+                && b.end_line == finding.end_line
+                && b.side == finding.side
+                && b.title == finding.title
+        });
+        seen.insert(finding.id.clone());
+        if !dup {
+            base.findings.push(finding);
+        }
+    }
+}
+
 fn compute_blast_and_effort(
     input: &OrchestrationInput,
     snapshot: &DiffSnapshot,
@@ -1063,16 +1193,41 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
         pull_request_number: input.pull_request_number,
         pull_request_url: &input.pull_request_url,
     };
-    if use_segmented(&snapshot) {
-        return run_segmented_review(provider, input, &snapshot, &context, &review_id, state).await;
+    let mode = resolved_effort_mode(input);
+    match mode {
+        EffortMode::Fast => {
+            run_single_shot_review(provider, input, &snapshot, &context, &review_id, state).await
+        }
+        EffortMode::Deep => {
+            run_deep_review(provider, input, &snapshot, &context, &review_id, state).await
+        }
+        EffortMode::Balanced | EffortMode::Auto => {
+            if use_segmented(&snapshot) {
+                run_segmented_review(provider, input, &snapshot, &context, &review_id, state).await
+            } else {
+                run_single_shot_review(provider, input, &snapshot, &context, &review_id, state)
+                    .await
+            }
+        }
     }
+}
 
-    let prompt = crate::prompt::build_prompt_with_linked_specs(
-        &snapshot,
-        &context,
+async fn run_single_shot_review<P: ReviewProvider + ?Sized>(
+    provider: &P,
+    input: &OrchestrationInput,
+    snapshot: &DiffSnapshot,
+    context: &PromptContext<'_>,
+    review_id: &str,
+    mut state: ReviewerState,
+) -> Result<ReviewOutcome, ReviewError> {
+    let prompt = crate::prompt::build_prompt_with_graph_context(
+        snapshot,
+        context,
         input.feedback.as_ref(),
         None,
         &input.linked_specs,
+        true,
+        input.graph_context.as_deref(),
     );
     let request = ReviewRequest {
         model_id: input.model_id.clone(),
@@ -1087,12 +1242,12 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
         Review::parse(&sanitized).map_err(|error| ReviewError::schema_class(error.to_string()))?;
     apply_requirement_gap_postprocess(
         &mut review,
-        &snapshot,
+        snapshot,
         &input.linked_specs,
         input.emit_no_spec_gap,
     );
     let expected = ExpectedIdentity {
-        review_id: &review_id,
+        review_id,
         generated_at: &input.generated_at,
         repository_owner: &input.repository_owner,
         repository_name: &input.repository_name,
@@ -1100,7 +1255,7 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
         pull_request_number: input.pull_request_number,
         pull_request_url: &input.pull_request_url,
     };
-    if let Err(error) = validate_against_snapshot(&mut review, &snapshot, &expected) {
+    if let Err(error) = validate_against_snapshot(&mut review, snapshot, &expected) {
         state.mark_failed(&input.generated_at);
         return Err(error);
     }
@@ -1110,9 +1265,123 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
     Ok(ReviewOutcome {
         review,
         state,
-        snapshot,
+        snapshot: snapshot.clone(),
         provider_response: Some(response),
     })
+}
+
+async fn run_balanced_round1<P: ReviewProvider + ?Sized>(
+    provider: &P,
+    input: &OrchestrationInput,
+    snapshot: &DiffSnapshot,
+    context: &PromptContext<'_>,
+    review_id: &str,
+    state: ReviewerState,
+) -> Result<ReviewOutcome, ReviewError> {
+    if use_segmented(snapshot) {
+        run_segmented_review(provider, input, snapshot, context, review_id, state).await
+    } else {
+        run_single_shot_review(provider, input, snapshot, context, review_id, state).await
+    }
+}
+
+async fn run_deep_review<P: ReviewProvider + ?Sized>(
+    provider: &P,
+    input: &OrchestrationInput,
+    snapshot: &DiffSnapshot,
+    context: &PromptContext<'_>,
+    review_id: &str,
+    state: ReviewerState,
+) -> Result<ReviewOutcome, ReviewError> {
+    // Round 1: existing balanced generation (segmented/single-shot).
+    let mut outcome =
+        run_balanced_round1(provider, input, snapshot, context, review_id, state).await?;
+    let mut extra_warnings: Vec<String> = Vec::new();
+
+    // Round 2: targeted re-review of files with findings / blast-high files.
+    let targets = deep_target_files(&outcome.review, snapshot);
+    if !targets.is_empty() {
+        let target_snapshot = sub_snapshot(snapshot, targets);
+        let round2_bounds = scaled_bounds(&input.bounds, 3);
+        let mut round2_input = input.clone();
+        round2_input.bounds = round2_bounds;
+        let prompt = crate::prompt::build_prompt_with_graph_context(
+            &target_snapshot,
+            context,
+            input.feedback.as_ref(),
+            None,
+            &input.linked_specs,
+            true,
+            input.graph_context.as_deref(),
+        );
+        let request = ReviewRequest {
+            model_id: input.model_id.clone(),
+            prompt,
+        };
+        match provider
+            .generate_review_bounded(request, &round2_input.bounds)
+            .await
+        {
+            Ok(response) => {
+                let sanitized = sanitize_model_review_json(&response.text);
+                match Review::parse(&sanitized) {
+                    Ok(mut extra) => {
+                        apply_requirement_gap_postprocess(
+                            &mut extra,
+                            &target_snapshot,
+                            &input.linked_specs,
+                            false, // do not duplicate no-spec gap in round 2
+                        );
+                        // Merge findings only; reflection+final validation gate the result.
+                        // (Do not require extra to fully validate as a whole review.)
+                        merge_targeted_findings(&mut outcome.review, extra);
+                        stamp_pipeline_fields(&mut outcome.review, input);
+                    }
+                    Err(_) => {
+                        extra_warnings.push(
+                            "deep round 2 produced unparseable review; kept round 1 result"
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                // Plan: provider fails round 2 -> round-1 result with degraded quality + warning (exit 6 path), never partial IR.
+                outcome.review.quality.status = QualityStatus::Degraded;
+                outcome.review.quality.warnings.push(format!(
+                    "deep round 2 provider failed; kept round 1 result: {err}"
+                ));
+                outcome.state.mark_complete(&input.generated_at);
+                return Ok(outcome);
+            }
+        }
+    }
+
+    // Round 3: deterministic reflection (anchors/evidence/suggestions). No provider call.
+    let dropped = reflection_verify_findings(&mut outcome.review, snapshot);
+    if dropped > 0 {
+        extra_warnings.push(format!(
+            "deep reflection dropped/demoted {dropped} invalid finding(s)/suggestion(s)"
+        ));
+    }
+    // Final validation/floor gates must still pass (hard tier fail closed).
+    let expected = ExpectedIdentity {
+        review_id,
+        generated_at: &input.generated_at,
+        repository_owner: &input.repository_owner,
+        repository_name: &input.repository_name,
+        repository_id: input.repository_id,
+        pull_request_number: input.pull_request_number,
+        pull_request_url: &input.pull_request_url,
+    };
+    stamp_pipeline_fields(&mut outcome.review, input);
+    validate_against_snapshot(&mut outcome.review, snapshot, &expected)?;
+    if !extra_warnings.is_empty() {
+        outcome.review.quality.warnings.extend(extra_warnings);
+        outcome.review.quality.status = QualityStatus::Degraded;
+    }
+    outcome.state.mark_complete(&input.generated_at);
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -1142,6 +1411,7 @@ mod tests {
             research_preview: false,
             auto_churn_lines: 200,
             sensitive_boost: 1,
+            graph_context: None,
         }
     }
 

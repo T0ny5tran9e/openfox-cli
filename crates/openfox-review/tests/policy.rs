@@ -176,6 +176,7 @@ fn ignored_pr_produces_empty_review_with_zero_provider_calls() {
         research_preview: false,
         auto_churn_lines: 200,
         sensitive_boost: 1,
+        graph_context: None,
     };
 
     // The ignore check happens before provider call; we never call provider.

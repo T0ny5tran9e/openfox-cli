@@ -268,6 +268,7 @@ fn input(repo: &Path, base_ref: &str, head_ref: &str) -> OrchestrationInput {
         research_preview: false,
         auto_churn_lines: 200,
         sensitive_boost: 1,
+        graph_context: None,
     }
 }
 
