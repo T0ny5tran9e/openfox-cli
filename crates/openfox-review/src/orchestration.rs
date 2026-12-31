@@ -83,6 +83,20 @@ pub struct OrchestrationInput {
     pub linked_specs: Vec<crate::prompt::LinkedSpec>,
     /// When true, a missing spec produces a deterministic info `requirement_gap` finding.
     pub emit_no_spec_gap: bool,
+    /// Deterministic blast radius (pipeline-stamped, never model-authored).
+    /// When `Some`, it overrides any model value on the final review.
+    pub blast_radius: Option<openfox_schema::BlastRadius>,
+    /// Deterministic effort estimate (pipeline-stamped, pre-LLM).
+    /// When `Some`, it overrides any model value on the final review.
+    pub effort: Option<openfox_schema::ReviewEffort>,
+    /// Requested effort mode (config/flag). `Auto` picks by blast+churn.
+    pub effort_requested: openfox_schema::EffortMode,
+    /// `[ci] research_preview=true` gate for deep mode.
+    pub research_preview: bool,
+    /// `[graph] effort_auto_churn_lines` threshold.
+    pub auto_churn_lines: usize,
+    /// `[graph] blast_sensitive_boost` (levels).
+    pub sensitive_boost: u32,
 }
 
 /// Successful pipeline output: the validated IR, its §8.2 state,
@@ -183,8 +197,8 @@ fn empty_review(input: &OrchestrationInput, snapshot: &DiffSnapshot, review_id: 
         files: Vec::<FileEntry>::new(),
         findings: Vec::new(),
         quality: QualityReport::default(),
-        blast_radius: None,
-        effort: None,
+        blast_radius: input.blast_radius.clone(),
+        effort: input.effort.clone(),
     }
 }
 
@@ -192,6 +206,11 @@ fn retain_only(map: &mut Map<String, Value>, allowed: &[&str]) {
     map.retain(|key, _| allowed.contains(&key.as_str()));
 }
 
+/// Pipeline-stamped fields: model never sets blast radius / effort.
+fn stamp_pipeline_fields(review: &mut Review, input: &OrchestrationInput) {
+    review.blast_radius = input.blast_radius.clone();
+    review.effort = input.effort.clone();
+}
 /// Sanitize untrusted model output before strict parsing: retain only
 /// the known `Review` keys at every level, normalize finding severity
 /// aliases, and rescue a segment that used `files` (strings or
@@ -860,7 +879,8 @@ async fn run_segmented_review<P: ReviewProvider + ?Sized>(
                 validate_against_snapshot(&mut review, snapshot, &expected).map(|()| review)
             });
         match result {
-            Ok(review) => {
+            Ok(mut review) => {
+                stamp_pipeline_fields(&mut review, input);
                 state.mark_complete(&input.generated_at);
                 return Ok(ReviewOutcome {
                     review,
@@ -911,6 +931,78 @@ async fn run_segmented_review<P: ReviewProvider + ?Sized>(
 /// An empty diff is terminal and deterministic: no provider call is
 /// made, and a valid IR with zero segments/findings and `Complete`
 /// state is returned.
+fn compute_blast_and_effort(
+    input: &OrchestrationInput,
+    snapshot: &DiffSnapshot,
+) -> Result<(openfox_schema::BlastRadius, openfox_schema::ReviewEffort), ReviewError> {
+    use openfox_graph::impact::{
+        BlastInput, BlastThresholds, EffortInput, assess_blast, count_sensitive_hits,
+        estimate_effort,
+    };
+
+    let changed_files = snapshot.files.len();
+    let churn_lines: usize = snapshot
+        .files
+        .iter()
+        .map(|f| (f.additions as usize) + (f.deletions as usize))
+        .sum();
+    let sensitive_hits = count_sensitive_hits(snapshot.files.iter().map(|f| f.path.as_str()));
+    let thresholds = BlastThresholds {
+        churn_bump_lines: input.auto_churn_lines,
+        sensitive_boost: input.sensitive_boost as u8,
+        ..BlastThresholds::default()
+    };
+    let blast_input = BlastInput {
+        max_depth: 0,
+        direct: 0,
+        indirect: 0,
+        transitive: 0,
+        changed_files,
+        churn_lines,
+        sensitive_hits,
+        extra_risky_hits: 0,
+        graph_available: false,
+    };
+    let assessment = assess_blast(&blast_input, &thresholds);
+
+    let requested = match input.effort_requested {
+        openfox_schema::EffortMode::Auto => openfox_graph::impact::EffortMode::Auto,
+        openfox_schema::EffortMode::Fast => openfox_graph::impact::EffortMode::Fast,
+        openfox_schema::EffortMode::Balanced => openfox_graph::impact::EffortMode::Balanced,
+        openfox_schema::EffortMode::Deep => openfox_graph::impact::EffortMode::Deep,
+    };
+    let effort_input = EffortInput {
+        requested,
+        blast: assessment.level,
+        churn_lines,
+        changed_files,
+        auto_churn_lines: input.auto_churn_lines,
+        research_preview: input.research_preview,
+    };
+    let decision =
+        estimate_effort(&effort_input).map_err(|e| ReviewError::schema_class(e.to_string()))?;
+
+    let blast = openfox_schema::BlastRadius {
+        level: match assessment.level {
+            openfox_graph::impact::BlastLevel::Small => openfox_schema::BlastRadiusLevel::Small,
+            openfox_graph::impact::BlastLevel::Medium => openfox_schema::BlastRadiusLevel::Medium,
+            openfox_graph::impact::BlastLevel::Large => openfox_schema::BlastRadiusLevel::Large,
+        },
+        reasons: assessment.reasons,
+    };
+    let effort = openfox_schema::ReviewEffort {
+        mode: match decision.mode {
+            openfox_graph::impact::EffortMode::Auto => openfox_schema::EffortMode::Auto,
+            openfox_graph::impact::EffortMode::Fast => openfox_schema::EffortMode::Fast,
+            openfox_graph::impact::EffortMode::Balanced => openfox_schema::EffortMode::Balanced,
+            openfox_graph::impact::EffortMode::Deep => openfox_schema::EffortMode::Deep,
+        },
+        estimated_calls: decision.estimated_calls,
+        estimated_tokens: decision.estimated_tokens,
+    };
+    Ok((blast, effort))
+}
+
 pub async fn run_review<P: ReviewProvider + ?Sized>(
     provider: &P,
     input: &OrchestrationInput,
@@ -918,6 +1010,12 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
     validate_input(input)?;
 
     let snapshot = openfox_diff::acquire(&input.repo, &input.base_ref, &input.head_ref)?;
+    // Pre-LLM deterministic blast+effort (model never sets blast radius).
+    let mut input = input.clone();
+    let (blast, effort) = compute_blast_and_effort(&input, &snapshot)?;
+    input.blast_radius = Some(blast);
+    input.effort = Some(effort);
+    let input = &input;
     let generation = generation_or_default(input);
     let review_id = compute_review_id(
         input.repository_id,
@@ -939,7 +1037,8 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
     );
 
     if snapshot.is_empty() {
-        let review = empty_review(input, &snapshot, &review_id);
+        let mut review = empty_review(input, &snapshot, &review_id);
+        stamp_pipeline_fields(&mut review, input);
         review.validate().map_err(|error| {
             ReviewError::schema_class(format!("empty-diff review failed validation: {error}"))
         })?;
@@ -1005,6 +1104,7 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
         return Err(error);
     }
 
+    stamp_pipeline_fields(&mut review, input);
     state.mark_complete(&input.generated_at);
     Ok(ReviewOutcome {
         review,
@@ -1035,6 +1135,12 @@ mod tests {
             feedback: None,
             linked_specs: Vec::new(),
             emit_no_spec_gap: false,
+            blast_radius: None,
+            effort: None,
+            effort_requested: openfox_schema::EffortMode::Auto,
+            research_preview: false,
+            auto_churn_lines: 200,
+            sensitive_boost: 1,
         }
     }
 

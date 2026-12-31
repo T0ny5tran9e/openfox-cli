@@ -178,6 +178,28 @@ pub(crate) async fn run_review_cmd(
         }
         None => None,
     };
+    // Deep effort is research-preview gated (ADR-0035 / Todo 14): fail closed
+    // before provider resolution so no LLM call happens.
+    let gate_repo = args
+        .project_positional
+        .clone()
+        .unwrap_or_else(|| args.repo.clone());
+    let gate_cfg_path = gate_repo.join(".openfox/config.toml");
+    let gate_cfg = openfox_agent::config_file::load_project_config(
+        if gate_cfg_path.exists() {
+            Some(gate_cfg_path.as_path())
+        } else {
+            None
+        },
+        None,
+    )
+    .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    if gate_cfg.review.effort == openfox_schema::EffortMode::Deep && !gate_cfg.ci.research_preview {
+        return Err(CliError::InvalidArgs(
+            "effort mode 'deep' requires [ci] research_preview=true (research_preview gate)"
+                .to_owned(),
+        ));
+    }
     let flags = FlagValues {
         provider: if args.opencode {
             Some("opencode".to_owned())
@@ -217,6 +239,26 @@ pub(crate) async fn run_review_cmd(
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "local".to_owned())
     });
+    let project_cfg_path = repo.join(".openfox/config.toml");
+    let project_cfg = openfox_agent::config_file::load_project_config(
+        if project_cfg_path.exists() {
+            Some(project_cfg_path.as_path())
+        } else {
+            None
+        },
+        None,
+    )
+    .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+    let effort_requested = project_cfg.review.effort;
+    let research_preview = project_cfg.ci.research_preview;
+    let auto_churn_lines = project_cfg.graph.effort_auto_churn_lines as usize;
+    let sensitive_boost = project_cfg.graph.blast_sensitive_boost;
+    if effort_requested == openfox_schema::EffortMode::Deep && !research_preview {
+        return Err(CliError::InvalidArgs(
+            "effort mode 'deep' requires [ci] research_preview=true (research_preview gate)"
+                .to_owned(),
+        ));
+    }
     let input = openfox_review::OrchestrationInput {
         repo: repo.clone(),
         base_ref: args.base.clone().unwrap_or_else(|| "HEAD~1".to_owned()),
@@ -234,6 +276,14 @@ pub(crate) async fn run_review_cmd(
             .unwrap_or_else(|| format!("local://{repo_name}")),
         bounds,
         feedback,
+        linked_specs: Vec::new(),
+        emit_no_spec_gap: false,
+        blast_radius: None,
+        effort: None,
+        effort_requested,
+        research_preview,
+        auto_churn_lines,
+        sensitive_boost,
     };
     let output_path = match &args.output {
         Some(path) => Some(path.clone()),

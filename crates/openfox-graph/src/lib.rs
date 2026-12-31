@@ -12,6 +12,7 @@ pub mod call_resolve;
 pub mod dedupe;
 pub mod export_tiers;
 pub mod extract;
+pub mod impact;
 pub mod integrity;
 pub mod language;
 pub mod merge;

@@ -262,6 +262,12 @@ fn input(repo: &Path, base_ref: &str, head_ref: &str) -> OrchestrationInput {
         feedback: None,
         linked_specs: Vec::new(),
         emit_no_spec_gap: false,
+        blast_radius: None,
+        effort: None,
+        effort_requested: openfox_schema::EffortMode::Auto,
+        research_preview: false,
+        auto_churn_lines: 200,
+        sensitive_boost: 1,
     }
 }
 

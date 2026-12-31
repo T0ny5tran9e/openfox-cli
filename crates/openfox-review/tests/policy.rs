@@ -170,6 +170,12 @@ fn ignored_pr_produces_empty_review_with_zero_provider_calls() {
         feedback: None,
         linked_specs: Vec::new(),
         emit_no_spec_gap: false,
+        blast_radius: None,
+        effort: None,
+        effort_requested: openfox_schema::EffortMode::Auto,
+        research_preview: false,
+        auto_churn_lines: 200,
+        sensitive_boost: 1,
     };
 
     // The ignore check happens before provider call; we never call provider.
