@@ -8,6 +8,11 @@ publish.workspace = true
 
 [dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+# Justification (task 8): exact port of PR-Agent/aryanbrite issue-reference
+# patterns (word boundaries, alternation, case folding) without a hand-rolled
+# tokenizer; same `regex = "1"` line already in the workspace lockfile via
+# openfox-review, so no new crate version, member, or license change.
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

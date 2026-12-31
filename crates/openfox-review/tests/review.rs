@@ -260,6 +260,8 @@ fn input(repo: &Path, base_ref: &str, head_ref: &str) -> OrchestrationInput {
         pull_request_url: "https://example.invalid/octo/demo/pull/42".to_owned(),
         bounds: BoundedExecution::new(Duration::from_secs(10), 1_000_000),
         feedback: None,
+        linked_specs: Vec::new(),
+        emit_no_spec_gap: false,
     }
 }
 

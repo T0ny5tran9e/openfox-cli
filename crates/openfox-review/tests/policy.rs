@@ -168,6 +168,8 @@ fn ignored_pr_produces_empty_review_with_zero_provider_calls() {
         pull_request_url: "https://example.invalid/pr/1".into(),
         bounds: openfox_agent::BoundedExecution::new(std::time::Duration::from_secs(1), 1024),
         feedback: None,
+        linked_specs: Vec::new(),
+        emit_no_spec_gap: false,
     };
 
     // The ignore check happens before provider call; we never call provider.

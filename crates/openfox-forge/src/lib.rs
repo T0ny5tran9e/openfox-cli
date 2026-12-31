@@ -8,6 +8,7 @@
 pub mod anchor;
 pub mod error;
 pub mod github;
+pub mod ticket;
 
 pub use error::ForgeError;
 

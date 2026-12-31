@@ -23,5 +23,8 @@ pub use orchestration::{
     EMPTY_REVIEW_PROLOGUE, EMPTY_REVIEW_RISK_CONTEXT, EMPTY_REVIEW_TITLE, OrchestrationInput,
     ReviewOutcome, compute_review_id, run_review,
 };
-pub use prompt::{PromptContext, build_prompt, build_prompt_with_options};
+pub use prompt::{
+    LinkedSpec, PromptContext, build_prompt, build_prompt_with_linked_specs,
+    build_prompt_with_options, parse_acceptance_criteria,
+};
 pub use state::{ReviewStatus, ReviewerState};

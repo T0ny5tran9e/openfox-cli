@@ -24,10 +24,7 @@ use serde_json::{Map, Value};
 
 use crate::error::ReviewError;
 use crate::normalize::{ExpectedIdentity, validate_against_snapshot};
-use crate::prompt::{
-    PromptContext, build_chunk_prompt, build_consolidation_prompt, build_prompt,
-    build_repair_prompt,
-};
+use crate::prompt::{PromptContext, build_consolidation_prompt, build_repair_prompt};
 use crate::state::ReviewerState;
 
 /// Title of the deterministic empty-diff review.
@@ -82,6 +79,10 @@ pub struct OrchestrationInput {
     /// Optional prior feedback context, framed as data in the
     /// prompt (Todo 22 passes it; `None` until then).
     pub feedback: Option<Feedback>,
+    /// Linked-spec issues (fetched, budget-fitted). Framed as untrusted prompt data.
+    pub linked_specs: Vec<crate::prompt::LinkedSpec>,
+    /// When true, a missing spec produces a deterministic info `requirement_gap` finding.
+    pub emit_no_spec_gap: bool,
 }
 
 /// Successful pipeline output: the validated IR, its §8.2 state,
@@ -537,6 +538,134 @@ fn use_segmented(snapshot: &DiffSnapshot) -> bool {
     format_prep_snapshot(snapshot).len() > SEGMENTED_DIFF_BYTES_THRESHOLD
 }
 
+fn first_hunk_anchor(
+    snapshot: &DiffSnapshot,
+) -> Option<(String, u64, u64, openfox_schema::DiffSide)> {
+    for file in &snapshot.files {
+        if file.binary || file.ignored {
+            continue;
+        }
+        for hunk in &file.hunks {
+            if let Some(line) = hunk
+                .lines
+                .iter()
+                .find(|line| line.kind == openfox_diff::LineKind::Add)
+                .and_then(|line| line.new_line)
+                .or(Some(hunk.new_start.max(1)))
+            {
+                let has_add = hunk
+                    .lines
+                    .iter()
+                    .any(|line| line.kind == openfox_diff::LineKind::Add);
+                if has_add {
+                    return Some((
+                        file.path.clone(),
+                        u64::from(line.max(1)),
+                        u64::from(line.max(1)),
+                        openfox_schema::DiffSide::Right,
+                    ));
+                }
+            }
+            if let Some(line) = hunk
+                .lines
+                .iter()
+                .find(|line| line.kind == openfox_diff::LineKind::Delete)
+                .and_then(|line| line.old_line)
+            {
+                return Some((
+                    file.path.clone(),
+                    u64::from(line.max(1)),
+                    u64::from(line.max(1)),
+                    openfox_schema::DiffSide::Left,
+                ));
+            }
+        }
+    }
+    snapshot.files.iter().find(|f| !f.binary).and_then(|file| {
+        file.hunks.first().map(|hunk| {
+            (
+                file.path.clone(),
+                u64::from(hunk.new_start.max(1)),
+                u64::from(hunk.new_start.max(1)),
+                openfox_schema::DiffSide::Right,
+            )
+        })
+    })
+}
+
+fn apply_requirement_gap_postprocess(
+    review: &mut Review,
+    snapshot: &DiffSnapshot,
+    linked_specs: &[crate::prompt::LinkedSpec],
+    emit_no_spec_gap: bool,
+) {
+    let mut rows: Vec<openfox_schema::RequirementCoverage> = Vec::new();
+    let mut any_criteria = false;
+    for spec in linked_specs {
+        let criteria = crate::prompt::parse_acceptance_criteria(&spec.body);
+        if criteria.is_empty() {
+            rows.push(openfox_schema::RequirementCoverage {
+                criterion: format!("Issue #{}: (no parseable acceptance criteria)", spec.number),
+                status: openfox_schema::RequirementStatus::Unclear,
+                evidence: vec![format!(
+                    "linked issue #{} had no parseable criteria",
+                    spec.number
+                )],
+            });
+        } else {
+            any_criteria = true;
+            for criterion in criteria {
+                rows.push(openfox_schema::RequirementCoverage {
+                    criterion,
+                    status: openfox_schema::RequirementStatus::Unclear,
+                    evidence: Vec::new(),
+                });
+            }
+        }
+    }
+
+    if linked_specs.is_empty() {
+        if emit_no_spec_gap {
+            let has_gap = review.findings.iter().any(|finding| {
+                finding.category == openfox_schema::FindingCategory::RequirementGap
+                    && finding.title == "requirement_gap: no linked spec"
+            });
+            if !has_gap && let Some((file_path, start, end, side)) = first_hunk_anchor(snapshot) {
+                let id = format!(
+                    "req-gap-{}",
+                    review.review_id.chars().take(8).collect::<String>()
+                );
+                review.findings.push(Finding {
+                    id,
+                    severity: openfox_schema::Severity::Info,
+                    title: "requirement_gap: no linked spec".to_owned(),
+                    body: "No linked issue/spec was found for this change; requirement coverage could not be assessed.".to_owned(),
+                    file_path,
+                    start_line: start,
+                    end_line: end,
+                    side,
+                    confidence: 1.0,
+                    evidence: vec![
+                        "no linked spec found from PR branch/title/body".to_owned(),
+                    ],
+                    category: openfox_schema::FindingCategory::RequirementGap,
+                    suggestion: None,
+                    fingerprint: None,
+                    source: openfox_schema::FindingSource::Llm,
+                });
+            }
+            review.summary.requirement_coverage.clear();
+        }
+        return;
+    }
+
+    // Specs present but no parseable criteria: deterministic unclear rows, never invented.
+    // If criteria exist but the model left coverage empty, fill unclear defaults.
+    if !any_criteria || review.summary.requirement_coverage.is_empty() {
+        review.summary.requirement_coverage = rows;
+    }
+}
+
 /// Build the segmented candidate base document: the deterministic
 /// skeleton the merged model output is parsed against. Always stamped
 /// with the current [`openfox_schema::SCHEMA_VERSION`] so the finalize
@@ -593,7 +722,13 @@ async fn run_segmented_review<P: ReviewProvider + ?Sized>(
 
     for (index, chunk) in chunks.iter().enumerate() {
         let batch = index + 1;
-        let prompt = build_chunk_prompt(chunk, context, batch, total);
+        let prompt = crate::prompt::build_chunk_prompt_with_linked_specs(
+            chunk,
+            context,
+            batch,
+            total,
+            &input.linked_specs,
+        );
         let response = provider
             .generate_review_bounded(
                 ReviewRequest {
@@ -712,6 +847,15 @@ async fn run_segmented_review<P: ReviewProvider + ?Sized>(
         let sanitized = sanitize_model_review_json(&candidate.to_string());
         let result = Review::parse(&sanitized)
             .map_err(|error| ReviewError::schema_class(error.to_string()))
+            .map(|mut review| {
+                apply_requirement_gap_postprocess(
+                    &mut review,
+                    snapshot,
+                    &input.linked_specs,
+                    input.emit_no_spec_gap,
+                );
+                review
+            })
             .and_then(|mut review| {
                 validate_against_snapshot(&mut review, snapshot, &expected).map(|()| review)
             });
@@ -823,7 +967,13 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
         return run_segmented_review(provider, input, &snapshot, &context, &review_id, state).await;
     }
 
-    let prompt = build_prompt(&snapshot, &context, input.feedback.as_ref());
+    let prompt = crate::prompt::build_prompt_with_linked_specs(
+        &snapshot,
+        &context,
+        input.feedback.as_ref(),
+        None,
+        &input.linked_specs,
+    );
     let request = ReviewRequest {
         model_id: input.model_id.clone(),
         prompt,
@@ -835,6 +985,12 @@ pub async fn run_review<P: ReviewProvider + ?Sized>(
     let sanitized = sanitize_model_review_json(&response.text);
     let mut review =
         Review::parse(&sanitized).map_err(|error| ReviewError::schema_class(error.to_string()))?;
+    apply_requirement_gap_postprocess(
+        &mut review,
+        &snapshot,
+        &input.linked_specs,
+        input.emit_no_spec_gap,
+    );
     let expected = ExpectedIdentity {
         review_id: &review_id,
         generated_at: &input.generated_at,
@@ -877,6 +1033,8 @@ mod tests {
             pull_request_url: "https://example.invalid/octo/demo/pull/42".to_owned(),
             bounds: BoundedExecution::new(std::time::Duration::from_secs(1), 1_000),
             feedback: None,
+            linked_specs: Vec::new(),
+            emit_no_spec_gap: false,
         }
     }
 
@@ -907,5 +1065,108 @@ mod tests {
         let text = serde_json::to_string(&candidate).expect("candidate serializes");
         let review = Review::parse(&text).expect("candidate parses natively");
         assert_eq!(review.schema_version, "4");
+    }
+
+    #[test]
+    fn no_spec_emits_deterministic_requirement_gap_finding() {
+        let snapshot = DiffSnapshot {
+            base_sha: "1111111111111111111111111111111111111111".to_owned(),
+            head_sha: "2222222222222222222222222222222222222222".to_owned(),
+            files: vec![openfox_diff::ChangedFile {
+                path: "src/lib.rs".to_owned(),
+                previous_path: None,
+                status: openfox_diff::FileStatus::Modified,
+                additions: 1,
+                deletions: 0,
+                binary: false,
+                hunks: vec![openfox_diff::Hunk {
+                    old_start: 1,
+                    old_count: 0,
+                    new_start: 1,
+                    new_count: 1,
+                    lines: vec![openfox_diff::DiffLine {
+                        kind: openfox_diff::LineKind::Add,
+                        content: "fn hi() {}".to_owned(),
+                        old_line: None,
+                        new_line: Some(1),
+                        no_newline_at_eof: false,
+                    }],
+                }],
+                ignored: false,
+            }],
+        };
+        let mut review = openfox_schema::Review::parse(&serde_json::to_string(&segment_candidate(
+            &candidate_input(),
+            &snapshot,
+            "review_test",
+            serde_json::json!({"title":"x","prologue":{"outcome":"x"},"risk_context":"x","requirement_coverage":[]}),
+            &[],
+            vec![serde_json::json!({"path":"src/lib.rs","status":"modified","additions":1,"deletions":0})],
+            &[],
+        )).expect("serializes")).expect("parses");
+
+        super::apply_requirement_gap_postprocess(&mut review, &snapshot, &[], true);
+
+        let gap = review
+            .findings
+            .iter()
+            .find(|f| f.title == "requirement_gap: no linked spec")
+            .expect("no-spec info finding");
+        assert_eq!(gap.severity, openfox_schema::Severity::Info);
+        assert_eq!(
+            gap.category,
+            openfox_schema::FindingCategory::RequirementGap
+        );
+        assert_eq!(gap.file_path, "src/lib.rs");
+        assert_eq!(gap.side, openfox_schema::DiffSide::Right);
+        assert!(review.summary.requirement_coverage.is_empty());
+    }
+
+    #[test]
+    fn zero_criteria_spec_yields_unclear_rows_never_invented() {
+        let mut review = openfox_schema::Review::parse(&serde_json::to_string(&segment_candidate(
+            &candidate_input(),
+            &DiffSnapshot {
+                base_sha: "1111111111111111111111111111111111111111".to_owned(),
+                head_sha: "2222222222222222222222222222222222222222".to_owned(),
+                files: vec![],
+            },
+            "review_test",
+            serde_json::json!({"title":"x","prologue":{"outcome":"x"},"risk_context":"x","requirement_coverage":[]}),
+            &[],
+            Vec::new(),
+            &[],
+        )).expect("serializes")).expect("parses");
+        let snapshot = DiffSnapshot {
+            base_sha: "b".into(),
+            head_sha: "h".into(),
+            files: Vec::new(),
+        };
+        let specs = vec![crate::prompt::LinkedSpec {
+            number: 5,
+            title: "Spec".into(),
+            body: "No criteria here, just text.".into(),
+        }];
+
+        super::apply_requirement_gap_postprocess(&mut review, &snapshot, &specs, true);
+
+        assert_eq!(review.summary.requirement_coverage.len(), 1);
+        assert_eq!(
+            review.summary.requirement_coverage[0].status,
+            openfox_schema::RequirementStatus::Unclear
+        );
+        assert!(
+            review.summary.requirement_coverage[0]
+                .criterion
+                .contains("no parseable acceptance criteria")
+        );
+        // no invented criteria
+        assert!(
+            !review
+                .summary
+                .requirement_coverage
+                .iter()
+                .any(|r| r.criterion == "No criteria here, just text.")
+        );
     }
 }
