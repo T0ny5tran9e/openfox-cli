@@ -6,6 +6,7 @@
 //! deprecated `position` field.
 
 pub mod anchor;
+pub mod azure;
 pub mod bitbucket;
 pub mod error;
 pub mod gitea;
