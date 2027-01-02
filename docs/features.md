@@ -1,13 +1,13 @@
 ---
 title: "OpenFox feature catalog"
-date: 2026-12-31
+date: 2027-01-02
 branch: main
 source_of_truth: docs/spec.md
 ---
 
 # OpenFox feature catalog
 
-Source of truth is `docs/spec.md`. Status date is 2026-12-22 on branch `main`.
+Source of truth is `docs/spec.md`. Status date is 2027-01-02 on branch `main` (`33a52d7`).
 Statuses are honest per current evidence in the acceptance checklist and completion report, so fake-agent passes are not marked as live-model passes. Rows depending on a live-model run, on Mode A in-session execution, or on the online security scans are in-progress, not done.
 
 ## 🧭 Segment review pipeline (`REVIEW`)
@@ -113,11 +113,11 @@ Source: `.omo/plans/openfox-ci-pr-review-expansion.md` (25 todos + F1-F4). Statu
 | 5. Comment location (summary) | done (scoped) | `review_cmd.rs`, `posting.rs`, config `summary_location` | Code-backed |
 | 6. Ignore files/branches/PRs | partial | `.openfoxignore`/diff ignore + `policy.rs` `should_ignore_pr` | File ignore wired; PR-level ignore function not wired into CLI flow |
 | 7. Feedback location | done (scoped) | `review_cmd.rs`, `posting.rs`, config `findings_location` | Code-backed |
-| 8. Findings visibility (resolved cap) | partial | `crates/openfox-review/src/compare.rs` (35 tests), `posting.rs` prior_block | Compare primitives landed; two-run repost-prevention not fully wired (`review_cmd.rs` passes `prior_block: None`) |
+| 8. Findings visibility (resolved cap) | partial | `crates/openfox-review/src/compare.rs` (35 tests), `posting.rs` prior_block, `normalize.rs` stamp | Compare primitives landed; fingerprints stamped in normalization choke point; two-run repost-prevention not fully wired (`review_cmd.rs` passes `prior_block: None`) |
 | 9. Severity thresholds | done (scoped) | `policy.rs`, `posting.rs` gate evaluation, `review_cmd.rs` | Gate/threshold wired; ADR-0034 semantics preserved |
 | 10. Extra instructions | partial | config `extra_instructions`, prompt supports arg | Not wired into orchestration/CLI review input |
-| 11. Remediate findings (suggest fix) | partial | schema `suggestion`, `normalize.rs` sanitize, `suggestion.rs`, prompt remediate arg | Generation/validation present; config toggle not fully wired end-to-end |
-| 12. Blast radius Small/Medium/Large | done (deterministic) | `openfox-review/src/orchestration.rs` + `openfox-graph/src/impact.rs`, schema `blast_radius` | Pipeline-stamped (graph-unavailable fallback explicit) |
+| 11. Remediate findings (suggest fix) | partial | schema `suggestion`, `normalize.rs` sanitize, `suggestion.rs`, prompt remediate arg, render/md templates | Generation/validation present; suggestion rendered in HTML/MD when present; config toggle not fully wired end-to-end |
+| 12. Blast radius Small/Medium/Large | done (deterministic) | `openfox-review/src/orchestration.rs` + `openfox-graph/src/impact.rs`, schema `blast_radius`, render/md templates | Pipeline-stamped (graph-unavailable fallback explicit); level/reasons rendered in HTML/MD when present |
 | 13. Cross-repo conflict review | partial | `crates/openfox-review/src/cross_repo.rs` | Module/tests exist; not wired into `run_review`/CLI |
 | 14. Review effort mode (auto/fast/balanced/deep) | partial | config/CLI deep gate, `orchestration.rs` effort stamping | Deep research-preview gate enforced; full mode behavior partially proven |
 | 15. VS Code/Cursor/JetBrains + CLI + PR trigger | partial | `openfox-action/*`, `crates/openfox-cli/src/mcp_cmd.rs`, `extensions/vscode/`, `extensions/idea/` | VS Code/MCP/CLI/Action present; JetBrains blocked |
