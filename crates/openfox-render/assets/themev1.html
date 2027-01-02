@@ -854,12 +854,28 @@ function render(data){
   });
   html+='</div></div>';
 
+  var metaHtml='';
+  if(data.blastRadius){
+    metaHtml+='<div class="ovcard"><div class="ovcard-head"><h2>blast radius</h2></div><div class="ovcard-body"><p><strong>'+esc(data.blastRadius.level||"")+'</strong></p>'+((data.blastRadius.reasons||[]).map(function(r){return '<p>'+esc(r)+'</p>';}).join(""))+'</div></div>';
+  }
+  if(data.effort){
+    metaHtml+='<div class="ovcard"><div class="ovcard-head"><h2>effort</h2></div><div class="ovcard-body"><p>'+esc(data.effort.mode||"")+' \u00b7 ~'+esc(String(data.effort.estimatedCalls||0))+' calls \u00b7 ~'+esc(String(data.effort.estimatedTokens||0))+' tokens</p></div></div>';
+  }
+  if(data.requirementCoverage&&data.requirementCoverage.length){
+    metaHtml+='<div class="ovcard"><div class="ovcard-head"><h2>requirement coverage</h2></div><div class="ovcard-body">'+data.requirementCoverage.map(function(r){return '<p><strong>'+esc(r.status||"")+'</strong> \u2014 '+esc(r.criterion||"")+((r.evidence&&r.evidence.length)?'<br>'+esc(r.evidence.join("\n")):'')+'</p>';}).join("")+'</div></div>';
+  }
+  if(data.crossRepo&&data.crossRepo.conflicts&&data.crossRepo.conflicts.length){
+    metaHtml+='<div class="ovcard"><div class="ovcard-head"><h2>cross-repository conflicts</h2></div><div class="ovcard-body">'+data.crossRepo.conflicts.map(function(c){return '<p><strong>'+esc(c.symbol||"")+'</strong> ('+esc(c.repo||"")+') in '+esc(c.primaryPath||"")+': '+esc(c.evidence||"")+'</p>';}).join("")+'</div></div>';
+  }
+  html+=metaHtml;
   var fnd=data.findings||[];
   html+='<div class="ovcard"><div class="ovcard-head"><h2>findings</h2><span class="meta">('+fnd.length+')</span></div><div class="ovcard-body">';
   if(!fnd.length) html+='<p class="muted">no findings</p>';
   fnd.forEach(function(f){
     html+='<div class="finding" id="finding-'+esc(f.id||"")+'" data-finding-id="'+esc(f.id||"")+'" data-severity="'+esc(String(f.severity||"").toLowerCase())+'"><div class="ftitle"><span class="sev '+esc(String(f.severity||"").toLowerCase())+'"></span><span>'+md(f.title||"")+'</span><span class="floc">'+esc(f.filePath||"")+':'+esc(f.startLine||"")+'</span></div>'
       +(f.body?'<p class="fdesc">'+md(f.body)+'</p>':'')
+      +((f.category||f.source||f.fingerprint)?'<p class="fdesc"><small>'+esc([(f.category&&f.category!=='other')?'category: '+f.category:'',(f.source&&f.source!=='llm')?'source: '+f.source:'',f.fingerprint?'fingerprint: '+f.fingerprint:''].filter(Boolean).join(' \u00b7 '))+'</small></p>':'')
+      +(f.suggestion?'<p class="fdesc"><strong>Suggestion</strong></p><pre class="fev">'+esc(f.suggestion)+'</pre>':'')
       +(f.evidence&&f.evidence.length?'<pre class="fev">'+esc(f.evidence.join("\n"))+'</pre>':'')+'</div>';
   });
   html+='</div></div>';

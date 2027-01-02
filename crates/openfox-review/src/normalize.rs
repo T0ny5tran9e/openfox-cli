@@ -12,7 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openfox_diff::{DiffSnapshot, FileStatus, segment_floor_exempt};
-use openfox_schema::{DiffSide, LineRefSide, QualityReport, QualityStatus, Review};
+use openfox_schema::{
+    DiffSide, LineRefSide, QualityReport, QualityStatus, Review, finding_fingerprint,
+};
 
 use crate::error::ReviewError;
 
@@ -121,6 +123,18 @@ pub fn validate_against_snapshot(
     validate_findings(review, &by_path)?;
     let dropped_suggestions = sanitize_suggestions(review, snapshot);
     validate_coverage(review, snapshot)?;
+    // Pipeline-owned identity: stamp the ONE canonical fingerprint recipe
+    // over every finding (overwrites any model-authored value). This is the
+    // single choke point every production path funnels through, so LLM,
+    // segmented, deep-merged, deterministic, and SARIF-merged findings all
+    // carry the identical dedup identity (see `compare::stamp_fingerprints`).
+    for finding in &mut review.findings {
+        finding.fingerprint = Some(finding_fingerprint(
+            &finding.file_path,
+            finding.start_line,
+            &finding.body,
+        ));
+    }
     review.quality = compute_quality(review, snapshot, &by_path);
     if dropped_suggestions > 0 {
         review.quality.warnings.push(format!(

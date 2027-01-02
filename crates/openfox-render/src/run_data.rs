@@ -421,8 +421,13 @@ pub(crate) fn build(
                 "filePath": finding.file_path,
                 "startLine": finding.start_line,
                 "endLine": finding.end_line,
+                "side": ser(&finding.side),
                 "confidence": finding.confidence,
                 "evidence": finding.evidence,
+                "category": ser(&finding.category),
+                "source": ser(&finding.source),
+                "suggestion": finding.suggestion,
+                "fingerprint": finding.fingerprint,
             })
         })
         .collect();
@@ -478,6 +483,30 @@ pub(crate) fn build(
         "segments": segments,
         "files": files,
         "findings": findings,
+        "blastRadius": review.blast_radius.as_ref().map(|b| json!({
+            "level": ser(&b.level),
+            "reasons": b.reasons,
+        })),
+        "effort": review.effort.as_ref().map(|e| json!({
+            "mode": ser(&e.mode),
+            "estimatedCalls": e.estimated_calls,
+            "estimatedTokens": e.estimated_tokens,
+        })),
+        "requirementCoverage": review.summary.requirement_coverage.iter().map(|r| json!({
+            "criterion": r.criterion,
+            "status": ser(&r.status),
+            "evidence": r.evidence,
+        })).collect::<Vec<_>>(),
+        "crossRepo": review.cross_repo.as_ref().map(|c| json!({
+            "reposChecked": c.repos_checked,
+            "conflicts": c.conflicts.iter().map(|x| json!({
+                "repo": x.repo,
+                "symbol": x.symbol,
+                "primaryPath": x.primary_path,
+                "evidence": x.evidence,
+            })).collect::<Vec<_>>(),
+            "warnings": c.warnings,
+        })),
         "review": { "threads": [] },
         "viewerState": viewer_state_json,
         "ir": serde_json::to_value(review)?,

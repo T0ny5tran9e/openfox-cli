@@ -220,3 +220,28 @@ fn validate_reports_dropped_suggestion_count() {
             .any(|w| w.contains("dropped 1 invalid suggestion"))
     );
 }
+
+#[test]
+fn validate_stamps_canonical_fingerprint_overwriting_model_value() {
+    use openfox_schema::finding_fingerprint;
+    let mut f = finding(None);
+    f.fingerprint = Some("badbadbadbad".to_owned());
+    let mut r = review(f);
+    let snap = snapshot();
+    let expected = ExpectedIdentity {
+        review_id: "r1",
+        generated_at: "2026-01-01T00:00:00Z",
+        repository_owner: "o",
+        repository_name: "n",
+        repository_id: 1,
+        pull_request_number: 1,
+        pull_request_url: "https://example.test/pr/1",
+    };
+    validate_against_snapshot(&mut r, &snap, &expected).expect("valid review");
+    let expected_fp = finding_fingerprint("src/main.rs", 1, "rename call");
+    assert_eq!(
+        r.findings[0].fingerprint.as_deref(),
+        Some(expected_fp.as_str())
+    );
+    assert_eq!(expected_fp.len(), 12);
+}

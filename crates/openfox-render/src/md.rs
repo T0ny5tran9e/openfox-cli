@@ -571,6 +571,64 @@ impl<'a> Builder<'a> {
             ));
             out.push(String::new());
         }
+        // v4 pipeline-stamped metadata (absent in v1-v3 documents): rendered
+        // only when present/non-empty so older reports stay unchanged.
+        if let Some(b) = self.d.get("blastRadius").filter(|b| !b.is_null()) {
+            out.push("### Blast radius".to_owned());
+            out.push(String::new());
+            out.push(format!("**{}**", single_line(get_str(b, "level"))));
+            out.push(String::new());
+            for reason in get_arr(b, "reasons") {
+                if let Some(reason) = reason.as_str() {
+                    out.push(format!("- {}", single_line(reason)));
+                }
+            }
+            out.push(String::new());
+        }
+        if let Some(e) = self.d.get("effort").filter(|e| !e.is_null()) {
+            out.push(format!(
+                "**Effort:** {} · ~{} calls · ~{} tokens",
+                single_line(get_str(e, "mode")),
+                get_u64(e, "estimatedCalls"),
+                get_u64(e, "estimatedTokens")
+            ));
+            out.push(String::new());
+        }
+        let coverage = get_arr(self.d, "requirementCoverage");
+        if !coverage.is_empty() {
+            out.push("### Requirement coverage".to_owned());
+            out.push(String::new());
+            for row in coverage {
+                out.push(format!(
+                    "- **{}** — {}",
+                    single_line(get_str(row, "status")),
+                    get_str(row, "criterion").trim_end()
+                ));
+                for ev in get_arr(row, "evidence") {
+                    if let Some(ev) = ev.as_str() {
+                        out.push(format!("  - {}", single_line(ev)));
+                    }
+                }
+            }
+            out.push(String::new());
+        }
+        if let Some(cr) = self.d.get("crossRepo").filter(|c| !c.is_null()) {
+            let conflicts = get_arr(cr, "conflicts");
+            if !conflicts.is_empty() {
+                out.push("### Cross-repository conflicts".to_owned());
+                out.push(String::new());
+                for c in conflicts {
+                    out.push(format!(
+                        "- **{}** (`{}`) in `{}`: {}",
+                        single_line(get_str(c, "symbol")),
+                        single_line(get_str(c, "repo")),
+                        single_line(get_str(c, "primaryPath")),
+                        get_str(c, "evidence").trim_end()
+                    ));
+                }
+                out.push(String::new());
+            }
+        }
         join_trimmed(out)
     }
 
@@ -725,6 +783,17 @@ impl<'a> Builder<'a> {
                 };
                 meta.push(format!("confidence {pct}%"));
             }
+            // Defaults (`other`/`llm`) are suppressed: only non-default
+            // category/source add information to the meta line.
+            if !get_str(f, "category").is_empty() && get_str(f, "category") != "other" {
+                meta.push(format!("category: {}", get_str(f, "category")));
+            }
+            if !get_str(f, "source").is_empty() && get_str(f, "source") != "llm" {
+                meta.push(format!("source: {}", get_str(f, "source")));
+            }
+            if !get_str(f, "fingerprint").is_empty() {
+                meta.push(format!("fingerprint: `{}`", get_str(f, "fingerprint")));
+            }
             if !get_str(f, "id").is_empty() {
                 meta.push(format!("id: `{}`", get_str(f, "id")));
             }
@@ -732,6 +801,18 @@ impl<'a> Builder<'a> {
             out.push(String::new());
             if self.policy.shows_finding_body() && !get_str(f, "body").is_empty() {
                 out.push(get_str(f, "body").trim_end().to_owned());
+                out.push(String::new());
+            }
+            if !get_str(f, "suggestion").is_empty() {
+                out.push("<details>".to_owned());
+                out.push("<summary>Suggestion</summary>".to_owned());
+                out.push(String::new());
+                out.push(fence(
+                    lang_for(get_str(f, "filePath")),
+                    get_str(f, "suggestion").trim_end(),
+                ));
+                out.push(String::new());
+                out.push("</details>".to_owned());
                 out.push(String::new());
             }
             let evidence = get_arr(f, "evidence");

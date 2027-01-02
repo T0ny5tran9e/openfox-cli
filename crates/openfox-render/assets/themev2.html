@@ -687,12 +687,28 @@ function render(data){
     html+='</ul></section>';
   }
   html+='</div>';
+  var metaHtml='';
+  if(data.blastRadius){
+    metaHtml+='<div class="mt-4 space-y-2 rounded-lg border bg-card p-4"><h3 class="'+H3+'">Blast radius</h3><p class="text-sm"><strong>'+esc(data.blastRadius.level||"")+'</strong></p>'+((data.blastRadius.reasons||[]).map(function(r){return '<p class="text-xs text-muted-foreground">'+esc(r)+'</p>';}).join(""))+'</div>';
+  }
+  if(data.effort){
+    metaHtml+='<div class="mt-4 rounded-lg border bg-card p-4"><h3 class="'+H3+'">Effort</h3><p class="text-sm">'+esc(data.effort.mode||"")+' \u00b7 ~'+esc(String(data.effort.estimatedCalls||0))+' calls \u00b7 ~'+esc(String(data.effort.estimatedTokens||0))+' tokens</p></div>';
+  }
+  if(data.requirementCoverage&&data.requirementCoverage.length){
+    metaHtml+='<div class="mt-4 space-y-2 rounded-lg border bg-card p-4"><h3 class="'+H3+'">Requirement coverage</h3>'+data.requirementCoverage.map(function(r){return '<p class="text-sm"><strong>'+esc(r.status||"")+'</strong> \u2014 '+esc(r.criterion||"")+((r.evidence&&r.evidence.length)?'<br><span class="text-xs text-muted-foreground">'+esc(r.evidence.join("\n"))+'</span>':'')+'</p>';}).join("")+'</div>';
+  }
+  if(data.crossRepo&&data.crossRepo.conflicts&&data.crossRepo.conflicts.length){
+    metaHtml+='<div class="mt-4 space-y-2 rounded-lg border bg-card p-4"><h3 class="'+H3+'">Cross-repository conflicts</h3>'+data.crossRepo.conflicts.map(function(c){return '<p class="text-sm"><strong>'+esc(c.symbol||"")+'</strong> ('+esc(c.repo||"")+') in '+esc(c.primaryPath||"")+': '+esc(c.evidence||"")+'</p>';}).join("")+'</div>';
+  }
+  html+=metaHtml;
   var fnd=data.findings||[];
   html+='<div class="mt-4 space-y-4 rounded-lg border bg-card p-4"><h3 class="'+H3+'">Findings ('+fnd.length+')</h3>';
   if(!fnd.length) html+='<p class="text-sm text-muted-foreground">no findings</p>';
   fnd.forEach(function(f){
     html+='<div class="finding space-y-1" id="finding-'+esc(f.id||"")+'" data-finding-id="'+esc(f.id||"")+'" data-severity="'+esc(String(f.severity||"").toLowerCase())+'"><div class="flex items-center gap-2 text-sm"><span class="sev '+esc(String(f.severity||"").toLowerCase())+'"></span><span class="min-w-0 truncate font-medium">'+md(f.title||"")+'</span><span class="floc ml-auto shrink-0 text-xs text-muted-foreground">'+esc(f.filePath||"")+':'+esc(f.startLine||"")+'</span></div>'
       +(f.body?'<p class="fdesc text-xs text-muted-foreground">'+md(f.body)+'</p>':'')
+      +((f.category||f.source||f.fingerprint)?'<p class="text-xs text-muted-foreground"><small>'+esc([(f.category&&f.category!=='other')?'category: '+f.category:'',(f.source&&f.source!=='llm')?'source: '+f.source:'',f.fingerprint?'fingerprint: '+f.fingerprint:''].filter(Boolean).join(' \u00b7 '))+'</small></p>':'')
+      +(f.suggestion?'<p class="text-xs font-medium">Suggestion</p><pre class="fev overflow-auto rounded-md border bg-muted/40 p-2 text-xs">'+esc(f.suggestion)+'</pre>':'')
       +(f.evidence&&f.evidence.length?'<pre class="fev overflow-auto rounded-md border bg-muted/40 p-2 text-xs">'+esc(f.evidence.join("\n"))+'</pre>':'')+'</div>';
   });
   html+='</div>';
