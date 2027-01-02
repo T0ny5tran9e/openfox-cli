@@ -40,10 +40,15 @@ pub(crate) fn credential_pattern(text: &str) -> Option<&'static str> {
     let mut from = 0;
     while let Some(pos) = lowered[from..].find("bearer ") {
         let after = from + pos + 7;
-        if token_run_after(&lowered, after, |ch| {
+        let len = token_run_after(&lowered, after, |ch| {
             ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '~' | '+' | '/' | '-')
-        }) >= 8
-        {
+        });
+        // Avoid false positives on prose like "Bearer metadata" / "Bearer token":
+        // real bearer tokens are long or contain non-alpha token characters.
+        let token = &lowered[after..after + len];
+        let looks_tokenish =
+            len >= 20 || (len >= 8 && token.chars().any(|ch| !ch.is_ascii_alphabetic()));
+        if looks_tokenish {
             return Some("Bearer token");
         }
         from = after;
@@ -81,4 +86,33 @@ fn has_jwt_shape(text: &str) -> bool {
         from = start + 3;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::credential_pattern;
+
+    #[test]
+    fn bearer_prose_does_not_trigger() {
+        for s in [
+            "sent as gRPC bearer metadata in headers",
+            "use a Bearer token for auth",
+            "Bearer authentication is required",
+            "Bearer credentials are missing",
+        ] {
+            assert_eq!(credential_pattern(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn bearer_token_still_triggers() {
+        assert_eq!(
+            credential_pattern("Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456"),
+            Some("Bearer token")
+        );
+        assert_eq!(
+            credential_pattern("Bearer abc12345"),
+            Some("Bearer token")
+        );
+    }
 }
